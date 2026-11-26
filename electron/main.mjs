@@ -110,7 +110,8 @@ async function checkAtStartup(owner) {
   }
   try {
     await runStartupUpdate({
-      fetcher: (url, options) => net.fetch(url, options),
+      // Electron net.fetch cancels manual redirects; Node fetch exposes Location for the pinned CDN check.
+      fetcher: (url, options) => globalThis.fetch(url, options),
       currentVersion: app.getVersion(), publicKey: UPDATE_PUBLIC_KEY, directory: folder,
       confirm: async (update) => {
         approved = await ask({
