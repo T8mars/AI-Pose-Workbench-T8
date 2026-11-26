@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { t } from '@/i18n'
 import { GALLERY_STATUS_LABELS, galleryErrorMessage } from '@/lib/galleryMessages'
+import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { galleryWorkUrl, publicationFailures, validatePublishFields } from '@/services/zzaiGallery'
 import { useGalleryPublishing, type GalleryReceipt } from '@/store/galleryPublishing'
 import type { GenerationHistoryItem } from '@/types/gallery'
@@ -30,7 +31,14 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
   const { keyConfigured, ready, submit, refresh } = useGalleryPublishing()
   const [title, setTitle] = useState(() => receipt?.title || Array.from(item.recipeSummary || t('角色图')).slice(0, 120).join(''))
   const [prompt, setPrompt] = useState(item.prompt || '')
-  const [model, setModel] = useState(item.model || '')
+  const [model, setModel] = useState(() => {
+    const saved = item.model || ''
+    if (isRunningHubProvider(item.provider) &&
+        [RUNNINGHUB_MODEL_NAME, RUNNINGHUB_APPS[item.provider].appId].includes(saved.trim())) {
+      return 'qwen-image-global-2.1'
+    }
+    return saved
+  })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const image = useRef<HTMLImageElement>(null)

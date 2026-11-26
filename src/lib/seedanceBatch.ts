@@ -1,13 +1,23 @@
+import { isRunningHubProvider, type RunningHubProvider } from '@/lib/runningHubEndpoints'
+import type { RunningHubTaskHandle } from '@/services/runningHub'
 import type { SeedanceTaskHandle } from '@/services/seedance'
 import type { GenerationSnapshot } from '@/types/gallery'
 
 export const BATCH_COUNTS = [1, 2, 4, 8] as const
+// Keep the original IndexedDB key so existing Seedance batches survive the upgrade.
 export const BATCH_STORAGE_KEY = 'pose_atlas_seedance_batch_v1'
+
+export type BatchProvider = 'seedance' | RunningHubProvider
+export const isBatchProvider = (value: unknown): value is BatchProvider => value === 'seedance' || isRunningHubProvider(value)
+export const batchProvider = (batch: Pick<SeedanceBatch, 'snapshot'>): BatchProvider => {
+  const provider = batch.snapshot.settings.activeProvider
+  return isBatchProvider(provider) ? provider : 'seedance'
+}
 
 export interface BatchItem {
   id: string
   status: 'queued' | 'submitting' | 'running' | 'attention' | 'unknown' | 'done' | 'failed'
-  task?: SeedanceTaskHandle
+  task?: SeedanceTaskHandle | RunningHubTaskHandle
   resultId?: string
   error?: string
 }

@@ -3,6 +3,8 @@
 // 仅放行白名单内的上游域名，支持通过环境变量 PROXY_ALLOWED_ORIGINS 动态扩展（逗号/空格/换行分隔）。
 import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_BASE_URL, SEEDANCE_GALLERY_PATH, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH } from '../../src/lib/seedanceEndpoints.ts'
 
+import { isRunningHubOutput, isRunningHubOutputHost, isRunningHubTaskId, runningHubForOrigin, RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RH_UPLOAD_BYTES } from '../../src/lib/runningHubEndpoints.ts'
+
 export interface ProxyEnv {
   /**
    * 可选环境变量：动态配置允许通过 /api/proxy 转发的上游域名列表（多个规则用逗号、分号或空白分隔）。
@@ -111,7 +113,9 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
   // 只允许白名单（含环境变量 PROXY_ALLOWED_ORIGINS）内的 https 上游，其余一律拒绝
   const seedanceMedia = isSeedanceMediaOrigin(target.origin)
   const seedanceApi = isSeedanceOrigin(target.origin)
-  if (target.username || target.password || target.protocol !== 'https:' || (!seedanceApi && !seedanceMedia && !isOriginAllowed(target, env?.PROXY_ALLOWED_ORIGINS))) {
+  const rhApp = runningHubForOrigin(target.origin)
+  const rhMedia = isRunningHubOutputHost(target)
+  if (target.username || target.password || target.protocol !== 'https:' || (!seedanceApi && !seedanceMedia && !rhApp && !rhMedia && !isOriginAllowed(target, env?.PROXY_ALLOWED_ORIGINS))) {
     return jsonResponse(403, 'Target origin not allowed')
   }
 
@@ -131,15 +135,32 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
   }
   if (seedanceMedia && request.method !== 'GET') return jsonResponse(405, 'Method Not Allowed')
 
-  const maxBodyBytes = seedanceUpload ? SEEDANCE_UPLOAD_BYTES + 64 * 1024 : MAX_BODY_BYTES
+  if (rhMedia && (request.method !== 'GET' || !isRunningHubOutput(target) || target.hash)) {
+    return jsonResponse(403, 'RunningHub media path not allowed')
+  }
+  const rhInfo = Boolean(rhApp && request.method === 'GET' && target.pathname === RH_INFO &&
+    !target.hash && target.searchParams.size === 1 && target.searchParams.get('webappId') === rhApp.appId)
+  const rhUpload = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_UPLOAD && !target.search && !target.hash)
+  const rhRun = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_RUN && !target.search && !target.hash)
+  const rhQuery = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_QUERY && !target.search && !target.hash)
+  if (rhApp && !rhInfo && !rhUpload && !rhRun && !rhQuery) return jsonResponse(403, 'RunningHub endpoint not allowed')
+  const rhKey = rhApp ? /^Bearer ([!-~]{1,512})$/i.exec(request.headers.get('authorization') || '')?.[1] : undefined
+  if (rhApp && !rhKey) return jsonResponse(401, 'RunningHub API Key is required')
+  if (rhUpload && !/^multipart\/form-data;/i.test(request.headers.get('content-type') || '')) {
+    return jsonResponse(400, 'RunningHub upload expects multipart data')
+  }
+  // Vendor metadata API requires the credential as a query parameter, so add it here only.
+  if (rhInfo && rhKey) target.searchParams.set('apiKey', rhKey)
+
+  const maxBodyBytes = rhUpload ? RH_UPLOAD_BYTES + 64 * 1024 : seedanceUpload ? SEEDANCE_UPLOAD_BYTES + 64 * 1024 : MAX_BODY_BYTES
   const declaredLength = Number(request.headers.get('content-length') ?? '0')
   if (Number.isFinite(declaredLength) && declaredLength > maxBodyBytes) {
     return jsonResponse(413, `Request body exceeds ${maxBodyBytes} bytes`)
   }
 
   const forwardHeaders = new Headers()
-  if (!seedanceMedia) {
-    for (const key of ['content-type', 'authorization', 'x-goog-api-key', 'x-dashscope-async']) {
+  if (!seedanceMedia && !rhMedia) {
+    for (const key of rhApp ? ['content-type', 'authorization'] : ['content-type', 'authorization', 'x-goog-api-key', 'x-dashscope-async']) {
       const val = request.headers.get(key)
       if (val) forwardHeaders.set(key, val)
     }
@@ -150,9 +171,24 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
     const limited = request.method === 'GET' ? null : limitBodySize(request.body, maxBodyBytes)
     // Workers derives Content-Length from fixed-length values (never a generic stream).
     // Bound reads before buffering so chunked uploads cannot exhaust memory.
-    const body = (seedanceApi || target.origin === 'https://api.pixai.art') && limited
+    let body: RequestInit['body'] = (seedanceApi || rhApp || target.origin === 'https://api.pixai.art') && limited
       ? new Uint8Array(await new Response(limited).arrayBuffer())
       : limited
+    if (rhRun || rhQuery) {
+      let input: { webappId?: unknown; nodeInfoList?: unknown; taskId?: unknown } | null = null
+      try { input = JSON.parse(new TextDecoder().decode(body as Uint8Array)) } catch { /* client error */ }
+      if (!input || typeof input !== 'object') return jsonResponse(400, 'Invalid RunningHub payload')
+      if (rhRun) {
+        if (input.webappId !== rhApp?.appId || !Array.isArray(input.nodeInfoList) || !input.nodeInfoList.length || input.nodeInfoList.length > 64) {
+          return jsonResponse(400, 'RunningHub application does not match the selected region')
+        }
+        body = JSON.stringify({ webappId: input.webappId, nodeInfoList: input.nodeInfoList, apiKey: rhKey })
+      } else {
+        if (!isRunningHubTaskId(input.taskId)) return jsonResponse(400, 'Invalid RunningHub task ID')
+        body = JSON.stringify({ taskId: input.taskId })
+      }
+      forwardHeaders.set('Content-Type', 'application/json')
+    }
     const upstream = await fetch(target.toString(), {
       method: request.method,
       headers: forwardHeaders,
@@ -165,7 +201,7 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
       return jsonResponse(502, 'Upstream redirect blocked')
     }
     const contentType = upstream.headers.get('content-type')
-    if (seedanceMedia && upstream.ok && !/^(image\/(?:jpeg|png|webp)|application\/octet-stream)(?:;|$)/i.test(contentType || '')) {
+    if ((seedanceMedia || rhMedia) && upstream.ok && !/^(image\/(?:jpeg|png|webp)|application\/octet-stream)(?:;|$)/i.test(contentType || '')) {
       await upstream.body?.cancel()
       return jsonResponse(502, 'Upstream result is not an image')
     }
@@ -182,6 +218,7 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
     if (err instanceof BodyTooLargeError) {
       return jsonResponse(413, `Request body exceeds ${maxBodyBytes} bytes`)
     }
+    if (rhApp || rhMedia) return jsonResponse(502, 'RunningHub upstream request failed')
     return jsonResponse(502, err instanceof Error ? err.message : 'Upstream proxy error')
   }
 }

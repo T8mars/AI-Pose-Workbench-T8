@@ -1,4 +1,11 @@
-export interface PoseItem {
+import type { RunningHubProvider } from '@/lib/runningHubEndpoints'
+
+interface CatalogEntry {
+  /** ISO date when the asset was added to the built-in catalog (not the artwork's creation date). */
+  catalogAddedOn?: string
+}
+
+export interface PoseItem extends CatalogEntry {
   source?: 'upload'
   /** 是否使用灰阶深度图（Depth Map）代替素体白模 */
   useDepth?: boolean
@@ -32,8 +39,8 @@ export interface CostumeView {
   原图: string
 }
 
-export interface CostumeItem {
-  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei'
+export interface CostumeItem extends CatalogEntry {
+  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'system'
   views?: CostumeView[]
   selectedView?: string
   一级分类?: '现实' | '二次元'
@@ -52,7 +59,7 @@ export interface CostumeItem {
   检索: string
 }
 
-export interface PortraitItem {
+export interface PortraitItem extends CatalogEntry {
   source?: 'upload' | 'local'
   id: string
   分区: string
@@ -85,7 +92,7 @@ export interface RecipeState {
   extraImages?: ExtraReferenceImage[]
 }
 
-export type ImageProviderId = 'seedance' | 'gemini' | 'gpt' | 'qwen' | 'doubao' | 'comfyui' | 'pixai'
+export type ImageProviderId = RunningHubProvider | 'seedance' | 'gemini' | 'gpt' | 'qwen' | 'doubao' | 'comfyui' | 'pixai'
 
 export interface ProviderEndpointConfig {
   baseUrl: string

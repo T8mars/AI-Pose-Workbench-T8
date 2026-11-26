@@ -34,6 +34,8 @@ test('desktop control is same-origin, authenticated, and only signals shutdown o
   const valid = await request('status')
   assert.equal(valid.headers['cache-control'], 'no-store')
   assert.equal(valid.json.token, token)
+  assert.equal(valid.json.restartAvailable, false)
+  assert.equal((await request('restart', 'POST', { 'x-desktop-token': token })).status, 501)
   assert.equal((await request('shutdown')).status, 405)
   assert.equal((await request('shutdown', 'POST')).status, 403)
   assert.equal((await request('shutdown', 'POST', { 'x-desktop-token': 'b'.repeat(64) })).status, 403)
@@ -42,4 +44,46 @@ test('desktop control is same-origin, authenticated, and only signals shutdown o
     assert.equal((await request('shutdown', 'POST', { 'x-desktop-token': token })).status, 202)
   }
   assert.equal(signals, 1)
+})
+
+
+test('restart is available only with a launcher callback and a current same-origin token', async (t) => {
+  const token = 'b'.repeat(64)
+  let starts = 0
+  let stops = 0
+  let failNext = true
+  const control = desktopControl(token, () => { stops++ }, async () => {
+    starts++
+    if (failNext) { failNext = false; throw new Error('fixture failure') }
+  })!
+  const server = createServer((req, res) => control(req, res, () => { res.writeHead(404).end() }))
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.closeAllConnections(); server.close() })
+  const { port } = server.address() as { port: number }
+  function request(action: string, method = 'POST', override: Record<string, string> = {}) {
+    const headers = { host: '127.0.0.1:4173', origin: 'http://127.0.0.1:4173', 'sec-fetch-site': 'same-origin', 'x-desktop-token': token, ...override }
+    return new Promise<{ status: number; data: Record<string, unknown> }>((resolve, reject) => {
+      const req = send('http://127.0.0.1:' + port + '/__desktop/' + action, { method, headers }, (res) => {
+        const chunks: Uint8Array[] = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => resolve({ status: res.statusCode!, data: JSON.parse(Buffer.concat(chunks).toString()) }))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+  }
+
+  assert.equal((await request('status', 'GET')).data.restartAvailable, true)
+  assert.equal((await request('restart', 'GET')).status, 405)
+  assert.equal((await request('restart', 'POST', { origin: 'http://another.example' })).status, 403)
+  assert.equal((await request('restart', 'POST', { 'x-desktop-token': 'c'.repeat(64) })).status, 403)
+  assert.equal(starts, 0)
+  assert.equal((await request('restart')).status, 503)
+  assert.equal((await request('status', 'GET')).data.restarting, false)
+  assert.deepEqual(await request('restart'), { status: 202, data: { restarting: true } })
+  assert.deepEqual(await request('restart'), { status: 202, data: { restarting: true } })
+  assert.equal((await request('shutdown')).status, 409)
+  assert.equal((await request('status', 'GET')).data.restarting, true)
+  assert.equal(starts, 2)
+  assert.equal(stops, 0)
 })

@@ -2,7 +2,7 @@
 
 把**人像、服装和姿势**组合成一套角色参考，在同一工作台配置模型、批量出图、对照成片并复用素材。项目由 T8 在 Anhao 的《AI 姿势图库中文版》基础上修改。
 
-**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.0.0/AI-Pose-Workbench-T8-2.0.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.1.0/AI-Pose-Workbench-T8-2.1.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
 
 ![Windows 桌面版合成台，左侧为参考图、模型和提示词，右侧为批次结果](docs/screenshots/studio.webp)
 
@@ -22,9 +22,11 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.0.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.1.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次选择 **同步原版图库**，保持联网并预留约 2 GB 可用空间，等待下载和解包完成。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用该图库，已同步的素材可以离线浏览。
+
+**更新**：从 v2.1.0 起，便携版每次启动都会检查本仓库的稳定版。发现新版时先显示更新日志；选择「暂不更新」不会下载。确认后会验签和校验文件，再让你选择重启或稍后启动。新旧 EXE 共存；更新后请使用新版 EXE（有旧快捷方式则改指新版）。v2.0.0 用户需先手动下载 v2.1.0。
 
 <p align="center"><img src="docs/screenshots/first-run.webp" width="750" alt="首次启动可同步原版图库或选择现有图库目录"></p>
 
@@ -38,8 +40,10 @@
 
 1. 点「参考图组合 → 从图库选择」。在弹窗内切换人像、服装、姿势，搜索或按分类筛选，点图片即可填入对应槽位。点「完成」回到当前配方。
 2. 三个槽位分别支持上传。常用素材可在各自图库的自定义分类中维护。内置姿势提供白模和深度图，自定义姿势使用上传原图。模型支持时，可继续拖入或粘贴附加参考。
+新增内置素材可直接搜索：P080「踏台回望」、梅酒红穿搭，以及中式中分直发、日系短波波、中式侧肩低马尾、日系偏分短波波、韩系锁骨外翻。合成台三类下拉都提供「最新」。
+
 3. 选择模型与画风预设，按需展开「高级参数」。例如要做街拍，可以写「保留人像的脸部和发型，按服装图还原搭配，沿用姿势图的走路动作，在傍晚的现代建筑外拍全身照」。
-4. 真真 AI 支持每批 **1／2／4／8 张**，运行中可以追加批次。每批会固定提交时的参考、模型、参数和提示词。工作台同步显示提交及运行状态，实际处理速度由渠道决定。
+4. 真真 AI、RunningHub 国内及海外支持每批 **1／2／4／8 张**，运行中可以追加批次。每批会固定提交时的参考、模型、参数和提示词。工作台同步显示提交及运行状态，实际处理速度由渠道决定。
 
 ![合成台内打开图库弹窗，可按人像、服装、姿势切换并直接填入配方](docs/screenshots/gallery.webp)
 
@@ -79,7 +83,7 @@
 | 生成时报密钥或余额错误 | 在对应渠道后台检查密钥、余额和模型权限，再回设置页核对渠道。 |
 | 参考图数量超出限制 | 查看模型参数区的参考图要求，调整素材数量或切换模型。 |
 | 找不到之前的历史或自定义素材 | 历史、配置和自定义素材随桌面版或浏览器的本地用户数据保存。切换浏览器、应用或用户配置时会使用各自的数据。 |
-| Windows 提示发布者未知 | 首个便携版本未进行 Authenticode 签名。请从本仓库 Releases 下载并对照发行说明里的 SHA-256。 |
+| Windows 提示发布者未知 | 便携版未进行 Windows Authenticode 签名。初次下载请使用此仓库 Releases 并校验 SHA-256；应用内更新另用内置 Ed25519 公钥校验签名，不依赖本机 API Key。 |
 
 <details>
 <summary><strong>从源码运行与打包</strong></summary>
@@ -98,6 +102,8 @@ pnpm preview --host 127.0.0.1 --port 4173 --strictPort
 预览入口为 [本机合成台](http://127.0.0.1:4173/studio)。
 
 在 Windows x64 上运行 `pnpm desktop:build` 构建 Electron 便携版，产物位于 `release/`。打包所需的渲染器和本地代理会随应用构建。首次启动时从原项目同步图库，或由用户指定已有图库目录。
+
+维护者发布时，先构建便携版，再为该版本准备 release-notes 文件。用本机受保护的签名私钥路径设置 T8_DESKTOP_SIGNING_KEY_FILE（不可提交或打包），执行 pnpm desktop:sign-release，把版本 EXE、windows-x64-update.json、windows-x64-update.sig 及 SHA-256 校验文件同时上传后再公开 Release。普通开发构建不需要私钥。
 
 </details>
 

@@ -8,7 +8,8 @@ import { t } from '@/i18n'
 import { toast } from '@/lib/notifications'
 import type { useSeedanceBatch } from '@/store/useSeedanceBatch'
 import type { GenerationHistoryItem } from '@/types/gallery'
-import type { SeedanceBatch } from '@/lib/seedanceBatch'
+import { batchProvider, type SeedanceBatch } from '@/lib/seedanceBatch'
+import { PROVIDER_META } from '@/services/aiGenerator'
 
 const STATUS = {
   queued: '未提交', submitting: '提交中', running: '生成中…', attention: '待恢复查询',
@@ -93,6 +94,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<ty
   return (
     <Section title={t('生成结果')} className="@lg/section:grid-cols-1"
       actions={<div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="text-xs text-muted-foreground">{t(PROVIDER_META[batchProvider(batch)].name)}</span>
         <span role="status" className="text-xs tabular-nums text-muted-foreground">{t('已完成 {done}/{total}', { done: complete, total: batch.items.length })}</span>
         {resultCount > 1 && <Button type="button" variant="outline" size="sm" disabled={packing} onClick={() => void downloadBatch()}>
           {packing ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}{t('下载整批')}

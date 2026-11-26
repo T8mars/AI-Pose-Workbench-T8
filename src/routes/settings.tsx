@@ -18,6 +18,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { detectComfyUi, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
+import { isRunningHubProvider, RUNNINGHUB_APPS } from '@/lib/runningHubEndpoints'
 import type { ImagePassMode } from '@/types/gallery'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
@@ -36,6 +37,7 @@ function SettingsPage() {
   const pid = apiConfig.activeProvider
   const meta = PROVIDER_META[pid]
   const pCfg = apiConfig.providers[pid]
+  const runningHub = isRunningHubProvider(pid)
 
   const handleDetectComfy = async () => {
     setTestingComfy(true)
@@ -81,7 +83,7 @@ function SettingsPage() {
               key={id}
               type="button"
               aria-pressed={isActive}
-              onClick={() => updateApiConfig({ activeProvider: id })}
+              onClick={() => { setShowKey(false); updateApiConfig({ activeProvider: id }) }}
               className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-all ${
                 isActive
                   ? 'border-primary bg-primary/6 font-semibold shadow-xs'
@@ -119,7 +121,7 @@ function SettingsPage() {
             <Button variant="ghost" size="sm" asChild>
               <a href={meta.docUrl} target="_blank" rel="noreferrer">
                 <ExternalLinkIcon className="size-3.5" />
-                {t('文档')}
+                {runningHub ? t('打开应用') : t('文档')}
               </a>
             </Button>
             <Button
@@ -148,7 +150,7 @@ function SettingsPage() {
           }
         >
           <Input
-            disabled={pid === 'pixai' || pid === 'seedance'}
+            disabled={pid === 'pixai' || pid === 'seedance' || runningHub}
             type={pid === 'comfyui' ? 'text' : 'url'}
             value={pCfg.baseUrl}
             onChange={(e) => updateProviderConfig(pid, { baseUrl: e.target.value })}
@@ -156,9 +158,11 @@ function SettingsPage() {
           />
         </Field>
 
-        <Field label={pid === 'comfyui' ? t('API Key（可选，本地留空）') : 'API Key'}>
+        <Field htmlFor="provider-api-key" label={runningHub ? t(meta.name) + ' API Key' : pid === 'comfyui' ? t('API Key（可选，本地留空）') : 'API Key'}>
           <div className="relative">
             <Input
+              id="provider-api-key"
+              autoComplete="off"
               type={showKey ? 'text' : 'password'}
               value={pCfg.apiKey}
               onChange={(e) => updateProviderConfig(pid, { apiKey: e.target.value })}
@@ -171,6 +175,7 @@ function SettingsPage() {
             />
             <button
               type="button"
+              aria-label={showKey ? t('隐藏 API Key') : t('显示 API Key')}
               onClick={() => setShowKey((s) => !s)}
               className="absolute top-1/2 right-3 -translate-y-1/2 text-muted-foreground hover:text-foreground"
             >
@@ -178,6 +183,21 @@ function SettingsPage() {
             </button>
           </div>
         </Field>
+
+        {runningHub && <Field label={t('获取 API Key')} hint={t('国内版和海外版的 Key 分开保存，仅发往对应站点，不互用。')}>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" asChild>
+              <a href={RUNNINGHUB_APPS['runninghub-cn'].keyUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLinkIcon className="size-3.5" />{t('获取国内 API Key')}
+              </a>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <a href={RUNNINGHUB_APPS['runninghub-global'].keyUrl} target="_blank" rel="noopener noreferrer">
+                <ExternalLinkIcon className="size-3.5" />{t('获取海外 API Key')}
+              </a>
+            </Button>
+          </div>
+        </Field>}
 
         {pid !== 'comfyui' && (
           <Field label={t('默认模型 ID')}>
@@ -218,7 +238,8 @@ function SettingsPage() {
       {/* 全局传输设置 */}
       {pid === 'pixai' && <p className="text-sm text-muted-foreground">{t('支持 Tsubaki.3 和 Tsubaki.3 Flash，每次输出一张。人像、服装、姿势各一图，按原始图片上传；默认启用本站代理。Key 随请求发送到本站代理与 PixAI，请仅在可信部署上使用。')}</p>}
       {pid === 'seedance' && <p className="text-sm text-muted-foreground">{t('真真 AI 使用同源代理。生成时，本地参考图会上传至真真 AI，公开图片地址可直接传递。')}</p>}
-      {pid !== 'comfyui' && pid !== 'seedance' && (
+      {runningHub && <p className="text-sm text-muted-foreground">{t('RunningHub 使用同源代理，按应用的实际输入上传参考图。')}</p>}
+      {pid !== 'comfyui' && pid !== 'seedance' && !runningHub && (
         <Section title={t('全局请求选项')}>
           {pid !== 'pixai' && <Field label={t('参考图传参方式')}>
             <Select

@@ -515,7 +515,7 @@ function BuiltInPoses() {
                 <div className="flex flex-col justify-between gap-4 border-t p-5 md:border-t-0 md:border-l">
                   <div className="space-y-4">
                     <DialogHeader>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2 md:pr-9">
                         <Badge>{it.姿势编号}</Badge>
                         <Badge variant="outline">{term(it.角度)}</Badge>
                         <div className="ml-auto inline-flex items-center rounded-md border bg-muted p-0.5">

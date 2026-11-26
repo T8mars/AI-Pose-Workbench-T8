@@ -1,5 +1,7 @@
 import { PIXAI_MODEL, PixAiRejectedError, PixAiTerminalError, resumePixAiTask, } from '@/services/pixai'
 import { isSeedanceTaskId, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError } from '@/services/seedance'
+import { resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError } from '@/services/runningHub'
+import { isRunningHubProvider, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { DEFAULT_SEEDANCE_MODEL } from '@/services/seedanceModels'
 import { isSeedanceOrigin, SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { DEFAULT_API_CONFIG, mergeStoredConfig, shouldEnableProxyByDefault } from './studioConfig'
@@ -65,6 +67,7 @@ const SAFE_MODE_KEY = 'pose_atlas_safe_mode_v1'
 function clearedOnTaskError(error: unknown) {
   return error instanceof PixAiRejectedError || error instanceof PixAiTerminalError ||
     error instanceof SeedanceRejectedError || error instanceof SeedanceTerminalError ||
+    error instanceof RunningHubRejectedError || error instanceof RunningHubTerminalError ||
     error instanceof ComfySubmissionRejectedError || (error instanceof ComfyTaskError && error.reason === 'failed')
 }
 
@@ -97,6 +100,7 @@ interface StudioContextValue {
   previewUrl: string
   setPreviewUrl: (url: string) => void
   isGenerating: boolean
+  isTrackingSingleTask: boolean
   generatingModel: string
   generationProgress: GenerationProgress | null
   generationError: string
@@ -516,7 +520,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const clearHistory = () => {
     void persistHistory(() => []).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success(t('已清空记录')) }).catch(() => toast.error(t('清空记录失败')))
   }
-  const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated && !activeTask && !isGenerating,
+  const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated &&
+    ((!activeTask && !isGenerating) || isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)),
     (item) => persistHistory((previous) => [item, ...previous.filter((entry) => entry.id !== item.id)].slice(0, HISTORY_LIMIT)))
   const customFaces = useCustomReferences('portrait')
   const customCostumes = useCustomReferences('costume')
@@ -567,7 +572,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         ? await resumeSeedanceTask({ ...tracking, task })
         : task.provider === 'pixai'
           ? await resumePixAiTask({ ...tracking, task })
-          : await resumeComfyTask({ ...tracking, task, timeoutSec: apiConfig.comfyuiParams.timeoutSec })
+          : 'promptId' in task
+            ? await resumeComfyTask({ ...tracking, task, timeoutSec: apiConfig.comfyuiParams.timeoutSec })
+            : await resumeRunningHubTask({ ...tracking, task })
       controller.signal.throwIfAborted()
       await completeGeneration(result, record, controller.signal)
     } catch (e) {
@@ -593,14 +600,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const record = activeTaskRef.current
     if (!record || record.task || isGeneratingRef.current) return
     const provider = record.provider
-    if (provider !== 'pixai' && provider !== 'seedance') return
+    if (provider !== 'pixai' && provider !== 'seedance' && !isRunningHubProvider(provider)) return
     const id = taskId.trim()
-    if (!isSeedanceTaskId(id)) { toast.error(t('任务编号格式无效')); return }
+    if (!(isRunningHubProvider(provider) ? isRunningHubTaskId(id) : isSeedanceTaskId(id))) { toast.error(t('任务编号格式无效')); return }
     const model = record.snapshot?.models[provider]?.model
     try {
       const task = provider === 'seedance'
         ? { provider, taskId: id, baseUrl: record.baseUrl && isSeedanceOrigin(record.baseUrl) ? record.baseUrl : SEEDANCE_BASE_URL, model: model || DEFAULT_SEEDANCE_MODEL.value, submittedAt: Date.now() } as const
-        : { provider, taskId: id, baseUrl: record.baseUrl || PROVIDER_META.pixai.defaultBaseUrl, model: model || PIXAI_MODEL, submittedAt: Date.now(), useProxy: true } as const
+        : isRunningHubProvider(provider)
+          ? { provider, taskId: id, baseUrl: RUNNINGHUB_APPS[provider].origin, model: RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() } as const
+          : { provider, taskId: id, baseUrl: record.baseUrl || PROVIDER_META.pixai.defaultBaseUrl, model: model || PIXAI_MODEL, submittedAt: Date.now(), useProxy: true } as const
       await saveActive({ ...record, unknown: false, task })
       await resumeGeneration()
     } catch { toast.error(t('恢复记录保存失败')) }
@@ -616,13 +625,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     window.addEventListener('online', resume)
     document.addEventListener('visibilitychange', resume)
     return () => { window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume) }
-  }, [idbHydrated, apiConfig.providers.comfyui.apiKey, apiConfig.providers.pixai.apiKey, apiConfig.providers.seedance.apiKey])
+  }, [idbHydrated, apiConfig.providers.comfyui.apiKey, apiConfig.providers.pixai.apiKey, apiConfig.providers.seedance.apiKey, apiConfig.providers['runninghub-cn'].apiKey, apiConfig.providers['runninghub-global'].apiKey])
   useEffect(() => () => trackingRef.current?.abort(), [])
   const startGeneration = async (overridePrompt?: string) => {
     if (!idbHydrated || isGeneratingRef.current || seedanceBatch.busy) return
     if (activeTaskRef.current) { toast.error(t('存在待确认任务，请先恢复或明确放弃记录')); return }
     const configSnapshot = apiConfig
-    const recipeSnapshot = ['pixai', 'seedance'].includes(apiConfig.activeProvider) ? { ...recipe, workflowImages: {}, workflowImagesIdentity: undefined } : recipe
+    const recipeSnapshot = (['pixai', 'seedance'].includes(apiConfig.activeProvider) || isRunningHubProvider(apiConfig.activeProvider)) ? { ...recipe, workflowImages: {}, workflowImagesIdentity: undefined } : recipe
     const finalPrompt = overridePrompt ?? customPrompt ?? buildRecipePrompt(recipeSnapshot, configSnapshot.stylePreset, configSnapshot.activeProvider === 'comfyui' && recipeSnapshot.workflowImagesIdentity === workflowIdentity(configSnapshot.comfyuiParams.workflowJson) ? Object.values(recipeSnapshot.workflowImages || {}) : [])
     let record: ActiveTask = { provider: configSnapshot.activeProvider, baseUrl: configSnapshot.providers[configSnapshot.activeProvider].baseUrl, prompt: finalPrompt, summary: [recipeSnapshot.portrait?.发型名称, recipeSnapshot.costume?.服装名称, recipeSnapshot.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成' }
     isGeneratingRef.current = true
@@ -635,7 +644,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     try {
       record.snapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt)
       controller.signal.throwIfAborted()
-      if (['comfyui', 'pixai', 'seedance'].includes(configSnapshot.activeProvider)) await idbWrite(TASK_KEY, null)
+      if (['comfyui', 'pixai', 'seedance'].includes(configSnapshot.activeProvider) || isRunningHubProvider(configSnapshot.activeProvider)) await idbWrite(TASK_KEY, null)
       const result = await generateCharacterImage({ recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, onProgress: setGenerationProgress, signal: controller.signal,
         onSubmitting: async (prepared) => {
           controller.signal.throwIfAborted()
@@ -688,6 +697,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         previewUrl,
         setPreviewUrl,
         isGenerating: isGenerating || seedanceBatch.busy,
+        isTrackingSingleTask: isGenerating,
         generatingModel,
         generationProgress,
         generationError,

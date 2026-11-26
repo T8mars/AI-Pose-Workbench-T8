@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import { desktopControl } from './server/desktopControl.ts'
+import { desktopRestartFor } from './server/desktopRestart.ts'
 import { serveApiProxy } from './server/proxy.ts'
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
@@ -58,7 +59,7 @@ function localAssetsAndProxyPlugin(): Plugin {
     configurePreviewServer(server) {
       const control = desktopControl(process.env.POSE_GALLERY_DESKTOP_TOKEN, () => {
         process.stdout.write('pose-gallery-shutdown-requested\n')
-      })
+      }, desktopRestartFor(rootDir))
       if (control) server.middlewares.use(control)
       server.middlewares.use(serve)
     },
@@ -83,7 +84,7 @@ const comfyProxy = {
 }
 
 export default defineConfig({
-  publicDir: false,
+  publicDir: 'public',
   plugins: [
     localAssetsAndProxyPlugin(),
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),

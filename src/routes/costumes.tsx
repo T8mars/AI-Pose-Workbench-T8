@@ -156,7 +156,7 @@ function BuiltInCostumes() {
       </div>
 
       <div className="space-y-1 text-xs text-muted-foreground">
-        {COSTUME_SOURCES.filter((entry) => (source === 'all' || source === entry.id) && (kind === '全部' || (['gia-anime', 'charadb'].includes(entry.id) ? '二次元' : '现实') === kind)).map((entry) => <p key={entry.id}><a href={entry.url} target="_blank" rel="noopener noreferrer" className="underline">{t(entry.label)}</a>{t('：')}{t(entry.notice)}</p>)}
+        {COSTUME_SOURCES.filter((entry) => (source === 'all' || source === entry.id) && (kind === '全部' || (['gia-anime', 'charadb'].includes(entry.id) ? '二次元' : '现实') === kind)).map((entry) => <p key={entry.id}>{entry.url ? <a href={entry.url} target="_blank" rel="noopener noreferrer" className="underline">{t(entry.label)}</a> : t(entry.label)}{t('：')}{t(entry.notice)}</p>)}
       </div>
       {/* 分类筛选药丸 */}
       <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">

@@ -1,10 +1,11 @@
 import { PIXAI_FLASH_MODEL } from '@/services/pixai'
+import { isRunningHubProvider } from '@/lib/runningHubEndpoints'
 import { seedanceReferences } from '@/services/seedance'
 import { seedanceModel, validateSeedanceInput } from '@/services/seedanceModels'
 import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
 import { SeedanceBatchResults } from '@/components/studio/SeedanceBatchResults'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
-import { BATCH_COUNTS, batchHasPending } from '@/lib/seedanceBatch'
+import { BATCH_COUNTS, batchHasPending, isBatchProvider } from '@/lib/seedanceBatch'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { ReferenceComparisonDialog } from '@/components/common/ReferenceComparisonDialog'
 import { ImageViewer } from '@/components/common/ImageViewer'
@@ -100,6 +101,7 @@ function StudioPage() {
     setCustomPrompt,
     previewUrl,
     isGenerating,
+    isTrackingSingleTask,
     generatingModel,
     generationProgress,
     generationError,
@@ -139,9 +141,10 @@ function StudioPage() {
   const referenceErrorsRef = useRef<HTMLDivElement | null>(null)
 
   const activeProvider = apiConfig.activeProvider
-  const useBatch = activeProvider === 'seedance'
+  const useBatch = isBatchProvider(activeProvider)
+  const legacyRunningHub = isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)
   const hasQueuedBatch = seedanceBatch.batches.some(batchHasPending)
-  const showBatch = !activeTask && (useBatch || hasQueuedBatch) && (seedanceBatch.batches.length > 0 || seedanceBatch.error)
+  const showBatch = (!activeTask || legacyRunningHub) && (useBatch || hasQueuedBatch) && (seedanceBatch.batches.length > 0 || seedanceBatch.error)
   const savingBatch = useBatch && seedanceBatch.enqueueing
   const providerMeta = PROVIDER_META[activeProvider]
   const providerCfg = apiConfig.providers[activeProvider]
@@ -434,12 +437,16 @@ function StudioPage() {
       requestAnimationFrame(() => referenceErrorsRef.current?.focus())
       return
     }
-    if (useBatch && seedance) {
-      const referenceCount = seedanceReferences(recipe).length
+    if (!useBatch) { void startGeneration(prompt); return }
+    const referenceCount = seedanceReferences(recipe).length
+    if (seedance) {
       try { validateSeedanceInput(seedance, prompt, referenceCount + (apiConfig.sendStitchedSheet && referenceCount > 0 ? 1 : 0)) }
       catch (error) { toast.error(error instanceof Error ? error.message : t('调用失败')); return }
-      void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt } })
-    } else void startGeneration(prompt)
+    } else if (isRunningHubProvider(activeProvider) && (!prompt.trim() || referenceCount === 0)) {
+      toast.error(t('请提供编辑提示词和至少一张参考图。'))
+      return
+    }
+    void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt } })
   }
 
   return (
@@ -1436,7 +1443,7 @@ function StudioPage() {
                   </>
                 )}
 
-                {activeProvider !== 'comfyui' && activeProvider !== 'pixai' && (
+                {activeProvider !== 'comfyui' && activeProvider !== 'pixai' && !isRunningHubProvider(activeProvider) && (
                   <>
                     {activeProvider !== 'seedance' && <Field label={t('图片传参方式')}>
                       <Select
@@ -1510,7 +1517,7 @@ function StudioPage() {
             </Field>}
             <Button
               onClick={handleGenerate}
-              disabled={!hydrated || !!activeTask || uploadingSlot !== null
+              disabled={!hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null
                 || (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating)}
               className="h-11 w-full text-sm font-semibold"
             >
@@ -1607,14 +1614,15 @@ function StudioPage() {
           </Section>}
           {activeTask && <Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
             <p className="break-all text-xs">{activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: 'promptId' in activeTask.task ? activeTask.task.promptId : activeTask.task.taskId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
-            {!activeTask.task && (activeTask.provider === 'pixai' || activeTask.provider === 'seedance') && <div className="flex flex-wrap gap-2">
+            {!activeTask.task && (activeTask.provider === 'pixai' || activeTask.provider === 'seedance' || isRunningHubProvider(activeTask.provider)) && <div className="flex flex-wrap gap-2">
               <Input aria-label={t('已确认的任务编号')} placeholder={t('已确认的任务编号')} value={recoveryTaskId} onChange={(e) => setRecoveryTaskId(e.target.value)} />
-              <Button disabled={isGenerating || !recoveryTaskId.trim()} onClick={() => void recoverProviderTask(recoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
+              <Button disabled={isTrackingSingleTask || !recoveryTaskId.trim()} onClick={() => void recoverProviderTask(recoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
             </div>}
+            {showBatch && isTrackingSingleTask && generationProgress && <p className="text-xs text-muted-foreground">{t(generationProgress.message)}</p>}
             <div className="flex flex-wrap gap-2">
-              <Button disabled={isGenerating || !activeTask.task} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
-              <Button variant="outline" disabled={!isGenerating} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
-              <Button variant="outline" disabled={isGenerating} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
+              <Button disabled={isTrackingSingleTask || !activeTask.task} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
+              <Button variant="outline" disabled={!isTrackingSingleTask} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
+              <Button variant="outline" disabled={isTrackingSingleTask} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
             </div>
           </Section>}
         </div>

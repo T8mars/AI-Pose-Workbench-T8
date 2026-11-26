@@ -5,16 +5,17 @@ const HOST = '127.0.0.1:4173'
 const ORIGIN = 'http://' + HOST
 const STATUS = '/__desktop/status'
 const STOP = '/__desktop/shutdown'
+const RESTART = '/__desktop/restart'
 const TOKEN = /^[a-f0-9]{64}$/
 const LOOPBACK = new Set(['127.0.0.1', '::ffff:127.0.0.1'])
 
-export function desktopControl(token: string | undefined, shutdown: () => void) {
+export function desktopControl(token: string | undefined, shutdown: () => void, restart?: () => Promise<void>) {
   if (!token || !TOKEN.test(token)) return undefined
   const secret = Buffer.from(token, 'hex')
-  let stopping = false
+  let action: 'stopping' | 'restarting' | undefined
 
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    if (req.url !== STATUS && req.url !== STOP) return next()
+    if (req.url !== STATUS && req.url !== STOP && req.url !== RESTART) return next()
 
     const send = (status: number, body: object) => {
       res.writeHead(status, {
@@ -33,7 +34,7 @@ export function desktopControl(token: string | undefined, shutdown: () => void) 
 
     if (req.url === STATUS) {
       if (req.method !== 'GET') return send(405, { error: 'Method not allowed' })
-      return send(200, { desktop: true, token, stopping })
+      return send(200, { desktop: true, token, stopping: action === 'stopping', restarting: action === 'restarting', restartAvailable: Boolean(restart) })
     }
     if (req.method !== 'POST') return send(405, { error: 'Method not allowed' })
     const received = req.headers['x-desktop-token']
@@ -41,8 +42,20 @@ export function desktopControl(token: string | undefined, shutdown: () => void) 
         || !timingSafeEqual(Buffer.from(received, 'hex'), secret)) {
       return send(403, { error: 'Invalid desktop request' })
     }
-    if (!stopping) {
-      stopping = true
+    if (req.url === RESTART) {
+      if (!restart) return send(501, { error: 'Desktop restart is not available' })
+      if (action === 'stopping') return send(409, { error: 'Desktop service is stopping' })
+      if (action === 'restarting') return send(202, { restarting: true })
+      action = 'restarting'
+      void Promise.resolve().then(restart).then(
+        () => send(202, { restarting: true }),
+        () => { action = undefined; send(503, { error: 'Could not start the desktop launcher' }) },
+      )
+      return
+    }
+    if (action === 'restarting') return send(409, { error: 'Desktop service is restarting' })
+    if (!action) {
+      action = 'stopping'
       res.once('finish', shutdown)
     }
     return send(202, { stopping: true })

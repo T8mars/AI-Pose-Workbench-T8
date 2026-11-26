@@ -1,4 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
+import { systemPoses } from './systemPoses'
+import { systemCostumes } from './systemCostumes'
+import { systemPortraits } from './systemPortraits'
 import type { CostumeItem, PortraitItem, PoseGroup, PoseItem } from '@/types/gallery'
 
 export const ANGLES = ['正面', '俯视', '仰视', '侧面', '斜侧'] as const
@@ -81,7 +84,7 @@ export const posesQuery = queryOptions({
     const res = await fetch('/data/pose-zh.json')
     if (!res.ok) throw new Error(`加载姿势数据失败: HTTP ${res.status}`)
     const data = (await res.json()) as PoseItem[]
-    return buildPoseGroups(data)
+    return buildPoseGroups([...data, ...systemPoses])
   },
 })
 
@@ -94,7 +97,7 @@ export const costumesQuery = queryOptions({
       if (!res.ok) throw new Error(`加载服装数据失败: HTTP ${res.status}`)
       return (await res.json()) as CostumeItem[]
     }))
-    return lists.flat()
+    return [...lists.flat(), ...systemCostumes]
   },
 })
 
@@ -104,6 +107,7 @@ export const portraitsQuery = queryOptions({
   queryFn: async () => {
     const res = await fetch('/data/portrait-zh.json', { cache: 'no-cache' })
     if (!res.ok) throw new Error(`加载人像数据失败: HTTP ${res.status}`)
-    return (await res.json()) as PortraitItem[]
+    const data = (await res.json()) as PortraitItem[]
+    return [...data, ...systemPortraits]
   },
 })

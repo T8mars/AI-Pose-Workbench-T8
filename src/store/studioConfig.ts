@@ -3,10 +3,17 @@ import { PROVIDER_META, DEFAULT_COMFY_PRESET, COMFYUI_WORKFLOW_TEMPLATES } from 
 import { DEFAULT_PIXAI_PARAMS, PIXAI_MODEL, PIXAI_MODELS } from '@/services/pixai'
 import { DEFAULT_SEEDANCE_MODEL, seedanceModel } from '@/services/seedanceModels'
 
+import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
+
 const COMFY_CONFIG_VERSION = 3
 
+function runningHubConfig(provider: RunningHubProvider, savedKey?: string) {
+  const app = RUNNINGHUB_APPS[provider]
+  return { baseUrl: app.origin, apiKey: typeof savedKey === 'string' ? savedKey : '', model: app.appId, customModel: '' }
+}
+
 export const shouldEnableProxyByDefault = (provider?: ImageProviderId) =>
-  provider === 'seedance' || provider === 'qwen' || provider === 'doubao' || provider === 'pixai'
+  isRunningHubProvider(provider) || provider === 'seedance' || provider === 'qwen' || provider === 'doubao' || provider === 'pixai'
 
 export const DEFAULT_API_CONFIG: ApiConfig = {
   activeProvider: 'seedance',
@@ -15,6 +22,8 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
   stylePreset: 'realistic',
   sendStitchedSheet: false,
   providers: {
+    'runninghub-cn': runningHubConfig('runninghub-cn'),
+    'runninghub-global': runningHubConfig('runninghub-global'),
     seedance: { baseUrl: PROVIDER_META.seedance.defaultBaseUrl, apiKey: '', model: DEFAULT_SEEDANCE_MODEL.value, customModel: '' },
     pixai: { baseUrl: PROVIDER_META.pixai.defaultBaseUrl, apiKey: '', model: PIXAI_MODEL, customModel: '' },
     gemini: {
@@ -128,7 +137,7 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
   const activeProvider = !hadOnlyDefaultProvider && obj.activeProvider && Object.hasOwn(PROVIDER_META, obj.activeProvider)
     ? obj.activeProvider : DEFAULT_API_CONFIG.activeProvider
   const useProxy =
-    activeProvider === 'seedance' || storedVer < 3
+    activeProvider === 'seedance' || isRunningHubProvider(activeProvider) || storedVer < 3
       ? shouldEnableProxyByDefault(activeProvider)
       : (obj.useProxy ?? shouldEnableProxyByDefault(activeProvider))
   const savedSeedance = obj.providers?.seedance
@@ -138,6 +147,8 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
     activeProvider,
     useProxy,
     providers: {
+      'runninghub-cn': runningHubConfig('runninghub-cn', obj.providers?.['runninghub-cn']?.apiKey),
+      'runninghub-global': runningHubConfig('runninghub-global', obj.providers?.['runninghub-global']?.apiKey),
       seedance: {
         ...DEFAULT_API_CONFIG.providers.seedance,
         apiKey: savedSeedance?.apiKey || '',

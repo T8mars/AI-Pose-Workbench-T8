@@ -4,26 +4,23 @@ export function referenceImageUrl(src: string): string {
   return /^(data:|blob:|https?:\/\/|\/)/i.test(src) ? src : `/${src}`
 }
 
+// The same depth layout applies to the synced gallery and the shipped first-party gallery.
+function depthVariant(raw: string, kind: 'img' | 'thumbs'): string {
+  const clean = raw.replace(/^\/+/, '')
+  const systemPrefix = 'assets/system-poses/'
+  const prefix = (clean.startsWith(systemPrefix) ? systemPrefix : '') + kind + '/'
+  if (!clean.startsWith(prefix) || clean.startsWith(prefix + 'depth/')) return raw
+  return prefix + 'depth/' + clean.slice(prefix.length).replace(/\.(jpe?g|png)$/i, '.webp')
+}
+
 export function poseThumbPath(pose: PoseItem, useDepth = Boolean(pose.useDepth)): string {
   const raw = pose.缩略图
-  if (pose.source === 'upload' || !useDepth || /^(data:|blob:|https?:\/\/)/i.test(raw)) return raw
-  const clean = raw.replace(/^\/+/, '')
-  if (clean.startsWith('thumbs/depth/')) return raw
-  if (clean.startsWith('thumbs/')) {
-    return `thumbs/depth/${clean.slice('thumbs/'.length).replace(/\.(jpe?g|png)$/i, '.webp')}`
-  }
-  return raw
+  return pose.source === 'upload' || !useDepth ? raw : depthVariant(raw, 'thumbs')
 }
 
 export function poseImagePath(pose: PoseItem, useDepth = Boolean(pose.useDepth)): string {
   const raw = pose.原图 || pose.缩略图
-  if (pose.source === 'upload' || !useDepth || /^(data:|blob:|https?:\/\/)/i.test(raw)) return raw
-  const clean = raw.replace(/^\/+/, '')
-  if (clean.startsWith('img/depth/')) return raw
-  if (clean.startsWith('img/')) {
-    return `img/depth/${clean.slice('img/'.length).replace(/\.(png|jpe?g)$/i, '.webp')}`
-  }
-  return raw
+  return pose.source === 'upload' || !useDepth ? raw : depthVariant(raw, 'img')
 }
 
 export function uploadedReferences(name: string, url: string, width: number, height: number, bytes: number) {

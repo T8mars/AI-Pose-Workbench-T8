@@ -41,3 +41,15 @@ thumbs/depth/*.jpg
 
 /.desktop-build/
 /release/
+
+
+# Credentials and local-only agent resources must not be staged.
+/.agents/
+/.codex/
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+*.p12
+*.key

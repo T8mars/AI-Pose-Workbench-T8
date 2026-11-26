@@ -3,7 +3,9 @@ import type { PixAiTaskHandle } from '@/services/pixai'
 import type { SeedanceTaskHandle } from '@/services/seedance'
 import type { GenerationSnapshot, ImageProviderId } from '@/types/gallery'
 
-export type TaskHandle = ComfyTaskHandle | PixAiTaskHandle | SeedanceTaskHandle
+import type { RunningHubTaskHandle } from '@/services/runningHub'
+
+export type TaskHandle = ComfyTaskHandle | PixAiTaskHandle | SeedanceTaskHandle | RunningHubTaskHandle
 export interface ActiveTask {
   task?: TaskHandle
   paused?: boolean

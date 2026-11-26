@@ -1,8 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { randomBytes } from 'node:crypto'
-import { isAbsolute } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
+import { runStartupUpdate } from './update.mjs'
+import { UPDATE_PUBLIC_KEY } from './update-trust.mjs'
 
 const profileOverride = app.commandLine.getSwitchValue('user-data-dir')
 if (isAbsolute(profileOverride)) app.setPath('userData', profileOverride)
@@ -91,4 +93,56 @@ async function openWorkbench() {
   })
   window.once('ready-to-show', () => window.show())
   await window.loadURL(origin + (gallery.root ? '/studio' : '/setup.html'))
+  if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64') void checkAtStartup(window)
+}
+
+
+async function checkAtStartup(owner) {
+  let approved = false
+  const portable = process.env.PORTABLE_EXECUTABLE_FILE
+  const folder = portable && isAbsolute(portable)
+    ? dirname(portable)
+    : join(app.getPath('downloads'), 'AI Pose Workbench T8')
+  async function ask(options) {
+    if (owner.isDestroyed()) return false
+    const { response } = await dialog.showMessageBox(owner, options)
+    return response === 0 && !owner.isDestroyed()
+  }
+  try {
+    await runStartupUpdate({
+      fetcher: (url, options) => net.fetch(url, options),
+      currentVersion: app.getVersion(), publicKey: UPDATE_PUBLIC_KEY, directory: folder,
+      confirm: async (update) => {
+        approved = await ask({
+          type: 'info', title: '发现新版 · AI Pose Workbench T8',
+          message: '发现新版 v' + update.version + '（当前 v' + app.getVersion() + '）',
+          detail: update.notes + '\n\n大小约 ' + Math.ceil(update.size / 1024 / 1024) + ' MB。下载前需要你确认，旧版文件会保留。',
+          buttons: ['下载更新', '暂不更新'], defaultId: 1, cancelId: 1, noLink: true,
+        })
+        return approved
+      },
+      onProgress: (ratio) => { if (!owner.isDestroyed()) owner.setProgressBar(ratio) },
+      offerRestart: (update, filename) => {
+        if (!owner.isDestroyed()) owner.setProgressBar(-1)
+        return ask({
+          type: 'info', title: '更新已下载', message: 'v' + update.version + ' 已通过验证并保存',
+          detail: '重启会中断本机正在执行的工作。如果还在生图，可稍后启动新版。\n\n' + filename,
+          buttons: ['重启到新版', '稍后启动'], defaultId: 1, cancelId: 1, noLink: true,
+        })
+      },
+      restart: (executable) => {
+        app.relaunch({ execPath: executable, args: isAbsolute(profileOverride) ? ['--user-data-dir=' + profileOverride] : [] })
+        app.quit()
+      },
+    })
+  } catch (error) {
+    if (approved && !owner.isDestroyed()) {
+      await dialog.showMessageBox(owner, { type: 'error', title: '更新未完成',
+        message: '新版未启动，当前版本未更改。', detail: error?.message || '请检查网络或可用磁盘空间。' })
+    } else {
+      console.warn('Desktop startup update check unavailable.', error?.code || error?.name || 'Error')
+    }
+  } finally {
+    if (!owner.isDestroyed()) owner.setProgressBar(-1)
+  }
 }

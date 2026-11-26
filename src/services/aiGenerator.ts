@@ -1,5 +1,7 @@
 import { generateWithPixAi, PIXAI_MODELS, type PixAiTaskHandle, type PreparedPixAiGeneration } from './pixai'
 import { generateWithSeedance, type PreparedSeedanceGeneration, type SeedanceTaskHandle } from './seedance'
+import { generateWithRunningHub, type RunningHubTaskHandle } from './runningHub'
+import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { SEEDANCE_MODELS } from './seedanceModels'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import type { ApiConfig, ExtraReferenceImage, ImageProviderId, RecipeState } from '@/types/gallery'
@@ -17,7 +19,7 @@ export interface PreparedComfyGeneration {
   workflow: Record<string, unknown>
 }
 
-export const PROVIDER_ORDER: ImageProviderId[] = ['seedance', 'gemini', 'gpt', 'qwen', 'doubao', 'pixai', 'comfyui']
+export const PROVIDER_ORDER: ImageProviderId[] = ['seedance', 'runninghub-cn', 'runninghub-global', 'gemini', 'gpt', 'qwen', 'doubao', 'pixai', 'comfyui']
 
 export const PROVIDER_META: Record<
   ImageProviderId,
@@ -35,6 +37,18 @@ export const PROVIDER_META: Record<
     defaultBaseUrl: SEEDANCE_BASE_URL,
     docUrl: SEEDANCE_BASE_URL + '/docs/',
     models: SEEDANCE_MODELS.map(({ value }) => ({ value, label: value })),
+  },
+  'runninghub-cn': {
+    id: 'runninghub-cn', name: RUNNINGHUB_APPS['runninghub-cn'].name, shortName: RUNNINGHUB_APPS['runninghub-cn'].shortName,
+    defaultBaseUrl: RUNNINGHUB_APPS['runninghub-cn'].origin,
+    docUrl: RUNNINGHUB_APPS['runninghub-cn'].origin + '/ai-detail/' + RUNNINGHUB_APPS['runninghub-cn'].appId,
+    models: [{ value: RUNNINGHUB_APPS['runninghub-cn'].appId, label: RUNNINGHUB_MODEL_NAME }],
+  },
+  'runninghub-global': {
+    id: 'runninghub-global', name: RUNNINGHUB_APPS['runninghub-global'].name, shortName: RUNNINGHUB_APPS['runninghub-global'].shortName,
+    defaultBaseUrl: RUNNINGHUB_APPS['runninghub-global'].origin,
+    docUrl: RUNNINGHUB_APPS['runninghub-global'].origin + '/ai-detail/' + RUNNINGHUB_APPS['runninghub-global'].appId,
+    models: [{ value: RUNNINGHUB_APPS['runninghub-global'].appId, label: RUNNINGHUB_MODEL_NAME }],
   },
   gemini: {
     id: 'gemini',
@@ -1561,7 +1575,7 @@ export async function generateCharacterImage(params: {
   config: ApiConfig
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration | PreparedPixAiGeneration | PreparedSeedanceGeneration) => Promise<void>
-  onSubmitted?: (task: ComfyTaskHandle | PixAiTaskHandle | SeedanceTaskHandle) => Promise<void>
+  onSubmitted?: (task: ComfyTaskHandle | PixAiTaskHandle | SeedanceTaskHandle | RunningHubTaskHandle) => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
   const { recipe, prompt, config, onProgress } = params
@@ -1573,6 +1587,7 @@ export async function generateCharacterImage(params: {
     throw new Error(`请先配置 ${PROVIDER_META[provider].name} 的 API Key`)
   }
 
+  if (isRunningHubProvider(provider)) return generateWithRunningHub({ ...params, provider, apiKey })
   if (provider === 'pixai') return generateWithPixAi(params)
   if (provider === 'seedance') {
     return generateWithSeedance({

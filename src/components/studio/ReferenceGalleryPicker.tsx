@@ -10,6 +10,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, Dia
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { costumeName, portraitStyle, portraitTitle, poseName, t, term, useLang } from '@/i18n'
+import { LATEST_GALLERY_ORDER, newestCatalogEntries } from '@/lib/galleryRecency'
 import { selectCostumeView } from '@/lib/costumeSources'
 import { CUSTOM_REFERENCE_SECTIONS, type ReferenceKind, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
@@ -106,9 +107,12 @@ function GalleryPanel({ slot }: { slot: ReferenceKind }) {
 
   const categories = useMemo(() => custom ? [] : [...new Set(entries.map((entry) => entry.category).filter(Boolean))], [entries, custom])
   const normalized = query.trim().toLocaleLowerCase(lang)
-  const matches = useMemo(() => entries.filter((entry) => (category === 'all' || entry.category === category) &&
-    (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized))),
-  [entries, category, lang, normalized])
+  const matches = useMemo(() => {
+    const latest = category === LATEST_GALLERY_ORDER
+    const filtered = entries.filter((entry) => (latest || category === 'all' || entry.category === category) &&
+      (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized)))
+    return latest ? newestCatalogEntries(filtered) : filtered
+  }, [entries, category, lang, normalized])
   const pending = custom ? !local.ready && !local.error : remote.isPending
   const failed = custom ? local.error : remote.isError ? t('图库加载失败') : ''
 
@@ -147,6 +151,7 @@ function GalleryPanel({ slot }: { slot: ReferenceKind }) {
             <SelectTrigger aria-label={t('筛选分类')} className="max-w-[42%] shrink-0 sm:max-w-44"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('全部分类')}</SelectItem>
+              <SelectItem value={LATEST_GALLERY_ORDER}>{t('最新')}</SelectItem>
               {categories.map((value) => <SelectItem key={value} value={value}>{term(value)}</SelectItem>)}
             </SelectContent>
           </Select>
