@@ -1,0 +1,75 @@
+import { build as bundle } from 'esbuild'
+import { build as packageApp } from 'electron-builder'
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const scratch = join(root, '.desktop-build')
+const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+await mkdir(scratch, { recursive: true })
+const stage = await mkdtemp(join(scratch, 'app-'))
+const runtime = join(stage, 'electron')
+
+try {
+  await prepareStage()
+  await createPortableApp()
+} finally {
+  await rm(stage, { recursive: true, force: true, maxRetries: 3 })
+}
+
+async function prepareStage() {
+  await mkdir(runtime, { recursive: true })
+  await bundle({
+    absWorkingDir: root,
+    entryPoints: ['electron/main.mjs'],
+    outfile: join(runtime, 'main.cjs'),
+    bundle: true,
+    platform: 'node',
+    target: 'node24',
+    format: 'cjs',
+    external: ['electron'],
+  })
+  const desktopFiles = ['preload.cjs', 'setup.html', 'setup.css', 'setup.mjs', 'icon.ico']
+  const name = 'ai-pose-workbench-t8'
+  const version = manifest.version
+  await Promise.all([
+    ...desktopFiles.map((file) => cp(join(root, 'electron', file), join(runtime, file))),
+    cp(join(root, 'LICENSE'), join(stage, 'LICENSE')),
+    cp(join(root, 'UPSTREAM_README.md'), join(stage, 'UPSTREAM_README.md')),
+    cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true }),
+    writeFile(join(stage, 'package.json'), JSON.stringify({
+      name, version, description: 'AI Pose Workbench · T8', author: 'T8mars', main: 'electron/main.cjs',
+    })),
+    // The runtime is already bundled. Keep parent workspace packages out of the archive.
+    writeFile(join(stage, 'package-lock.json'), JSON.stringify({
+      name, version, lockfileVersion: 3, packages: { '': { name, version } },
+    })),
+  ])
+  const index = join(stage, 'dist', 'index.html')
+  const html = await readFile(index, 'utf8')
+  await writeFile(index, html
+    .replace(/<script defer src="https:\/\/u\.authbox\.cn\/script\.js"[^>]*><\/script>/, '')
+    .replace(/<title>.*?<\/title>/, '<title>AI Pose Workbench · T8</title>'))
+}
+
+async function createPortableApp() {
+  await packageApp({
+    projectDir: stage,
+    publish: 'never',
+    config: {
+      appId: 'com.t8mars.ai-pose-workbench',
+      productName: 'AI Pose Workbench T8',
+      electronVersion: manifest.devDependencies.electron,
+      directories: { output: join(root, 'release') },
+      npmRebuild: false,
+      files: ['package.json', 'electron/**/*', 'dist/**/*', 'LICENSE', 'UPSTREAM_README.md'],
+      win: {
+        target: [{ target: 'portable', arch: ['x64'] }],
+        signExecutable: false,
+        icon: join(runtime, 'icon.ico'),
+      },
+      portable: { artifactName: 'AI-Pose-Workbench-T8-${version}-win-x64.exe' },
+    },
+  })
+}

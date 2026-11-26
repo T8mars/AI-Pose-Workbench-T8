@@ -1,0 +1,106 @@
+import { createReadStream } from 'node:fs'
+import { realpath, stat } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { extname, join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
+import { createProxyServer } from 'http-proxy-3'
+import { serveApiProxy } from '../server/proxy.ts'
+import { isGalleryAsset } from './gallery.mjs'
+
+const mime = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.csv': 'text/csv; charset=utf-8',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.avif': 'image/avif', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2', '.woff': 'font/woff',
+}
+
+const csp = [
+  "default-src 'self'", "script-src 'self'", "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:*", "connect-src 'self' data: blob: https: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+  "font-src 'self' data:", "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
+].join('; ')
+
+async function sendFile(base, pathname, req, res, localGallery = false) {
+  if (!base) return res.writeHead(404).end()
+  const file = resolve(base, pathname)
+  if (!file.startsWith(base + sep)) return res.writeHead(404).end()
+  // Selected gallery directories may contain symlinks or Windows junctions.
+  const actual = localGallery ? await realpath(file).catch(() => '') : file
+  if (!actual.startsWith(base + sep)) return res.writeHead(404).end()
+  const info = await stat(actual).catch(() => null)
+  if (!info?.isFile()) return res.writeHead(404).end()
+  res.writeHead(200, {
+    'Content-Type': mime[extname(file).toLowerCase()] || 'application/octet-stream',
+    'Content-Length': info.size,
+    'Cache-Control': pathname.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+  })
+  if (req.method === 'HEAD') return res.end()
+  await pipeline(createReadStream(actual), res)
+}
+
+export function createWorkbenchServer({ bundle, gallery, token, port }) {
+  const host = '127.0.0.1:' + port
+  const comfy = createProxyServer({
+    target: process.env.COMFYUI_URL || 'http://127.0.0.1:8000',
+    changeOrigin: true,
+  })
+  const allow = (req) => req.headers.host === host && req.headers['x-t8-desktop-session'] === token
+  const isComfy = (url) => /^\/comfy(?:\/|\?|$)/.test(url)
+  const prepareComfy = (req) => {
+    req.url = req.url.replace(/^\/comfy(?=\/|\?|$)/, '')
+    if (!req.url.startsWith('/')) req.url = '/' + req.url
+    delete req.headers.origin
+    delete req.headers['x-t8-desktop-session']
+  }
+
+  const listener = createServer(async (req, res) => {
+    if (!allow(req)) return res.writeHead(403).end()
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('Content-Security-Policy', csp)
+    const url = req.url || '/'
+    try {
+      const pathname = decodeURIComponent(new URL(url, 'http://' + host).pathname).slice(1)
+      if (pathname.includes('\\') || pathname.includes('\0') || pathname.split('/').some((part) => part === '..')) {
+        return res.writeHead(400).end()
+      }
+      if (pathname === 'api/proxy') {
+        delete req.headers['x-t8-desktop-session']
+        return await serveApiProxy(req, res)
+      }
+      if (isComfy(url)) {
+        prepareComfy(req)
+        return comfy.web(req, res, {}, () => {
+          if (!res.headersSent) res.writeHead(502)
+          res.end()
+        })
+      }
+      if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end()
+      if (isGalleryAsset(pathname)) {
+        const ext = extname(pathname).toLowerCase()
+        if (!['.json', '.csv', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'].includes(ext)) return res.writeHead(404).end()
+        return await sendFile(gallery.root, pathname, req, res, true)
+      }
+      if (['setup.html', 'setup.css', 'setup.mjs'].includes(pathname)) {
+        return await sendFile(join(bundle, 'electron'), pathname, req, res)
+      }
+      if (pathname.startsWith('assets/')) return await sendFile(join(bundle, 'dist'), pathname, req, res)
+      if (pathname.startsWith('api/') || pathname.startsWith('__desktop/')) return res.writeHead(404).end()
+      if (!gallery.root) return res.writeHead(302, { Location: '/setup.html' }).end()
+      return await sendFile(join(bundle, 'dist'), 'index.html', req, res)
+    } catch {
+      if (!res.headersSent) res.writeHead(500).end()
+      else res.destroy()
+    }
+  })
+  listener.on('upgrade', (req, socket, head) => {
+    if (!allow(req) || !isComfy(req.url || '')) return socket.destroy()
+    prepareComfy(req)
+    comfy.ws(req, socket, head, {}, () => socket.destroy())
+  })
+  return listener
+}

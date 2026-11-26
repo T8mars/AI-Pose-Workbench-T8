@@ -1,8 +1,7 @@
 import fs from 'node:fs'
 import { desktopControl } from './server/desktopControl.ts'
-import { handleProxy as forwardProxy } from './functions/api/proxy.ts'
+import { serveApiProxy } from './server/proxy.ts'
 import path from 'node:path'
-import { Readable } from 'node:stream'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
 import react from '@vitejs/plugin-react'
@@ -28,33 +27,10 @@ function localAssetsAndProxyPlugin(): Plugin {
   const rootDir = import.meta.dirname
   const prefixes = ['/data/', '/thumbs/', '/img/', '/og-cover.jpg', '/robots.txt', '/sitemap.xml']
 
-  const handleProxy = async (req: any, res: any) => {
-    try {
-      const method = req.method || 'POST'
-      const headers = new Headers()
-      for (const [key, value] of Object.entries(req.headers)) {
-        if (typeof value === 'string') headers.set(key, value)
-      }
-      // Share production validation, body limits, redirects and response headers.
-      const body = method === 'GET' || method === 'HEAD' ? undefined : Readable.toWeb(req) as ReadableStream<Uint8Array>
-      const request = new Request('http://localhost/api/proxy', {
-        method, headers, body, ...(body ? { duplex: 'half' } : {}),
-      } as RequestInit)
-      const upstream = await forwardProxy({ request, env: { PROXY_ALLOWED_ORIGINS: process.env.PROXY_ALLOWED_ORIGINS } })
-      res.statusCode = upstream.status
-      upstream.headers.forEach((value, key) => res.setHeader(key, value))
-      res.end(Buffer.from(await upstream.arrayBuffer()))
-    } catch (err: any) {
-      res.statusCode = 502
-      res.setHeader('Content-Type', 'application/json; charset=utf-8')
-      res.end(JSON.stringify({ error: { message: err?.message || 'Proxy request failed' } }))
-    }
-  }
-
   const serve = (req: any, res: any, next: any) => {
     const rawUrl = (req.url || '').split('?')[0]
     if (rawUrl === '/api/proxy') {
-      void handleProxy(req, res)
+      void serveApiProxy(req, res)
       return
     }
     const decoded = decodeURIComponent(rawUrl)

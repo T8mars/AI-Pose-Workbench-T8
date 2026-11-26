@@ -1,10 +1,84 @@
 # AI Pose Workbench · T8
 
-整合人像、服装和姿势参考的 AI 角色合成工作台。支持在合成台内选图、分批生成、自定义素材，以及从生成历史回填参考图。
+把**人像、服装和姿势**组合成一套角色参考，在同一工作台配置模型、批量出图、对照成片并复用素材。项目由 T8 在 Anhao 的《AI 姿势图库中文版》基础上修改。
 
-## 本地运行
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.0.0/AI-Pose-Workbench-T8-2.0.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
 
-需要 Node.js 22.12+、pnpm 10 和 Git。
+![Windows 桌面版合成台，左侧为参考图、模型和提示词，右侧为批次结果](docs/screenshots/studio.webp)
+
+*Electron 桌面版实拍。示例配方包含人像、服装和姿势，右侧显示下文的 ImageGen 示例成片，可打开对照、下载。*
+
+## 从参考图到成片
+
+| 人像参考 | 服装参考 | 姿势参考 | 示例成片 |
+| --- | --- | --- | --- |
+| 锁定人物的脸部与发型 | 指定外套、内搭和配饰 | 指定走姿和重心 | 结合角色参考、场景与光线 |
+
+<p align="center"><img src="docs/screenshots/reference-to-result.webp" width="740" alt="左上是人像，右上是穿搭，左下是走姿白模，右下是结合三项参考的街拍示例"></p>
+
+*上图由 ImageGen 制作，用于演示参考图与成片的对应关系。实际出图取决于所选模型、输入素材及提示词。*
+
+## 快速上手
+
+### 1. 打开桌面版并初始化图库
+
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.0.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+2. 首次选择 **同步原版图库**，保持联网并预留约 2 GB 可用空间，等待下载和解包完成。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
+3. 初始化完成后自动进入合成台。下次打开会继续使用该图库，已同步的素材可以离线浏览。
+
+<p align="center"><img src="docs/screenshots/first-run.webp" width="750" alt="首次启动可同步原版图库或选择现有图库目录"></p>
+
+### 2. 配置生图渠道
+
+- **真真 AI**位于协议列表首位，也是初始默认渠道。进入「API 接口配置 → 真真 AI」填写自己的 API Key，返回「合成台」选择模型 ID。新任务连接 `https://www.zzai.app`。[API 注册](https://api.seedance.nz/sign-up?aff=5f4w)
+- **ComfyUI** 要先启动本机服务。Desktop 默认端口为 `8000`，工作台可填写 `/comfy`。使用便携版的 `8188` 端口时，可填写对应服务地址，并按设置页提示允许工作台来源。导入 API 格式的工作流 JSON 后，将人像、服装、姿势槽位绑定到对应的载图节点，再运行工作流检查。[ComfyUI 接入说明](docs/comfyui-local.md)
+- Google Gemini、OpenAI、DashScope、火山方舟和 PixAI 可在各自设置中填写地址和密钥。参考图数量、尺寸和可调参数随模型变化，以当前模型的界面提示为准。
+
+### 3. 选图、写提示词、生成
+
+1. 点「参考图组合 → 从图库选择」。在弹窗内切换人像、服装、姿势，搜索或按分类筛选，点图片即可填入对应槽位。点「完成」回到当前配方。
+2. 三个槽位分别支持上传。常用素材可在各自图库的自定义分类中维护。内置姿势提供白模和深度图，自定义姿势使用上传原图。模型支持时，可继续拖入或粘贴附加参考。
+3. 选择模型与画风预设，按需展开「高级参数」。例如要做街拍，可以写「保留人像的脸部和发型，按服装图还原搭配，沿用姿势图的走路动作，在傍晚的现代建筑外拍全身照」。
+4. 真真 AI 支持每批 **1／2／4／8 张**，运行中可以追加批次。每批会固定提交时的参考、模型、参数和提示词。工作台同步显示提交及运行状态，实际处理速度由渠道决定。
+
+![合成台内打开图库弹窗，可按人像、服装、姿势切换并直接填入配方](docs/screenshots/gallery.webp)
+
+### 4. 下载、对照和复用
+
+- 出图后可单张下载，或将一批成功结果打包下载。单张失败时可单独重试。
+- 在「历史记录」按配方名称、模型或提示词查找。打开记录可对照该次参考图，将成片或参考图发送回人像、服装、姿势或附加参考槽位。
+- 重新打开工作台后，已知任务编号可继续查询。显示「提交结果未知」时，可在渠道后台核对任务编号，再使用「按编号恢复（只查询）」。
+
+![历史记录详情，左侧放大示例成片，右侧可选择当次参考和回填位置](docs/screenshots/history.webp)
+
+<details>
+<summary><strong>查看真真 AI 模型 ID</strong></summary>
+
+| 系列 | 模型 ID |
+| --- | --- |
+| Seedream 图生图 | `dola-seedream-5.5-i2i`、`dola-seedream-5.0-flash-i2i`、`dola-seedream-5.0-pro-i2i` |
+| Image G | `zhenzhen-image-g-v2.6-lowprice`、`zhenzhen-image-g-v2.5-lowprice` |
+| Nano Banana | `zhenzhen-image-nb-2.1-lowprice`、`zhenzhen-image-nb-pro` |
+| GK 编辑 | `zhenzhen-image-gk-v2-edit`、`zhenzhen-image-gk-v15-edit` |
+| Qwen Image | `qwen-image-global-2.1`、`qwen-image-3.0-global-i2i` |
+| MiniMax / MAI | `minimax-h3-image`、`mai-image-2-7-flash` |
+
+</details>
+
+## 常见问题
+
+| 遇到的情况 | 可检查的项目 |
+| --- | --- |
+| 首次同步失败 | 确认能访问 GitHub 且磁盘有剩余空间，点「同步原版图库」重试。也可以选择已下载的完整图库目录。 |
+| 生成时报密钥或余额错误 | 在对应渠道后台检查密钥、余额和模型权限，再回设置页核对渠道。 |
+| 参考图数量超出限制 | 查看模型参数区的参考图要求，调整素材数量或切换模型。 |
+| 找不到之前的历史或自定义素材 | 历史、配置和自定义素材随桌面版或浏览器的本地用户数据保存。切换浏览器、应用或用户配置时会使用各自的数据。 |
+| Windows 提示发布者未知 | 首个便携版本未进行 Authenticode 签名。请从本仓库 Releases 下载并对照发行说明里的 SHA-256。 |
+
+<details>
+<summary><strong>从源码运行与打包</strong></summary>
+
+开发环境需要 Node.js 22.12+、pnpm 10 和 Git。
 
 ```bash
 git clone https://github.com/T8mars/AI-Pose-Workbench-T8.git
@@ -15,14 +89,22 @@ pnpm build
 pnpm preview --host 127.0.0.1 --port 4173 --strictPort
 ```
 
-打开 [本机工作台](http://127.0.0.1:4173/studio)，在「API 接口配置」填写自己的 Key，或接入本机 ComfyUI。图库素材从原项目同步，沿用各自的来源和使用条件。
+预览入口为 [本机合成台](http://127.0.0.1:4173/studio)。
 
-## 来源与致谢
+在 Windows x64 上运行 `pnpm desktop:build` 构建 Electron 便携版，产物位于 `release/`。打包所需的渲染器和本地代理会随应用构建。首次启动时从原项目同步图库，或由用户指定已有图库目录。
 
-T8 在 Anhao 的 [AI 姿势图库中文版](https://github.com/anhao/ai-pose-gallery-zh) 基础上修改。感谢 Anhao 的中文整理与开发，以及ギア、たき AI 和其他素材作者。
+</details>
 
-请阅读 [原版使用说明与免责声明](UPSTREAM_README.md) 和 [许可证及素材范围](LICENSE)。
+## 来源、使用说明与致谢
+
+T8 在 Anhao 的 [AI 姿势图库中文版](https://github.com/anhao/ai-pose-gallery-zh) 基础上修改。感谢 Anhao 的中文整理与开发，也感谢ギア、たき AI 及其他素材作者。
+
+原版使用说明与免责声明已保留，也可从应用侧栏进入「使用指南与免责声明」。软件与图库素材分别适用各自的许可条件，请在使用前查阅。[原版使用说明与免责声明](UPSTREAM_README.md) · [许可证与素材范围](LICENSE)
 
 ## T8 资源
 
-[B站](https://space.bilibili.com/385085361) · [YouTube](https://www.youtube.com/@T8star-Aix/) · [API 注册](https://api.seedance.nz/sign-up?aff=5f4w) · [在线 AI 应用](https://www.runninghub.ai/zh-cn/user-center/1907375370302308353/userPost?inviteCode=rh-v1121) · [ComfyUI 整合包](https://pan.quark.cn/s/264edb7e36bd) · [模型网盘](https://pan.quark.cn/s/c9c267081fbf) · [Hugging Face](https://huggingface.co/t8star)
+| 类型 | 链接 |
+| --- | --- |
+| 视频与动态 | [B站](https://space.bilibili.com/385085361) · [YouTube](https://www.youtube.com/@T8star-Aix/) |
+| 在线服务 | [API 注册](https://api.seedance.nz/sign-up?aff=5f4w) · [在线 AI 应用](https://www.runninghub.ai/zh-cn/user-center/1907375370302308353/userPost?inviteCode=rh-v1121) |
+| 本地安装与模型 | [ComfyUI 整合包](https://pan.quark.cn/s/264edb7e36bd) · [模型网盘](https://pan.quark.cn/s/c9c267081fbf) · [Hugging Face](https://huggingface.co/t8star) |

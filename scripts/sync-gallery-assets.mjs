@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { GALLERY_REPOSITORY, GALLERY_REVISION } from './gallery-source.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const upstream = 'https://github.com/anhao/ai-pose-gallery-zh.git'
-const revision = '8b6243fb8d5329f4ed12efa1b1f1137908d49c92'
+
 const assets = ['data', 'img', 'thumbs', 'skills', 'og-cover.jpg']
 const scratchRoot = realpathSync(tmpdir())
 const scratch = mkdtempSync(join(scratchRoot, 't8-pose-assets-'))
@@ -17,7 +17,7 @@ function git(...args) {
 
 try {
   git('init', '--quiet')
-  git('fetch', '--depth=1', '--no-tags', upstream, revision)
+  git('fetch', '--depth=1', '--no-tags', GALLERY_REPOSITORY, GALLERY_REVISION)
   git('checkout', '--quiet', 'FETCH_HEAD', '--', ...assets)
   for (const path of assets) {
     cpSync(join(scratch, path), join(root, path), { recursive: true, force: false })

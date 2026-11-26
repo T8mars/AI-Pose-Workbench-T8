@@ -1,0 +1,56 @@
+const sync = document.querySelector('#sync')
+const choose = document.querySelector('#choose')
+const status = document.querySelector('#status')
+const progress = document.querySelector('progress')
+const gallery = window.desktopGallery
+let choosing = false
+let choiceError = ''
+
+function formatSize(bytes) {
+  const mb = bytes / (1024 * 1024)
+  return mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB'
+}
+
+async function update() {
+  const result = await gallery.status()
+  if (result.phase === 'ready') {
+    location.replace('/studio')
+    return
+  }
+  const downloading = result.phase === 'downloading'
+  sync.disabled = choose.disabled = downloading || choosing
+  progress.hidden = !downloading
+  if (result.total > 0) {
+    progress.max = result.total
+    progress.value = result.received
+  } else {
+    progress.removeAttribute('value')
+  }
+  const error = choiceError || result.message
+  status.dataset.error = String(Boolean(error))
+  status.textContent = error || (downloading ? result.received > 0
+    ? '正在同步，已接收 ' + formatSize(result.received)
+    : '正在连接 Github…' : '')
+}
+
+async function refresh() {
+  try { await update() }
+  catch { status.textContent = '无法读取同步状态，请重新打开工作台。' }
+}
+
+sync.addEventListener('click', async () => {
+  choiceError = ''
+  sync.disabled = choose.disabled = true
+  await gallery.sync().catch(() => { choiceError = '无法启动同步，请重新打开工作台。' })
+  await refresh()
+})
+choose.addEventListener('click', async () => {
+  choiceError = ''
+  choosing = sync.disabled = choose.disabled = true
+  choiceError = await gallery.choose().catch(() => '无法打开目录选择器，请重试。')
+  choosing = false
+  await refresh()
+})
+
+void refresh()
+setInterval(refresh, 500)
