@@ -1,0 +1,40 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 工具产物
+*.part
+download_failed.txt
+verify_failed.txt
+
+# 本地/编辑器
+.workbuddy/
+.idea/
+.vscode/
+node_modules/
+.wrangler/
+.tanstack/
+
+# 构建产物与原始 PNG 备份（不上传 Git）
+dist/
+backups/
+img/costume/*.png
+img/portrait/*.png
+img/depth/*.png
+thumbs/depth/*.jpg
+
+# 从原项目同步的图库素材，以及本机交接记录
+/data/
+/img/
+/thumbs/
+/skills/
+/og-cover.jpg
+/docs/AGENT_HANDOFF.md

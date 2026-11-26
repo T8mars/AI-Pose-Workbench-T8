@@ -1,0 +1,197 @@
+import { useQuery } from '@tanstack/react-query'
+import { CheckIcon, ImageIcon, ImagesIcon, LoaderCircleIcon, PersonStandingIcon, SearchIcon, ShirtIcon, UserRoundIcon } from 'lucide-react'
+import { Tabs } from 'radix-ui'
+import { useMemo, useRef, useState } from 'react'
+import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
+import { EmptyState } from '@/components/common/EmptyState'
+import { ReferenceLibrarySwitcher } from '@/components/common/CustomReferenceLibrary'
+import { Button } from '@/components/ui/button'
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { costumeName, portraitStyle, portraitTitle, poseName, t, term, useLang } from '@/i18n'
+import { selectCostumeView } from '@/lib/costumeSources'
+import { CUSTOM_REFERENCE_SECTIONS, type ReferenceKind, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
+import { cn } from '@/lib/utils'
+import { useStudio } from '@/store/studioStore'
+import type { CostumeItem, PortraitItem, PoseItem } from '@/types/gallery'
+
+const SLOTS = [
+  { kind: 'portrait', label: '人像', icon: UserRoundIcon },
+  { kind: 'costume', label: '服装', icon: ShirtIcon },
+  { kind: 'pose', label: '姿势', icon: PersonStandingIcon },
+] as const
+const PAGE_SIZE = 36
+
+type Entry = (
+  | { kind: 'portrait'; item: PortraitItem }
+  | { kind: 'costume'; item: CostumeItem }
+  | { kind: 'pose'; item: PoseItem }
+) & { title: string; detail: string; category: string; thumbnail: string; search: string }
+
+export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
+  const { recipe } = useStudio()
+  const [slot, setSlot] = useState<ReferenceKind>('portrait')
+  const selected = SLOTS.filter(({ kind }) => recipe[kind]).length
+  return (
+    <Dialog onOpenChange={(open) => {
+      if (open) setSlot(SLOTS.find(({ kind }) => !recipe[kind])?.kind ?? 'portrait')
+    }}>
+      <DialogTrigger asChild>
+        <Button type="button" size="sm" className="h-8 gap-1.5 px-2.5 text-xs" disabled={disabled}>
+          <ImagesIcon className="size-3.5" />{t('从图库选择')}
+        </Button>
+      </DialogTrigger>
+      <DialogContent className="flex h-[min(88dvh,50rem)] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[min(66rem,calc(100%-2rem))]">
+        <div className="flex shrink-0 items-center gap-3 border-b px-4 py-4 pr-12 sm:px-6 sm:pr-14">
+          <div className="hidden size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:grid">
+            <ImagesIcon className="size-5" />
+          </div>
+          <div className="min-w-0">
+            <DialogTitle className="text-base">{t('从图库选择')}</DialogTitle>
+            <DialogDescription className="mt-1 text-xs">{t('点击图片填入对应的配方槽位。')}</DialogDescription>
+          </div>
+        </div>
+        <Tabs.Root value={slot} onValueChange={(value) => setSlot(value as ReferenceKind)} className="flex min-h-0 flex-1 flex-col">
+          <Tabs.List aria-label={t('素材类型')} className="mx-4 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-muted p-1 sm:mx-6">
+            {SLOTS.map(({ kind, label, icon: Icon }) => (
+              <Tabs.Trigger key={kind} value={kind}
+                className="flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs sm:text-sm">
+                <Icon className="size-4 shrink-0" />
+                {t(label)}
+                {recipe[kind] && <CheckIcon aria-hidden="true" className="size-3 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+              </Tabs.Trigger>
+            ))}
+          </Tabs.List>
+          <Tabs.Content key={slot} value={slot} className="flex min-h-0 flex-1 flex-col outline-none">
+            <GalleryPanel slot={slot} />
+          </Tabs.Content>
+        </Tabs.Root>
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
+          <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{t('已选参考 {n}/3', { n: selected })}</span>
+          <DialogClose asChild><Button size="sm" className="min-w-20">{t('完成')}</Button></DialogClose>
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function GalleryPanel({ slot }: { slot: ReferenceKind }) {
+  const { recipe, safeMode, poseDepthMode, customFaces, customCostumes, customPoses, setPortrait, setCostume, setPose } = useStudio()
+  const lang = useLang()
+  const [custom, setCustom] = useState(false)
+  const [query, setQuery] = useState('')
+  const [category, setCategory] = useState('all')
+  const [shown, setShown] = useState(PAGE_SIZE)
+  const scroll = useRef<HTMLDivElement>(null)
+  const portraits = useQuery({ ...portraitsQuery, enabled: slot === 'portrait' && !custom })
+  const costumes = useQuery({ ...costumesQuery, enabled: slot === 'costume' && !custom })
+  const poses = useQuery({ ...posesQuery, enabled: slot === 'pose' && !custom })
+  const remote = { portrait: portraits, costume: costumes, pose: poses }[slot]
+  const local = { portrait: customFaces, costume: customCostumes, pose: customPoses }[slot]
+  const entries = useMemo<Entry[]>(() => {
+    if (slot === 'portrait') return (custom ? customFaces.items : portraits.data ?? []).map((item) => ({
+      kind: 'portrait', item, title: portraitTitle(item), detail: item.发长 ? term(item.发长) : '',
+      category: item.发长, thumbnail: item.缩略图, search: item.检索 + ' ' + portraitStyle(item),
+    }))
+    if (slot === 'costume') return (custom ? customCostumes.items : costumes.data ?? []).filter((item) => !safeMode || !isNsfwCostume(item)).map((item) => ({
+      kind: 'costume', item, title: costumeName(item), detail: custom ? '' : term(item.分类),
+      category: item.分类, thumbnail: item.缩略图, search: [item.关键词, item.来源, ...(item.标签 || []).map(term)].filter(Boolean).join(' '),
+    }))
+    return (custom ? customPoses.items : poses.data?.groups.flatMap((group) => group.order) ?? []).filter((item) => !safeMode || !isNsfwPose(item)).map((item) => ({
+      kind: 'pose', item, title: poseName(item), detail: [item.姿势编号, item.角度 && term(item.角度)].filter(Boolean).join(' · '),
+      category: item.分类, thumbnail: poseThumbPath(item, poseDepthMode), search: [item.检索, item.体系, term(item.体系)].join(' '),
+    }))
+  }, [slot, custom, customFaces.items, customCostumes.items, customPoses.items, portraits.data, costumes.data, poses.data, safeMode, poseDepthMode])
+
+  const categories = useMemo(() => custom ? [] : [...new Set(entries.map((entry) => entry.category).filter(Boolean))], [entries, custom])
+  const normalized = query.trim().toLocaleLowerCase(lang)
+  const matches = useMemo(() => entries.filter((entry) => (category === 'all' || entry.category === category) &&
+    (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized))),
+  [entries, category, lang, normalized])
+  const pending = custom ? !local.ready && !local.error : remote.isPending
+  const failed = custom ? local.error : remote.isError ? t('图库加载失败') : ''
+
+  function resetScroll() {
+    setShown(PAGE_SIZE)
+    if (scroll.current) scroll.current.scrollTop = 0
+  }
+
+  function pick(entry: Entry) {
+    if (entry.kind === 'portrait') setPortrait(entry.item)
+    else if (entry.kind === 'costume') {
+      // Re-selecting a costume keeps any view the user has already chosen in the recipe.
+      if (recipe.costume?.id !== entry.item.id) setCostume(selectCostumeView(entry.item))
+    } else {
+      const useDepth = entry.item.source !== 'upload' && (recipe.pose?.useDepth ?? poseDepthMode)
+      setPose({ ...entry.item, useDepth })
+    }
+  }
+
+  return <>
+    <div className="grid shrink-0 gap-2 px-4 py-3 sm:flex sm:items-center sm:px-6">
+      <ReferenceLibrarySwitcher custom={custom} count={local.items.length} label={t(CUSTOM_REFERENCE_SECTIONS[slot])} onChange={(value) => {
+        setCustom(value)
+        setCategory('all')
+        setQuery('')
+        resetScroll()
+      }} />
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div className="relative min-w-0 flex-1">
+          <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input className="pl-9" value={query} aria-label={t('搜索图库')} placeholder={t('搜索图库')}
+            onChange={(event) => { setQuery(event.target.value); resetScroll() }} />
+        </div>
+        {categories.length > 0 && (
+          <Select value={category} onValueChange={(value) => { setCategory(value); resetScroll() }}>
+            <SelectTrigger aria-label={t('筛选分类')} className="max-w-[42%] shrink-0 sm:max-w-44"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('全部分类')}</SelectItem>
+              {categories.map((value) => <SelectItem key={value} value={value}>{term(value)}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        )}
+      </div>
+    </div>
+    <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t bg-muted/20 px-4 pt-4 pb-5 sm:px-6">
+      {pending ? <p role="status" className="flex justify-center gap-2 py-12 text-sm text-muted-foreground">
+        <LoaderCircleIcon className="size-4 animate-spin" />{t('正在加载图库…')}
+      </p> : failed ? <div className="flex flex-col items-center gap-3 py-12 text-sm">
+        <p role="alert">{failed}</p>
+        {!custom && <Button variant="outline" size="sm" onClick={() => void remote.refetch()}>{t('重试')}</Button>}
+      </div> : matches.length === 0 ? (
+        <EmptyState icon={ImagesIcon} title={custom && !query.trim() ? t('暂无自定义素材') : t('没有找到匹配的素材')} />
+      ) : <>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          {matches.slice(0, shown).map((entry) => <GalleryCard key={entry.item.id} entry={entry}
+            selected={recipe[slot]?.id === entry.item.id} onPick={() => pick(entry)} />)}
+        </div>
+        {shown < matches.length && <div className="mt-4 flex justify-center">
+          <Button size="sm" variant="outline" onClick={() => setShown((previous) => previous + PAGE_SIZE)}>{t('加载更多')}</Button>
+        </div>}
+      </>}
+    </div>
+  </>
+}
+
+function GalleryCard({ entry, selected, onPick }: { entry: Entry; selected: boolean; onPick: () => void }) {
+  return (
+    <button type="button" aria-pressed={selected} title={entry.title} onClick={onPick}
+      className={cn('group min-w-0 overflow-hidden rounded-xl border bg-card text-left outline-none transition hover:border-primary/60 focus-visible:ring-2 focus-visible:ring-ring',
+        selected ? 'border-primary ring-1 ring-primary' : 'border-border/80')}>
+      <div className="relative grid aspect-4/5 place-items-center overflow-hidden bg-muted">
+        <ImageIcon aria-hidden="true" className="absolute size-5 text-muted-foreground/60" />
+        <img src={referenceImageUrl(entry.thumbnail)} alt="" loading="lazy" decoding="async"
+          onError={(event) => { event.currentTarget.hidden = true }}
+          className={cn('relative size-full bg-muted', entry.kind === 'portrait' ? 'object-cover' : 'object-contain')} />
+        {selected && <span className="absolute top-2 right-2 grid size-6 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
+          <CheckIcon aria-hidden="true" className="size-4" />
+        </span>}
+      </div>
+      <div className="space-y-0.5 px-2.5 py-2">
+        <p className="truncate text-xs font-medium">{entry.title}</p>
+        {entry.detail && <p className="truncate text-[11px] text-muted-foreground">{entry.detail}</p>}
+      </div>
+    </button>
+  )
+}
