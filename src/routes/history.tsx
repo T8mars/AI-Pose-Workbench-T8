@@ -1,6 +1,7 @@
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowUpRightIcon, DownloadIcon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
+import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
 import { ReferenceComparisonDialog } from '@/components/common/ReferenceComparisonDialog'
@@ -68,6 +69,7 @@ function HistoryPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     <Button variant="outline" size="sm" onClick={() => setDetails(item.id)}><SendIcon />{t('发送')}</Button>
+                    <GalleryPublishButton item={item} />
                     <Button variant="ghost" size="icon-sm" aria-label={t('对比参考')} title={t('对比参考')} onClick={() => setComparing(item)}><ScanSearchIcon /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={t('删除此记录')} title={t('删除此记录')} onClick={() => {
                       if (window.confirm(t('确定删除这条生成记录？'))) removeHistoryItem(item.id)
@@ -159,6 +161,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
           </label>
           <div className="flex flex-wrap gap-2">
             <Button disabled={sending} onClick={() => void send()}><SendIcon />{sending ? t('正在保存…') : t('发送到工作台')}</Button>
+            {selected.id === 'result' && <GalleryPublishButton item={item} />}
             <Button variant="outline" size="icon" title={t('下载图片')} aria-label={t('下载图片')} asChild>
               <a href={selected.url} download={`reference-${selected.id.replace(/[^a-z0-9-]/gi, '-')}.${selected.url.match(/^data:image\/(\w+)/)?.[1] || 'png'}`}><DownloadIcon /></a>
             </Button>

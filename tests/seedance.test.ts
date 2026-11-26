@@ -73,7 +73,12 @@ test('GK edits and MAI Flash have distinct reference and payload contracts', () 
   assert.throws(() => seedancePayload(gk2, prompt, Array(4).fill(reference)), /参考图/)
   const gk15 = seedanceModel('zhenzhen-image-gk-v15-edit')!
   assert.deepEqual(seedancePayload(gk15, prompt, [reference]), { model: gk15.value, prompt, n: 1, images: [reference], size: '1:1' })
-  assert.throws(() => seedancePayload(gk15, prompt, [reference, reference]), /参考图/)
+  const fiveReferences = Array.from({ length: 5 }, (_, index) => `${reference}?image=${index + 1}`)
+  assert.deepEqual(seedancePayload(gk15, prompt, fiveReferences, { ratio: '16:9' }), {
+    model: gk15.value, prompt, n: 1, images: fiveReferences, size: '16:9',
+  })
+  assert.throws(() => seedancePayload(gk15, prompt, []), /参考图/)
+  assert.throws(() => seedancePayload(gk15, prompt, [...fiveReferences, reference]), /参考图/)
   const mai = seedanceModel('mai-image-2-7-flash')!
   assert.deepEqual(seedancePayload(mai, prompt, [reference], { resolution: '2k', ratio: '16:9', background: 'opaque' }), {
     model: mai.value, prompt, n: 1, images: [reference], background: 'opaque',

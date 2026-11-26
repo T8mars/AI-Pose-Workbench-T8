@@ -238,7 +238,7 @@ export async function resumeSeedanceTask({ task, apiKey, signal, onProgress }: {
       if (!url) throw new Error(`[真真 AI] 任务 ${task.taskId} 没有返回图片地址`)
       onProgress?.({ stage: 'download', message: '真真 AI 正在下载生成结果…' })
       const imageUrl = await downloadResult(url, signal)
-      return { imageUrl, modelUsed: task.model, providerUsed: 'seedance' as const }
+      return { imageUrl, sourceImageUrl: url, modelUsed: task.model, providerUsed: 'seedance' as const }
     }
     const status = record?.status
     if (status !== 'NOT_START' && status !== 'SUBMITTED' && status !== 'QUEUED' && status !== 'IN_PROGRESS') {

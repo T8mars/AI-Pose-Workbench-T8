@@ -1128,7 +1128,7 @@ export interface GenerationProgress {
   connection?: 'connecting' | 'connected' | 'reconnecting' | 'degraded'
 }
 
-type GenerationResult = { imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }
+type GenerationResult = { imageUrl: string; sourceImageUrl?: string; modelUsed: string; providerUsed: ImageProviderId }
 
 function checkTrackingSignal(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('已停止跟踪，后台任务继续执行', 'AbortError')

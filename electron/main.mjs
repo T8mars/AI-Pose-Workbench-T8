@@ -57,7 +57,7 @@ async function openWorkbench() {
   session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
   session.setPermissionCheckHandler(() => false)
 
-  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/settings', '/setup.html'])
+  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/gallery', '/settings', '/setup.html'])
   const isLocal = (url) => {
     if (!URL.canParse(url)) return false
     const target = new URL(url)

@@ -38,7 +38,7 @@ export const SEEDANCE_MODELS: readonly Model[] = [
   { value: 'minimax-h3-image', family: 'minimax', minRefs: 0, maxRefs: 16, resolutions: THREE_RESOLUTIONS, ratios: [...RATIOS, '1:3', '3:1'], formats: ['jpeg', 'png', 'webp'], seedMax: 2147483647 },
   { value: 'zhenzhen-image-gk-v2-edit', family: 'gk2Edit', minRefs: 1, maxRefs: 3, promptMax: 20000, resolutions: ['1k', '2k'],
     ratios: ['auto', '16:9', '19.5:9', '1:1', '1:2', '20:9', '2:1', '2:3', '3:2', '3:4', '4:3', '9:16', '9:19.5', '9:20'] },
-  { value: 'zhenzhen-image-gk-v15-edit', family: 'gk15Edit', minRefs: 1, maxRefs: 1, promptMax: 20000, resolutions: [], ratios: ['1:1', '16:9', '9:16', '3:2', '2:3'] },
+  { value: 'zhenzhen-image-gk-v15-edit', family: 'gk15Edit', minRefs: 1, maxRefs: 5, promptMax: 20000, resolutions: [], ratios: ['1:1', '16:9', '9:16', '3:2', '2:3'] },
   { value: 'mai-image-2-7-flash', family: 'mai27', minRefs: 0, maxRefs: 5, promptMax: 20000, resolutions: ['1k', '2k', 'custom'],
     ratios: ['1:1', '16:9', '9:16', '4:3', '3:4', '3:2', '2:3', '21:9', '9:21', '4:1', '1:4'] },
 ]

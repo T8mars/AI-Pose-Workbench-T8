@@ -198,6 +198,7 @@ export interface GenerationHistoryItem {
   model: string
   prompt: string
   imageUrl: string
+  sourceImageUrl?: string
   recipeSummary: string
   snapshot?: GenerationSnapshot
 }

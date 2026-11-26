@@ -1,7 +1,7 @@
 // Cloudflare Pages Function / Worker: /api/proxy
 // 用于在生产环境解决阿里云百炼 (DashScope) 与字节火山方舟 (Volcengine Ark) 官方接口的浏览器 CORS 限制
 // 仅放行白名单内的上游域名，支持通过环境变量 PROXY_ALLOWED_ORIGINS 动态扩展（逗号/空格/换行分隔）。
-import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH } from '../../src/lib/seedanceEndpoints.ts'
+import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_BASE_URL, SEEDANCE_GALLERY_PATH, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH } from '../../src/lib/seedanceEndpoints.ts'
 
 export interface ProxyEnv {
   /**
@@ -120,7 +120,14 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
     const create = request.method === 'POST' && target.pathname === SEEDANCE_IMAGE_PATH
     const query = request.method === 'GET' && target.pathname.startsWith(SEEDANCE_IMAGE_PATH + '/') &&
       /^[a-zA-Z0-9_-]+$/.test(target.pathname.slice(SEEDANCE_IMAGE_PATH.length + 1))
-    if (!seedanceUpload && !create && !query) return jsonResponse(403, 'Seedance endpoint not allowed')
+    const gallery = target.origin === SEEDANCE_BASE_URL && (
+      target.pathname === SEEDANCE_GALLERY_PATH
+        ? !target.search || (request.method === 'GET' &&
+            [...target.searchParams].every(([name, value]) => ['limit', 'offset'].includes(name) && /^\d+$/.test(value)))
+        : request.method === 'GET' && !target.search && target.pathname.startsWith(SEEDANCE_GALLERY_PATH + '/') &&
+          /^[1-9]\d*$/.test(target.pathname.slice(SEEDANCE_GALLERY_PATH.length + 1))
+    )
+    if (!seedanceUpload && !create && !query && !gallery) return jsonResponse(403, 'Seedance endpoint not allowed')
   }
   if (seedanceMedia && request.method !== 'GET') return jsonResponse(405, 'Method Not Allowed')
 

@@ -72,8 +72,10 @@ export function SeedanceParameters({ modelId, settings, onChange, advanced, refe
       <Field label={t('高度（像素）')}><Input aria-label={t('高度（像素）')} type="number" min={768}
         value={params.height ?? ''} onChange={(e) => onChange({ height: numeric(e.target.value) })} /></Field>
     </>}
-    <p className="col-span-full text-xs text-muted-foreground">{model.family === 'gk15Edit' ? t('只使用一张参考图。') :
-      t('参考图支持 {min}–{max} 张。', { min: model.minRefs, max: model.maxRefs })}{autoDimensions && ' ' + t('参考图模式由模型决定输出尺寸。')}</p>
+    <p className="col-span-full text-xs text-muted-foreground">
+      {t('参考图支持 {min}–{max} 张。', { min: model.minRefs, max: model.maxRefs })}
+      {autoDimensions && ' ' + t('参考图模式由模型决定输出尺寸。')}
+    </p>
     {advanced && <>
       {model.formats && params.format && (
         <ParameterSelect label={t('输出格式')} value={params.background === 'transparent' ? 'png' : params.format}

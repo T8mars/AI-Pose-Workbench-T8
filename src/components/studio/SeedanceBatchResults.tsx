@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { CircleAlertIcon, DownloadIcon, LoaderCircleIcon, RotateCcwIcon, ScanSearchIcon, Trash2Icon } from 'lucide-react'
+import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { Section } from '@/components/common/FormSection'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -123,6 +124,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<ty
                     <a href={result.imageUrl} download={`zzai-${index + 1}.${extension(result.imageUrl)}`}><DownloadIcon /></a>
                   </Button>
                   <Button variant="ghost" size="icon-sm" title={t('对比参考')} aria-label={t('对比参考')} onClick={() => compare(result)}><ScanSearchIcon /></Button>
+                  <GalleryPublishButton item={result} />
                 </div>
               </> : (
                 <div className="flex aspect-[4/5] min-h-0 flex-col gap-2 overflow-auto bg-muted/50 p-3 text-xs">

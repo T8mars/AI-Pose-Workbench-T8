@@ -127,7 +127,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               setProgress((previous) => ({ ...previous, [job.id]: value }))
             } })
             signal.throwIfAborted()
-            await saveResult({ id: job.id, batchId: batch.id, createdAt: Date.now(), imageUrl: result.imageUrl, model: result.modelUsed,
+            await saveResult({ id: job.id, batchId: batch.id, createdAt: Date.now(), imageUrl: result.imageUrl, sourceImageUrl: result.sourceImageUrl, model: result.modelUsed,
               provider: 'seedance', prompt: batch.snapshot.prompt, recipeSummary: batch.summary, snapshot: batch.snapshot })
             await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined })
           } catch (failure) {

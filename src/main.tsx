@@ -4,6 +4,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ThemeProvider } from '@/components/theme/ThemeProvider'
 import { initI18n } from '@/i18n'
+import { GalleryPublishingProvider } from '@/store/galleryPublishing'
 import { StudioProvider } from '@/store/studioStore'
 import { routeTree } from './routeTree.gen'
 import './index.css'
@@ -42,7 +43,9 @@ void initI18n().finally(() => createRoot(document.getElementById('root')!).rende
     <ThemeProvider>
       <QueryClientProvider client={queryClient}>
         <StudioProvider>
-          <RouterProvider router={router} />
+          <GalleryPublishingProvider>
+            <RouterProvider router={router} />
+          </GalleryPublishingProvider>
         </StudioProvider>
       </QueryClientProvider>
     </ThemeProvider>

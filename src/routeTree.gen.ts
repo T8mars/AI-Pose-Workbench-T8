@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as CostumesRouteImport } from './routes/costumes'
+import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as GuideRouteImport } from './routes/guide'
 import { Route as HistoryRouteImport } from './routes/history'
 import { Route as PortraitsRouteImport } from './routes/portraits'
@@ -26,6 +27,11 @@ const IndexRoute = IndexRouteImport.update({
 const CostumesRoute = CostumesRouteImport.update({
   id: '/costumes',
   path: '/costumes',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GalleryRoute = GalleryRouteImport.update({
+  id: '/gallery',
+  path: '/gallery',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuideRoute = GuideRouteImport.update({
@@ -62,6 +68,7 @@ const StudioRoute = StudioRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/costumes': typeof CostumesRoute
+  '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
   '/portraits': typeof PortraitsRoute
@@ -72,6 +79,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/costumes': typeof CostumesRoute
+  '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
   '/portraits': typeof PortraitsRoute
@@ -83,6 +91,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/costumes': typeof CostumesRoute
+  '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
   '/portraits': typeof PortraitsRoute
@@ -95,6 +104,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/costumes'
+    | '/gallery'
     | '/guide'
     | '/history'
     | '/portraits'
@@ -105,6 +115,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/costumes'
+    | '/gallery'
     | '/guide'
     | '/history'
     | '/portraits'
@@ -115,6 +126,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/costumes'
+    | '/gallery'
     | '/guide'
     | '/history'
     | '/portraits'
@@ -126,6 +138,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   CostumesRoute: typeof CostumesRoute
+  GalleryRoute: typeof GalleryRoute
   GuideRoute: typeof GuideRoute
   HistoryRoute: typeof HistoryRoute
   PortraitsRoute: typeof PortraitsRoute
@@ -148,6 +161,13 @@ declare module '@tanstack/react-router' {
       path: '/costumes'
       fullPath: '/costumes'
       preLoaderRoute: typeof CostumesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gallery': {
+      id: '/gallery'
+      path: '/gallery'
+      fullPath: '/gallery'
+      preLoaderRoute: typeof GalleryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guide': {
@@ -198,6 +218,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   CostumesRoute: CostumesRoute,
+  GalleryRoute: GalleryRoute,
   GuideRoute: GuideRoute,
   HistoryRoute: HistoryRoute,
   PortraitsRoute: PortraitsRoute,

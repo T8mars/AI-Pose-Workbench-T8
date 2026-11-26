@@ -5,6 +5,7 @@ import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
 import { SeedanceBatchResults } from '@/components/studio/SeedanceBatchResults'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
 import { BATCH_COUNTS, batchHasPending } from '@/lib/seedanceBatch'
+import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { ReferenceComparisonDialog } from '@/components/common/ReferenceComparisonDialog'
 import { ImageViewer } from '@/components/common/ImageViewer'
 import { useQueryClient } from '@tanstack/react-query'
@@ -1545,7 +1546,10 @@ function StudioPage() {
               ) : null
             }
           >
-            {previewResult && !isGenerating && <Button className="min-h-11" variant="outline" onClick={() => setComparisonResult(previewResult)}>{t('对比参考')}</Button>}
+            {previewResult && !isGenerating && <div className="flex flex-wrap items-center gap-2">
+              <Button className="min-h-11" variant="outline" onClick={() => setComparisonResult(previewResult)}>{t('对比参考')}</Button>
+              <GalleryPublishButton item={previewResult} />
+            </div>}
             <div className="relative flex min-h-[340px] items-center justify-center overflow-hidden rounded-2xl bg-background p-4 sm:min-h-[460px]">
               {isGenerating ? (
                 <div className="flex flex-col items-center gap-3 text-center">

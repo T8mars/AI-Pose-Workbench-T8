@@ -537,7 +537,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     activeTaskRef.current = value
     setActiveTask(value)
   }
-  const completeGeneration = async (result: {imageUrl: string; modelUsed: string; providerUsed: ImageProviderId}, record: ActiveTask, signal: AbortSignal) => {
+  const completeGeneration = async (result: {imageUrl: string; sourceImageUrl?: string; modelUsed: string; providerUsed: ImageProviderId}, record: ActiveTask, signal: AbortSignal) => {
     signal.throwIfAborted()
     const imageUrl = await durableImage(result.imageUrl)
     signal.throwIfAborted()
@@ -545,7 +545,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const id = taskHistoryId(record.task)
     await persistHistory((current) => {
       signal.throwIfAborted()
-      return [{ id, createdAt: Date.now(), imageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, ...current.filter((x) => x.id !== id)].slice(0, HISTORY_LIMIT)
+      return [{ id, createdAt: Date.now(), imageUrl, sourceImageUrl: result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, ...current.filter((x) => x.id !== id)].slice(0, HISTORY_LIMIT)
     })
     signal.throwIfAborted()
     await saveActive(null)

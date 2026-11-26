@@ -2,6 +2,7 @@ import type { LinkProps } from '@tanstack/react-router'
 import {
   BookOpenIcon,
   HistoryIcon,
+  ImagesIcon,
   KeyRoundIcon,
   LayoutDashboardIcon,
   PersonStandingIcon,
@@ -30,6 +31,7 @@ export const navGroups: NavGroup[] = [
       { title: '图库总览', to: '/', icon: LayoutDashboardIcon },
       { title: 'AI 角色合成台', to: '/studio', icon: SparklesIcon, badge: 'PRO' },
       { title: '历史记录', to: '/history', icon: HistoryIcon },
+      { title: '真真 AI 画廊', to: '/gallery', icon: ImagesIcon },
     ],
   },
   {
