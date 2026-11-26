@@ -1,4 +1,5 @@
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
+import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import {
   isRunningHubOutput, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME,
@@ -6,7 +7,7 @@ import {
 } from '@/lib/runningHubEndpoints'
 import type { RecipeState } from '@/types/gallery'
 import type { GenerationProgress } from './aiGenerator'
-import { seedanceReferences } from './seedance'
+import { independentReferences } from '@/lib/requestReferences'
 
 export interface RunningHubTaskHandle {
   provider: RunningHubProvider
@@ -151,8 +152,13 @@ export async function resumeRunningHubTask(params: { task: RunningHubTaskHandle;
     if (status === 'SUCCESS') {
       const outputs = Array.isArray(data.results) ? data.results : []
       const url = outputs.map(imageURL).find(Boolean)
-      if (!url) throw new RunningHubTerminalError(prefix(provider) + '任务已完成，但没有可用的图片结果。')
-      return { imageUrl: await download(url, signal), sourceImageUrl: url.href, modelUsed: task.model, providerUsed: provider }
+      try {
+        if (!url) throw new GenerationResultUnavailable()
+        return { imageUrl: await download(url, signal), sourceImageUrl: url.href, modelUsed: task.model, providerUsed: provider }
+      } catch {
+        signal?.throwIfAborted()
+        throw new GenerationResultUnavailable('原任务未能下载有效图片。请按原编号重新查询结果，不要重发。')
+      }
     }
     if (['FAILED', 'FAILURE', 'CANCELLED', 'CANCELED'].includes(status)) {
       throw new RunningHubTerminalError(prefix(provider) + '生成失败：' + message(res.status, data, apiKey))
@@ -172,6 +178,35 @@ export interface PreparedRunningHubGeneration {
   payload: { webappId: string; nodeInfoList: NodeValue[] }
 }
 
+async function readAppInputs(provider: RunningHubProvider, key: string, signal?: AbortSignal): Promise<unknown> {
+  let result: Response
+  try { result = await rhRequest(provider, RH_INFO + '?webappId=' + RUNNINGHUB_APPS[provider].appId, key, { method: 'GET', signal }) }
+  catch {
+    signal?.throwIfAborted()
+    throw new RunningHubAppReadError(prefix(provider) + '无法读取应用输入。请检查网络、代理和对应地区的应用状态。')
+  }
+  const info = await responseData(result)
+  if (result.status === 401 || result.status === 403) throw new RunningHubAuthError(prefix(provider) + '访问被拒绝。请核对该地区的 API Key 和应用权限。')
+  if (!result.ok || info.code !== 0) throw new RunningHubAppReadError(prefix(provider) + '无法读取应用输入。请检查网络、代理和对应地区的应用状态。')
+  return object(info.data).nodeInfoList
+}
+
+export class RunningHubAppReadError extends RunningHubRejectedError {}
+class RunningHubAuthError extends RunningHubAppReadError {}
+
+export async function checkRunningHubConfiguration(provider: RunningHubProvider, apiKey: string, signal?: AbortSignal) {
+  if (!apiKey.trim()) return { status: 'missing-key' } as const
+  let raw: unknown
+  try { raw = await readAppInputs(provider, apiKey, signal) }
+  catch (error) {
+    return { status: error instanceof RunningHubAuthError ? 'denied' : 'unavailable' } as const
+  }
+  const max = nodesFrom(raw).filter((node) => node.fieldType === 'IMAGE').length
+  try { runningHubInputFields(raw, max) }
+  catch { return { status: 'incompatible' } as const }
+  return { status: 'ready', max } as const
+}
+
 export async function prepareRunningHubGeneration(params: {
   provider: RunningHubProvider; apiKey: string; recipe: RecipeState; prompt: string; signal?: AbortSignal; onProgress?: Progress
 }): Promise<PreparedRunningHubGeneration> {
@@ -179,14 +214,11 @@ export async function prepareRunningHubGeneration(params: {
   const app = RUNNINGHUB_APPS[provider]
   const key = params.apiKey.trim()
   const prompt = params.prompt.trim()
-  const refs = seedanceReferences(recipe)
+  const refs = independentReferences(recipe)
   if (!prompt || !refs.length) throw new RunningHubRejectedError(prefix(provider) + '请提供编辑提示词和至少一张参考图。')
 
   onProgress?.({ stage: 'check', message: prefix(provider) + '正在读取应用输入' })
-  const infoRes = await rhRequest(provider, RH_INFO + '?webappId=' + app.appId, key, { method: 'GET', signal })
-  const info = await responseData(infoRes)
-  if (!infoRes.ok || info.code !== 0) throw new RunningHubRejectedError(prefix(provider) + '读取应用输入失败：' + message(infoRes.status, info, key))
-  const fields = runningHubInputFields(object(info.data).nodeInfoList, refs.length)
+  const fields = runningHubInputFields(await readAppInputs(provider, key, signal), refs.length)
   const payload: NodeValue[] = [{ nodeId: fields.prompt.nodeId, fieldName: fields.prompt.fieldName, fieldValue: prompt }]
   onProgress?.({ stage: 'upload', message: prefix(provider) + '正在上传参考图' })
   for (const [i, node] of fields.images.entries()) {

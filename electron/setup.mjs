@@ -1,3 +1,4 @@
+const starter = document.querySelector('#starter')
 const sync = document.querySelector('#sync')
 const choose = document.querySelector('#choose')
 const status = document.querySelector('#status')
@@ -18,7 +19,7 @@ async function update() {
     return
   }
   const downloading = result.phase === 'downloading'
-  sync.disabled = choose.disabled = downloading || choosing
+  starter.disabled = sync.disabled = choose.disabled = downloading || choosing
   progress.hidden = !downloading
   if (result.total > 0) {
     progress.max = result.total
@@ -26,7 +27,7 @@ async function update() {
   } else {
     progress.removeAttribute('value')
   }
-  const error = choiceError || result.message
+  const error = choiceError || result.message || (result.phase === 'corrupt' ? '原图库目录或索引无法读取。可保留原目录，重新选择或同步；也可先用随包图库。' : '')
   status.dataset.error = String(Boolean(error))
   status.textContent = error || (downloading ? result.received > 0
     ? '正在同步，已接收 ' + formatSize(result.received)
@@ -37,6 +38,14 @@ async function refresh() {
   try { await update() }
   catch { status.textContent = '无法读取同步状态，请重新打开工作台。' }
 }
+
+starter.addEventListener('click', async () => {
+  choiceError = ''
+  choosing = true
+  starter.disabled = sync.disabled = choose.disabled = true
+  try { await gallery.starter(); location.replace('/studio') }
+  catch { choiceError = '无法启用随包图库，请稍后重试。'; choosing = false; await refresh() }
+})
 
 sync.addEventListener('click', async () => {
   choiceError = ''

@@ -197,9 +197,17 @@ export interface ApiConfig {
   comfyuiParams: ComfyUiParams
 }
 
+export type WorkPackSlot = 'portrait' | 'costume' | 'pose' | 'extra' | 'workflow'
+export interface ImportedWork {
+  restricted: boolean
+  refs: { slot: WorkPackSlot; imageUrl: string }[]
+}
+
 export interface GenerationHistoryItem {
+  importedWork?: ImportedWork
   id: string
   batchId?: string
+  retained?: boolean
   createdAt: number
   provider: ImageProviderId
   model: string

@@ -18,6 +18,7 @@ import { SidebarTrigger } from '@/components/ui/sidebar'
 import { useStudio } from '@/store/studioStore'
 import { t } from '@/i18n'
 import { LanguageMenu, LanguageSwitch } from '@/components/common/LanguageSwitch'
+import { PendingTasksDrawer } from './PendingTasksDrawer'
 import { DesktopServiceButton } from './DesktopServiceButton'
 
 export function AppHeader() {
@@ -99,6 +100,7 @@ export function AppHeader() {
         </Button>
         <LanguageSwitch className="hidden @3xl/header:flex" />
         <LanguageMenu className="@3xl/header:hidden" />
+        <PendingTasksDrawer />
         <ThemeToggle />
         <DesktopServiceButton />
       </div>

@@ -1,7 +1,7 @@
 {
   "name": "ai-pose-gallery-zh",
   "private": true,
-  "version": "2.1.0",
+  "version": "2.2.0",
   "type": "module",
   "scripts": {
     "assets:sync": "node scripts/sync-gallery-assets.mjs",

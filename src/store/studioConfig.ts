@@ -136,10 +136,10 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
     (!previousGemini?.baseUrl || previousGemini.baseUrl === DEFAULT_API_CONFIG.providers.gemini.baseUrl)
   const activeProvider = !hadOnlyDefaultProvider && obj.activeProvider && Object.hasOwn(PROVIDER_META, obj.activeProvider)
     ? obj.activeProvider : DEFAULT_API_CONFIG.activeProvider
-  const useProxy =
-    activeProvider === 'seedance' || isRunningHubProvider(activeProvider) || storedVer < 3
-      ? shouldEnableProxyByDefault(activeProvider)
-      : (obj.useProxy ?? shouldEnableProxyByDefault(activeProvider))
+  // Seedance and RunningHub always use their own same-origin transports.
+  // Do not overwrite the user's saved proxy preference for other channels.
+  const useProxy = storedVer >= 3 && typeof obj.useProxy === 'boolean'
+    ? obj.useProxy : shouldEnableProxyByDefault(activeProvider)
   const savedSeedance = obj.providers?.seedance
   return {
     ...DEFAULT_API_CONFIG,

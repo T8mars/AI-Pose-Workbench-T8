@@ -138,15 +138,22 @@ export async function downloadPortableUpdate({ fetcher, update, directory, onPro
   }
 }
 
-export async function runStartupUpdate({ fetcher, currentVersion, publicKey, directory, confirm, onProgress, offerRestart, restart }) {
+export async function runStartupUpdate({ fetcher, currentVersion, publicKey, directory, confirm, onProgress, offerRestart, prepareRestart, restart }) {
   const update = await checkPortableUpdate({ fetcher, currentVersion, publicKey })
   if (!update) return 'current'
   if (!(await confirm(update))) return 'declined'
   const executable = await downloadPortableUpdate({ fetcher, update, directory, onProgress })
   if (await offerRestart(update, executable)) {
-    if (!(await fileMatches(executable, update))) throw new Error('新版文件已变动，未启动')
-    restart(executable)
-    return 'restarting'
+    const release = prepareRestart ? await prepareRestart() : undefined
+    if (release === false) return 'saved'
+    let restarting = false
+    try {
+      if (!(await fileMatches(executable, update))) throw new Error('新版文件已变动，未启动')
+      restarting = await restart(executable) !== false
+      return restarting ? 'restarting' : 'saved'
+    } finally {
+      if (!restarting) release?.()
+    }
   }
   return 'saved'
 }

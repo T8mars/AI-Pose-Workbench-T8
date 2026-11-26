@@ -1,6 +1,9 @@
+import { ExportWorkPackButton, ImportWorkPackButton } from '@/components/history/WorkPackDialogs'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUpRightIcon, DownloadIcon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
+import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
+import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
+import { HISTORY_LIMIT } from '@/lib/historyRetention'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -26,22 +29,35 @@ type Destination = 'portrait' | 'costume' | 'pose' | 'extra'
 const LABELS = { portrait: '人像', costume: '服装', pose: '姿势', extra: '附加参考' } as const
 
 function HistoryPage() {
-  const { history, hydrated, removeHistoryItem, clearHistory, setCustomPrompt } = useStudio()
+  const { history: allHistory, hydrated, safeMode, removeHistoryItem, clearHistory, setCustomPrompt } = useStudio()
   const navigate = useNavigate()
+  const history = safeMode ? allHistory.filter(item => !item.importedWork?.restricted) : allHistory
   const [query, setQuery] = useState('')
+  const [retainedOnly, setRetainedOnly] = useState(false)
   const [details, setDetails] = useState<string | null>(null)
   const [comparing, setComparing] = useState<GenerationHistoryItem | null>(null)
+  const [outputIds, setOutputIds] = useState<string[]>([])
+  const [openOutputPair, setOpenOutputPair] = useState<string[] | null>(null)
+  const availableOutputIds = outputIds.filter(id => history.some(item => item.id === id))
+  const outputPair = availableOutputIds.map(id => history.find(item => item.id === id)!)
+  function toggleOutput(id: string) {
+    setOpenOutputPair(null)
+    if (availableOutputIds.includes(id)) setOutputIds(availableOutputIds.filter(current => current !== id))
+    else if (availableOutputIds.length < 2) setOutputIds([...availableOutputIds, id])
+    else toast.info(t('最多对比两张，请先移除一张。'))
+  }
   const selected = history.find((item) => item.id === details)
   const term = query.trim().toLowerCase()
-  const visible = history.filter((item) => `${item.recipeSummary} ${item.model} ${item.prompt}`.toLowerCase().includes(term))
+  const visible = history.filter((item) => (!retainedOnly || item.retained) && `${item.recipeSummary} ${item.model} ${item.prompt}`.toLowerCase().includes(term))
 
   return (
     <>
       <PageHeader title={t('历史记录')} actions={<>
         <Button variant="outline" size="sm" asChild><Link to="/studio"><ArrowUpRightIcon />{t('AI 合成台')}</Link></Button>
+        <ImportWorkPackButton />
         {history.length > 0 && <Button variant="ghost" size="sm" onClick={() => {
-          if (window.confirm(t('确定清空本地生成记录？'))) clearHistory()
-        }}><Trash2Icon />{t('清空')}</Button>}
+          if (window.confirm(t('清空未保留记录？已保留成片不会删除。'))) clearHistory()
+        }}><Trash2Icon />{t('清空未保留记录')}</Button>}
       </>} />
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <div className="relative min-w-0 flex-1 sm:max-w-md">
@@ -49,8 +65,19 @@ function HistoryPage() {
           <Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('搜索历史记录')}
             placeholder={t('搜索模型、配方或提示词')} className="pl-9" />
         </div>
+        <Button type="button" variant={retainedOnly ? 'secondary' : 'outline'} aria-pressed={retainedOnly} onClick={() => setRetainedOnly(value => !value)}>{t('只看已保留')}</Button>
         <span className="text-sm text-muted-foreground tabular-nums">{t('生成记录 ({n})', { n: visible.length })}</span>
       </div>
+      {outputPair.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2" aria-label={t('成片对比选择')}>
+        <span className="text-sm">{t('已选成片 {n}/2', { n: outputPair.length })}</span>
+        {outputPair.map((item, i) => <Button key={item.id} size="sm" variant="secondary" onClick={() => toggleOutput(item.id)}
+          className="max-w-44 justify-start truncate" aria-label={t('移除对比成片：{name}', { name: item.recipeSummary })}>
+          {i ? 'B' : 'A'} · {item.recipeSummary} ×
+        </Button>)}
+        <Button size="sm" disabled={outputPair.length !== 2} onClick={() => setOpenOutputPair(availableOutputIds)}><Columns2Icon />{t('对比两张成片')}</Button>
+        <Button size="sm" variant="ghost" onClick={() => setOutputIds([])}>{t('清空对比选择')}</Button>
+      </div>}
+      {history.length >= HISTORY_LIMIT - 8 && <p className="my-2 text-xs text-muted-foreground">{t('历史最多 80 张。达到上限后，最旧的未保留记录会被清理。')}</p>}
       {!hydrated ? <p role="status" className="text-muted-foreground">{t('正在读取历史记录…')}</p>
         : visible.length === 0 ? <EmptyState icon={HistoryIcon} title={term ? t('没有匹配的历史记录') : t('暂无生成记录')} />
           : <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
@@ -69,7 +96,10 @@ function HistoryPage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
                     <Button variant="outline" size="sm" onClick={() => setDetails(item.id)}><SendIcon />{t('发送')}</Button>
+                    <RetainHistoryButton item={item} />
                     <GalleryPublishButton item={item} />
+                    <Button variant={availableOutputIds.includes(item.id) ? 'secondary' : 'ghost'} size="icon-sm" aria-label={t('加入成片对比')}
+                      title={t('加入成片对比')} aria-pressed={availableOutputIds.includes(item.id)} onClick={() => toggleOutput(item.id)}><Columns2Icon /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={t('对比参考')} title={t('对比参考')} onClick={() => setComparing(item)}><ScanSearchIcon /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={t('删除此记录')} title={t('删除此记录')} onClick={() => {
                       if (window.confirm(t('确定删除这条生成记录？'))) removeHistoryItem(item.id)
@@ -85,12 +115,37 @@ function HistoryPage() {
         void navigate({ to: '/studio' })
       }} />}
       <ReferenceComparisonDialog result={comparing} open={Boolean(comparing)} onOpenChange={(open) => { if (!open) setComparing(null) }} />
+      {outputPair.length === 2 && <ReferenceComparisonDialog result={outputPair[0]} comparisonTarget={outputPair[1]}
+        open={openOutputPair?.length === 2 && availableOutputIds.every((id, i) => id === openOutputPair[i])} onOpenChange={open => { if (!open) setOpenOutputPair(null) }} />}
     </>
   )
 }
 
 function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; close: () => void; reuse: () => void }) {
-  const { setPortrait, setCostume, setPose, addExtraImage, recipe } = useStudio()
+  const { setPortrait, setCostume, setPose, addExtraImage, recipe, restoreHistoryDraft, canUndoHistoryDraft, undoHistoryDraft } = useStudio()
+  const navigate = useNavigate()
+  const [confirmRestore, setConfirmRestore] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const snapshotProvider = item.snapshot?.settings?.activeProvider
+  const canRestore = Boolean(item.snapshot?.recipe && (snapshotProvider === 'seedance' || snapshotProvider === 'runninghub-cn' || snapshotProvider === 'runninghub-global'))
+
+  async function restore() {
+    setRestoring(true)
+    setFeedback(null)
+    try {
+      await restoreHistoryDraft(item)
+      close()
+      toast.success(t('已恢复整套草稿，未提交生成'))
+      await navigate({ to: '/studio' })
+    } catch (error) {
+      setFeedback({ error: true, message: t(error instanceof Error ? error.message : '配方保存失败，请检查浏览器存储空间') })
+    } finally { setRestoring(false) }
+  }
+  async function undo() {
+    if (!window.confirm(t('撤销将恢复之前的草稿。当前草稿的改动将被替换，是否继续？'))) return
+    try { await undoHistoryDraft(); toast.success(t('已撤销配方恢复')) }
+    catch (error) { setFeedback({ error: true, message: t(error instanceof Error ? error.message : '配方保存失败，请检查浏览器存储空间') }) }
+  }
   const [selectedId, setSelectedId] = useState('result')
   const [destination, setDestination] = useState<Destination>('extra')
   const [sending, setSending] = useState(false)
@@ -127,7 +182,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
     finally { setSending(false) }
   }
 
-  return <Dialog open onOpenChange={(open) => { if (!open && !sending) close() }}>
+  return <Dialog open onOpenChange={(open) => { if (!open && !sending && !restoring) close() }}>
     <DialogContent className="max-h-[90dvh] w-[95vw] overflow-y-auto sm:max-w-4xl">
       <DialogHeader>
         <DialogTitle className="wrap-anywhere pr-6">{t('生成记录详情')}</DialogTitle>
@@ -150,7 +205,8 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
               </button>
             ))}
           </div>
-          {!item.snapshot && <p className="text-xs text-muted-foreground">{t('这条旧记录没有生成快照，无法确定当时的参考图。')}</p>}
+          {item.importedWork && <p className="text-xs text-muted-foreground">{t('只显示资料包内的参考图，不含原生成任务。')}</p>}
+          {!item.snapshot && !item.importedWork && <p className="text-xs text-muted-foreground">{t('这条旧记录没有生成快照，无法确定当时的参考图。')}</p>}
           <label className="block text-sm font-medium">{t('放入位置')}
             <select className="mt-1 h-9 w-full rounded-md border bg-background px-2" value={destination} disabled={sending}
               onChange={(e) => { setFeedback(null); setDestination(e.target.value as Destination) }}>
@@ -162,10 +218,23 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
           <div className="flex flex-wrap gap-2">
             <Button disabled={sending} onClick={() => void send()}><SendIcon />{sending ? t('正在保存…') : t('发送到工作台')}</Button>
             {selected.id === 'result' && <GalleryPublishButton item={item} />}
+            <ExportWorkPackButton item={item} />
             <Button variant="outline" size="icon" title={t('下载图片')} aria-label={t('下载图片')} asChild>
               <a href={selected.url} download={`reference-${selected.id.replace(/[^a-z0-9-]/gi, '-')}.${selected.url.match(/^data:image\/(\w+)/)?.[1] || 'png'}`}><DownloadIcon /></a>
             </Button>
           </div>
+          {canRestore && (confirmRestore ? <div className="space-y-2 rounded-lg border p-3 text-sm">
+            <p className="font-medium">{t('恢复整套草稿预览')}</p>
+            <p>{t('将替换当前参考图、提示词、渠道、模型和生图参数；不会改变密钥或提交生成。')}</p>
+            <p className="break-all">{snapshotProvider} · {snapshotProvider && item.snapshot?.models?.[snapshotProvider]?.model}</p>
+            <ul className="list-inside list-disc">{images.slice(1).map(image => <li key={image.id}>{image.label}</li>)}</ul>
+            <p className="line-clamp-3 whitespace-pre-wrap break-all">{item.snapshot?.prompt || t('空提示词')}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={restoring} onClick={() => void restore()}>{t('确认恢复整套草稿')}</Button>
+              <Button type="button" variant="outline" disabled={restoring} onClick={() => setConfirmRestore(false)}>{t('取消')}</Button>
+            </div>
+          </div> : <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirmRestore(true)}>{t('恢复整套草稿')}</Button>)}
+          {canUndoHistoryDraft && <Button type="button" variant="ghost" disabled={restoring} onClick={() => void undo()}>{t('撤销配方恢复')}</Button>}
           <p role={feedback?.error ? 'alert' : 'status'} className={`min-h-4 wrap-anywhere text-xs ${feedback?.error ? 'text-destructive' : 'text-muted-foreground'}`}>
             {feedback?.message}
           </p>

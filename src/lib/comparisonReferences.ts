@@ -7,6 +7,12 @@ export interface ComparisonReference { id: string; label: string; url: string }
 
 /** Only the submitted record supplies references; never consult the current editor. */
 export function comparisonReferences(result: GenerationHistoryItem): ComparisonReference[] {
+  if (result.importedWork) return result.importedWork.refs.map((ref, i) => {
+    const labels = { portrait: '人像', costume: '服装', pose: '姿势', extra: '附加参考', workflow: '工作流参考图' }
+    // Keep one recognized primary role per slot; extra/workflow records remain separate.
+    const primary = ['portrait', 'costume', 'pose'].includes(ref.slot) && !result.importedWork!.refs.slice(0, i).some(previous => previous.slot === ref.slot)
+    return { id: primary ? ref.slot : ref.slot + ':' + i, label: t(labels[ref.slot]), url: ref.imageUrl }
+  })
   const snapshot = result.snapshot
   if (!snapshot?.recipe) return []
   const { recipe } = snapshot

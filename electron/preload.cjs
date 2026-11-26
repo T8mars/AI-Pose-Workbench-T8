@@ -5,5 +5,24 @@ if (location.pathname === '/setup.html') {
     status: () => ipcRenderer.invoke('gallery:status'),
     sync: () => ipcRenderer.invoke('gallery:sync'),
     choose: () => ipcRenderer.invoke('gallery:choose'),
+    starter: () => ipcRenderer.invoke('gallery:starter'),
+  })
+} else {
+  contextBridge.exposeInMainWorld('desktopRestart', {
+    listen(reserve, release) {
+      const onRequest = async (_event, id) => {
+        if (typeof id !== 'string') return
+        let status = 'unavailable'
+        try { status = (await reserve(id))?.state || status } catch { /* fail closed */ }
+        ipcRenderer.send('desktop:restart-reply', id, status)
+      }
+      const onRelease = (_event, id) => { if (typeof id === 'string') release(id) }
+      ipcRenderer.on('desktop:restart-request', onRequest)
+      ipcRenderer.on('desktop:restart-release', onRelease)
+      return () => {
+        ipcRenderer.removeListener('desktop:restart-request', onRequest)
+        ipcRenderer.removeListener('desktop:restart-release', onRelease)
+      }
+    },
   })
 }

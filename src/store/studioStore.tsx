@@ -1,3 +1,5 @@
+import type { inspectWorkPack } from '@/lib/workPack'
+import { captureNamedDraft, prepareNamedDraft, type NamedDraft } from '@/lib/namedDrafts'
 import { PIXAI_MODEL, PixAiRejectedError, PixAiTerminalError, resumePixAiTask, } from '@/services/pixai'
 import { isSeedanceTaskId, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError } from '@/services/seedance'
 import { resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError } from '@/services/runningHub'
@@ -5,7 +7,7 @@ import { isRunningHubProvider, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_M
 import { DEFAULT_SEEDANCE_MODEL } from '@/services/seedanceModels'
 import { isSeedanceOrigin, SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { DEFAULT_API_CONFIG, mergeStoredConfig, shouldEnableProxyByDefault } from './studioConfig'
-import { migrateActiveTask, taskHistoryId, type ActiveTask } from '@/lib/generationTask'
+import { migrateActiveTask, taskHistoryId, TASK_STORAGE_KEY as TASK_KEY, type ActiveTask } from '@/lib/generationTask'
 import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
@@ -22,10 +24,13 @@ import {
 import { useComfyConnection, type ComfyConnectionState } from './useComfyConnection'
 import { useSeedanceBatch } from './useSeedanceBatch'
 import { useCustomReferences } from './useCustomReferences'
-import { idbRead, idbUpdate, idbWrite } from '@/lib/idbStorage'
+import { idbRead, idbUpdate, idbWrite, idbWriteMany } from '@/lib/idbStorage'
+import { DRAFT_OPTIONS_KEY, DRAFT_PROMPT_KEY, DRAFT_UNDO_KEY, editorOptions, historyDraft, validateDraftImages, withEditorOptions, type DraftOptions, type StudioDraft } from '@/lib/studioDraft'
 import { parseParameterWorkflow, workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { durableImage, snapshotGeneration } from '@/lib/generationSnapshot'
+import { beginSubmission, listenForDesktopRestart } from '@/lib/restartSafety'
 import { recipeBackup } from '@/lib/recipeImages'
+import { addHistoryRecord, retainHistoryRecord } from '@/lib/historyRetention'
 import { randomSlot, type RandomScope, type ReferencePools, type ReferenceSlot } from '@/lib/randomRecipe'
 import {
   buildRecipePrompt,
@@ -60,8 +65,6 @@ import { costumeName, portraitStyle, poseName, t, term, tn } from '@/i18n'
 const CFG_KEY = 'pose_atlas_api_config_v3'
 const RECIPE_KEY = 'pose_atlas_recipe_v3'
 const HISTORY_KEY = 'pose_atlas_history_v3'
-const HISTORY_LIMIT = 80
-const TASK_KEY = 'pose_atlas_active_task_v1'
 const SAFE_MODE_KEY = 'pose_atlas_safe_mode_v1'
 
 function clearedOnTaskError(error: unknown) {
@@ -97,6 +100,11 @@ interface StudioContextValue {
   // 全局持久化的合成台状态（切换页面不丢失、不断开请求）
   customPrompt: string | null
   setCustomPrompt: (val: string | null) => void
+  restoreHistoryDraft: (item: GenerationHistoryItem) => Promise<void>
+  captureCurrentDraft: () => Promise<StudioDraft>
+  restoreNamedDraft: (row: NamedDraft) => Promise<void>
+  undoHistoryDraft: () => Promise<void>
+  canUndoHistoryDraft: boolean
   previewUrl: string
   setPreviewUrl: (url: string) => void
   isGenerating: boolean
@@ -129,6 +137,8 @@ interface StudioContextValue {
   updateDoubaoParams: (patch: Partial<DoubaoParams>) => void
   updateComfyUiParams: (patch: Partial<ComfyUiParams>) => void
   addHistory: (item: Omit<GenerationHistoryItem, 'id' | 'createdAt'>) => void
+  importWork: (item: Awaited<ReturnType<typeof inspectWorkPack>>) => Promise<void>
+  retainHistoryItem: (id: string, retained: boolean) => Promise<void>
   removeHistoryItem: (id: string) => void
   clearHistory: () => void
 }
@@ -189,11 +199,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   // 提升到根部 Provider 的生成状态，路由切换不会卸载或中断
   const [customPrompt, setCustomPrompt] = useState<string | null>(null)
+  const [undoDraft, setUndoDraft] = useState<StudioDraft | null>(null)
+  const draftWrites = useRef<Promise<void>>(Promise.resolve())
+  const restoringDraft = useRef(false)
   const [previewUrl, setPreviewUrl] = useState<string>(() => {
     try {
       const raw = localStorage.getItem(HISTORY_KEY)
       const list = raw ? JSON.parse(raw) : []
-      return list[0]?.imageUrl || ''
+      return (list as GenerationHistoryItem[]).find(item => !item.importedWork)?.imageUrl || ''
     } catch {
       return ''
     }
@@ -231,8 +244,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       idbRead<RecipeState>(RECIPE_KEY),
       idbRead<GenerationHistoryItem[]>(HISTORY_KEY),
       idbRead<ActiveTask | null>(TASK_KEY),
-    ]).then(([savedRecipe, savedHistory, savedTask]) => {
+      idbRead<string | null>(DRAFT_PROMPT_KEY),
+      idbRead<DraftOptions>(DRAFT_OPTIONS_KEY),
+      idbRead<StudioDraft | null>(DRAFT_UNDO_KEY),
+    ]).then(([savedRecipe, savedHistory, savedTask, savedPrompt, savedOptions, savedUndo]) => {
       if (!active) return
+      if (typeof savedPrompt === 'string') setCustomPrompt(savedPrompt)
+      if (savedOptions) setApiConfig(current => withEditorOptions(current, savedOptions))
+      if (savedUndo?.recipe && savedUndo.options && (savedUndo.prompt === null || typeof savedUndo.prompt === 'string')) setUndoDraft(savedUndo)
       if (savedRecipe) {
         if (savedRecipe.pose?.useDepth !== undefined) {
           setPoseDepthModeState(Boolean(savedRecipe.pose.useDepth))
@@ -249,7 +268,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if (Array.isArray(savedHistory)) {
         historyRef.current = savedHistory
         setHistory(savedHistory)
-        setPreviewUrl((prev) => prev || savedHistory[0]?.imageUrl || '')
+        setPreviewUrl((prev) => prev || savedHistory.find(item => !item.importedWork)?.imageUrl || '')
       }
       const restoredTask = savedTask ? migrateActiveTask(savedTask) : null
       activeTaskRef.current = restoredTask
@@ -261,17 +280,61 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }, [])
 
+  function writeDraft(draft: StudioDraft, previous?: StudioDraft | null) {
+    const write = draftWrites.current.catch(() => {}).then(() => idbWriteMany([
+      [RECIPE_KEY, draft.recipe], [DRAFT_PROMPT_KEY, draft.prompt], [DRAFT_OPTIONS_KEY, draft.options],
+      ...(previous === undefined ? [] : [[DRAFT_UNDO_KEY, previous] as const]),
+    ]))
+    draftWrites.current = write
+    return write
+  }
+
+  const saveEditor = useEffectEvent(() => {
+    if (restoringDraft.current) return
+    void writeDraft({ recipe, prompt: customPrompt, options: editorOptions(apiConfig) })
+      .catch(() => toast.error(t('配方保存失败，请检查浏览器存储空间')))
+  })
+  useEffect(() => {
+    if (idbHydrated) saveEditor()
+  }, [recipe, customPrompt, apiConfig, idbHydrated])
+
   useEffect(() => {
     if (!idbHydrated) return
-    void idbWrite(RECIPE_KEY, recipe).catch(() => toast.error(t('配方保存失败，请检查浏览器存储空间')))
-    try {
-      // 上传图片和附图完整保存在 IndexedDB，轻量备份不包含它们。
-      localStorage.setItem(
-        RECIPE_KEY,
-        JSON.stringify(recipeBackup(recipe))
-      )
-    } catch {}
+    try { localStorage.setItem(RECIPE_KEY, JSON.stringify(recipeBackup(recipe))) } catch {}
   }, [recipe, idbHydrated])
+
+  const editorRef = useRef({ recipe, customPrompt, apiConfig, safeMode })
+  useEffect(() => { editorRef.current = { recipe, customPrompt, apiConfig, safeMode } }, [recipe, customPrompt, apiConfig, safeMode])
+
+  const applyDraft = async (make: (current: typeof editorRef.current) => StudioDraft, undo = false) => {
+    if (!idbHydrated || restoringDraft.current) throw new Error('本地草稿正在读取或保存，请稍后重试。')
+    restoringDraft.current = true
+    try {
+      const initial = editorRef.current
+      const candidate = make(initial)
+      if (!undo) await validateDraftImages(candidate.recipe)
+      if (editorRef.current !== initial) throw new Error('当前草稿已更改，请先检查后再恢复。')
+      const previous = undo ? null : { recipe: initial.recipe, prompt: initial.customPrompt, options: editorOptions(initial.apiConfig, true) }
+      await writeDraft(candidate, previous)
+      setUndoDraft(previous)
+      setRecipe(candidate.recipe)
+      setCustomPrompt(candidate.prompt)
+      setPoseDepthModeState(Boolean(candidate.recipe.pose?.useDepth))
+      setApiConfig(current => withEditorOptions(current, candidate.options))
+    } finally { restoringDraft.current = false }
+  }
+  const captureCurrentDraft = () => {
+    const current = editorRef.current
+    return captureNamedDraft(current.recipe, current.customPrompt, current.apiConfig)
+  }
+  const restoreNamedDraft = (row: NamedDraft) => applyDraft(current => prepareNamedDraft(row, current.apiConfig, current.safeMode))
+  const restoreHistoryDraft = (item: GenerationHistoryItem) => applyDraft(current => historyDraft(item, current.apiConfig, current.safeMode))
+  const undoHistoryDraft = async () => {
+    if (!undoDraft) return
+    if (safeMode && ((undoDraft.recipe.costume && isNsfwCostume(undoDraft.recipe.costume)) ||
+      (undoDraft.recipe.pose && isNsfwPose(undoDraft.recipe.pose)))) throw new Error('安全模式下不能撤销到包含敏感素材的草稿。')
+    await applyDraft(() => undoDraft, true)
+  }
 
   useEffect(() => {
     try {
@@ -412,7 +475,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const randomizeRecipe = (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => {
     const posePool = safeMode ? (pools.poses || []).filter((p) => !isNsfwPose(p)) : pools.poses || []
-    const costumePool = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
+    const upstreamCostumes = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
+    const costumePool = upstreamCostumes.length ? upstreamCostumes
+      : (pools.costumes || []).filter((c) => c.source === 'system' && !isNsfwCostume(c))
     const portraitPool = pools.portraits || []
 
     setRecipe((prev) => ({
@@ -512,17 +577,28 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return write
   }
   const addHistory = (item: Omit<GenerationHistoryItem, 'id' | 'createdAt'>) => {
-    void persistHistory((current) => [{ ...item, id: crypto.randomUUID(), createdAt: Date.now() }, ...current].slice(0, HISTORY_LIMIT)).catch(() => toast.error(t('历史记录保存失败')))
+    void persistHistory((current) => addHistoryRecord(current, { ...item, id: crypto.randomUUID(), createdAt: Date.now() })).catch(() => toast.error(t('历史记录保存失败')))
   }
+  const importWork = async (item: Awaited<ReturnType<typeof inspectWorkPack>>) => {
+    if (!idbHydrated) throw new Error('正在读取历史记录…')
+    await persistHistory(current => {
+      if (editorRef.current.safeMode && item.importedWork.restricted) {
+        throw new Error('安全模式下不能导入或导出标记为敏感的资料包。')
+      }
+      if (current.some(row => row.id === item.id)) throw new Error('这份资料包已在历史中。')
+      return addHistoryRecord(current, { ...item, createdAt: Date.now(), recipeSummary: t('本地资料包作品') })
+    })
+  }
+  const retainHistoryItem = (id: string, retained: boolean) => persistHistory(current => retainHistoryRecord(current, id, retained))
   const removeHistoryItem = (id: string) => {
     void persistHistory((current) => current.filter((x) => x.id !== id)).then(() => toast.success(t('已删除该条记录'))).catch(() => toast.error(t('删除失败')))
   }
   const clearHistory = () => {
-    void persistHistory(() => []).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success(t('已清空记录')) }).catch(() => toast.error(t('清空记录失败')))
+    void persistHistory((current) => current.filter(item => item.retained)).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success(t('已清空未保留记录')) }).catch(() => toast.error(t('清空记录失败')))
   }
   const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated &&
     ((!activeTask && !isGenerating) || isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)),
-    (item) => persistHistory((previous) => [item, ...previous.filter((entry) => entry.id !== item.id)].slice(0, HISTORY_LIMIT)))
+    (item) => persistHistory((previous) => addHistoryRecord(previous, item)))
   const customFaces = useCustomReferences('portrait')
   const customCostumes = useCustomReferences('costume')
   const customPoses = useCustomReferences('pose')
@@ -550,7 +626,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const id = taskHistoryId(record.task)
     await persistHistory((current) => {
       signal.throwIfAborted()
-      return [{ id, createdAt: Date.now(), imageUrl, sourceImageUrl: result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, ...current.filter((x) => x.id !== id)].slice(0, HISTORY_LIMIT)
+      return addHistoryRecord(current, { id, createdAt: Date.now(), imageUrl, sourceImageUrl: result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot })
     })
     signal.throwIfAborted()
     await saveActive(null)
@@ -627,6 +703,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => { window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume) }
   }, [idbHydrated, apiConfig.providers.comfyui.apiKey, apiConfig.providers.pixai.apiKey, apiConfig.providers.seedance.apiKey, apiConfig.providers['runninghub-cn'].apiKey, apiConfig.providers['runninghub-global'].apiKey])
   useEffect(() => () => trackingRef.current?.abort(), [])
+  useEffect(listenForDesktopRestart, [])
   const startGeneration = async (overridePrompt?: string) => {
     if (!idbHydrated || isGeneratingRef.current || seedanceBatch.busy) return
     if (activeTaskRef.current) { toast.error(t('存在待确认任务，请先恢复或明确放弃记录')); return }
@@ -639,9 +716,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setGeneratingModel(PROVIDER_META[configSnapshot.activeProvider].models.find((model) => model.value === configSnapshot.providers[configSnapshot.activeProvider].model)?.label || PROVIDER_META[configSnapshot.activeProvider].shortName)
     setGenerationError('')
     setGenerationProgress(null)
+    let releaseSubmission: (() => void) | undefined
     const controller = new AbortController()
     trackingRef.current = controller
     try {
+      releaseSubmission = await beginSubmission()
+      if (!releaseSubmission) { toast.error(t('正在安全重启，暂不提交新任务。')); return }
       record.snapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt)
       controller.signal.throwIfAborted()
       if (['comfyui', 'pixai', 'seedance'].includes(configSnapshot.activeProvider) || isRunningHubProvider(configSnapshot.activeProvider)) await idbWrite(TASK_KEY, null)
@@ -661,6 +741,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           activeTaskRef.current = record
           setActiveTask(record)
           await saveActive(record)
+          releaseSubmission?.()
         },
       })
       controller.signal.throwIfAborted()
@@ -673,7 +754,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const msg = e instanceof Error ? e.message : t('调用失败')
       setGenerationError(msg)
       toast.error(msg.split('\n')[0])
-    } finally { isGeneratingRef.current = false; setIsGenerating(false) }
+    } finally { releaseSubmission?.(); isGeneratingRef.current = false; setIsGenerating(false) }
   }
 
   return (
@@ -694,6 +775,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toggleRecipePoseDepth,
         customPrompt,
         setCustomPrompt,
+        restoreHistoryDraft, captureCurrentDraft, restoreNamedDraft, undoHistoryDraft, canUndoHistoryDraft: Boolean(undoDraft),
         previewUrl,
         setPreviewUrl,
         isGenerating: isGenerating || seedanceBatch.busy,
@@ -725,8 +807,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         updateQwenParams,
         updateDoubaoParams,
         updateComfyUiParams,
-        addHistory,
-        removeHistoryItem,
+        addHistory, importWork,
+        retainHistoryItem, removeHistoryItem,
         clearHistory,
       }}
     >

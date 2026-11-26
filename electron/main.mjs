@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from 'node:path'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
 import { runStartupUpdate } from './update.mjs'
+import { createRestartReservation, restartMessage } from './restart.mjs'
 import { UPDATE_PUBLIC_KEY } from './update-trust.mjs'
 
 const profileOverride = app.commandLine.getSwitchValue('user-data-dir')
@@ -56,8 +57,6 @@ async function openWorkbench() {
     if (details.webContentsId === contents.id) headers['X-T8-Desktop-Session'] = token
     callback({ requestHeaders: headers })
   })
-  session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
-  session.setPermissionCheckHandler(() => false)
 
   const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/gallery', '/settings', '/setup.html'])
   const isLocal = (url) => {
@@ -65,6 +64,10 @@ async function openWorkbench() {
     const target = new URL(url)
     return target.origin === origin && pages.has(target.pathname)
   }
+  session.setPermissionRequestHandler((sender, permission, callback, details) =>
+    callback(sender === contents && permission === 'clipboard-sanitized-write' && details.isMainFrame && isLocal(details.requestingUrl)))
+  session.setPermissionCheckHandler((sender, permission, requestingOrigin, details) =>
+    sender === contents && permission === 'clipboard-sanitized-write' && requestingOrigin === origin && details.isMainFrame)
   contents.on('will-navigate', (event, url) => { if (!isLocal(url)) event.preventDefault() })
   contents.on('will-redirect', (event, url) => { if (!isLocal(url)) event.preventDefault() })
   contents.setWindowOpenHandler(({ url }) => {
@@ -81,6 +84,7 @@ async function openWorkbench() {
   }
   handle('gallery:status', () => gallery.status)
   handle('gallery:sync', () => gallery.sync())
+  handle('gallery:starter', () => gallery.useStarter())
   handle('gallery:choose', async () => {
     const chosen = await dialog.showOpenDialog(window, { title: '选择包含 data、img 和 thumbs 的图库目录', properties: ['openDirectory'] })
     if (!chosen.canceled) {
@@ -92,12 +96,14 @@ async function openWorkbench() {
     }
   })
   window.once('ready-to-show', () => window.show())
-  await window.loadURL(origin + (gallery.root ? '/studio' : '/setup.html'))
-  if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64') void checkAtStartup(window)
+  await window.loadURL(origin + (gallery.mode === 'setup' ? '/setup.html' : '/studio'))
+  if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64') void checkAtStartup(window, createRestartReservation({
+    ipc: ipcMain, contents, isWorkbenchPage: url => isLocal(url) && new URL(url).pathname !== '/setup.html',
+  }))
 }
 
 
-async function checkAtStartup(owner) {
+async function checkAtStartup(owner, reserveRestart) {
   let approved = false
   const portable = process.env.PORTABLE_EXECUTABLE_FILE
   const folder = portable && isAbsolute(portable)
@@ -127,13 +133,27 @@ async function checkAtStartup(owner) {
         if (!owner.isDestroyed()) owner.setProgressBar(-1)
         return ask({
           type: 'info', title: '更新已下载', message: 'v' + update.version + ' 已通过验证并保存',
-          detail: '重启会中断本机正在执行的工作。如果还在生图，可稍后启动新版。\n\n' + filename,
+          detail: '重启前会检查本地任务记录。已保存的任务可在新版继续查询，未提交的队列不会自动发送。\n\n' + filename,
           buttons: ['重启到新版', '稍后启动'], defaultId: 1, cancelId: 1, noLink: true,
         })
       },
+      prepareRestart: async () => {
+        if (owner.isDestroyed()) return false
+        const result = await reserveRestart()
+        if (result.state !== 'ready' || owner.isDestroyed()) {
+          result.release?.()
+          if (!owner.isDestroyed()) await dialog.showMessageBox(owner, {
+            type: 'info', title: '新版已保存，未重启', message: restartMessage(result.state), buttons: ['知道了'],
+          })
+          return false
+        }
+        return result.release
+      },
       restart: (executable) => {
+        if (owner.isDestroyed()) return false
         app.relaunch({ execPath: executable, args: isAbsolute(profileOverride) ? ['--user-data-dir=' + profileOverride] : [] })
         app.quit()
+        return true
       },
     })
   } catch (error) {

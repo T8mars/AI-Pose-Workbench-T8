@@ -1,3 +1,4 @@
+import { reserveRestart } from '@/lib/restartSafety'
 import { useEffect, useState } from 'react'
 import { PowerIcon, RotateCwIcon } from 'lucide-react'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
@@ -45,7 +46,19 @@ export function DesktopServiceButton() {
     const restarting = action === 'restart'
     const token = status.token
     setBusy(true)
+    let release: (() => void) | undefined
     try {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 3000)
+      const reservation = await reserveRestart(controller.signal)
+      clearTimeout(timeout)
+      if (reservation.snapshot.state !== 'ready') {
+        toast.error(t(reservation.snapshot.state === 'busy' ? '正在准备或提交任务，请稍后再操作。'
+          : reservation.snapshot.state === 'unknown' ? '有任务回执待确认，请先核对编号再操作。'
+          : '无法确认本地任务记录，已取消操作。'))
+        return
+      }
+      release = reservation.release
       const response = await fetch(restarting ? '/__desktop/restart' : '/__desktop/shutdown', {
         method: 'POST', headers: { 'X-Desktop-Token': token }, cache: 'no-store', signal: AbortSignal.timeout(8000),
       }).catch((error: unknown) => { if (!restarting) throw error; return undefined })
@@ -70,7 +83,7 @@ export function DesktopServiceButton() {
     } catch {
       toast.error(restarting ? t('无法重启本地服务，请重新打开图库启动器。')
         : t('无法终止本地服务，请刷新页面后重试，或从系统托盘退出。'))
-    } finally { setBusy(false) }
+    } finally { release?.(); setBusy(false) }
   }
 
   if (!status) return null

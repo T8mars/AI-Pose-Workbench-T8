@@ -1,5 +1,9 @@
-import { useState } from 'react'
+import { batchArchiveSelection, buildBatchArchive } from '@/lib/batchArchive'
+import { Link } from '@tanstack/react-router'
+import { batchFailureGuidance } from '@/lib/generationFailure'
+import { useEffect, useState } from 'react'
 import { CircleAlertIcon, DownloadIcon, LoaderCircleIcon, RotateCcwIcon, ScanSearchIcon, Trash2Icon } from 'lucide-react'
+import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { Section } from '@/components/common/FormSection'
 import { Button } from '@/components/ui/button'
@@ -9,25 +13,33 @@ import { toast } from '@/lib/notifications'
 import type { useSeedanceBatch } from '@/store/useSeedanceBatch'
 import type { GenerationHistoryItem } from '@/types/gallery'
 import { batchProvider, type SeedanceBatch } from '@/lib/seedanceBatch'
+import { requestReferencePlan } from '@/lib/requestReferences'
+import { RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { PROVIDER_META } from '@/services/aiGenerator'
 
 const STATUS = {
-  queued: '未提交', submitting: '提交中', running: '生成中…', attention: '待恢复查询',
+  queued: '未提交', preparing: '正在准备参考图', submitting: '提交中', running: '已接单 · 生成中…', attention: '待恢复查询',
   unknown: '待确认任务', done: '已完成', failed: '生成失败',
 } as const
 
-export function SeedanceBatchResults({ state, history, zoom, compare }: {
+export function SeedanceBatchResults({ state, history, zoom, compare, targetBatch, targetItem }: {
+  targetBatch?: string
+  targetItem?: string
   state: ReturnType<typeof useSeedanceBatch>
   history: GenerationHistoryItem[]
   zoom: (url: string) => void
   compare: (item: GenerationHistoryItem) => void
 }) {
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const { batches, busy, paused, drive, error, pause } = state
+  const [checked, setChecked] = useState(() => new Set<string>())
+  const [authorizing, setAuthorizing] = useState(false)
+  const { batches, busy, paused, submissionPaused, drive, error, setSubmissionPaused } = state
+  useEffect(() => { if (targetBatch) setSelectedId(targetBatch) }, [targetBatch])
   const batch = batches.find((entry) => entry.id === selectedId) ?? batches.at(-1)
   const items = batches.flatMap((entry) => entry.items)
-  const active = items.filter((item) => item.status === 'running' || item.status === 'submitting').length
+  const active = items.filter((item) => item.status === 'running' || item.status === 'preparing' || item.status === 'submitting').length
   const queued = items.filter((item) => item.status === 'queued').length
+  const selected = items.filter((item) => item.status === 'queued' && checked.has(item.id)).map((item) => item.id)
   const hasKnown = items.some((item) => item.status === 'running' || item.status === 'attention')
   return (
     <>
@@ -37,11 +49,20 @@ export function SeedanceBatchResults({ state, history, zoom, compare }: {
             {t('运行 {active} · 待提交 {queued}', { active, queued })}
           </span>
           <div className="flex flex-wrap items-center gap-1">
-            {busy && !paused && <Button size="sm" variant="outline" onClick={() => void pause()}>{t('暂停跟踪（保留记录）')}</Button>}
+            {(queued > 0 || active > 0 || submissionPaused) && <Button size="sm" variant="outline" onClick={() => void setSubmissionPaused(!submissionPaused)}>
+              {t(submissionPaused ? '允许新提交' : '暂停新提交')}
+            </Button>}
             {(paused || !busy) && hasKnown && <Button size="sm" variant="outline" onClick={() => void drive({ manual: true })}>{t('恢复跟踪')}</Button>}
-            {queued > 0 && (paused || !busy) && <Button size="sm" variant="outline" onClick={() => void drive({ manual: true, submit: true })}>{t('继续未提交')}</Button>}
           </div>
         </div>
+        {submissionPaused && <p role="status" className="text-xs text-muted-foreground">{t('新提交已暂停；已发送的任务继续跟踪。恢复后不会自动发送暂存项。')}</p>}
+        {queued > 0 && <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" disabled={!selected.length || submissionPaused || authorizing} onClick={async () => {
+            setAuthorizing(true)
+            try { await drive({ submit: selected }) } finally { setAuthorizing(false) }
+          }}>{t('只提交选中的 {n} 项', { n: selected.length })}</Button>
+          <span className="text-xs text-muted-foreground">{t('未选 {n} 项，本次不提交。', { n: queued - selected.length })}</span>
+        </div>}
         {batches.length > 1 && <div role="group" aria-label={t('生成批次')} className="flex min-w-0 gap-1.5 overflow-x-auto pb-1">
           {[...batches].reverse().map((entry, index) => {
             const completed = entry.items.filter((item) => item.status === 'done').length
@@ -55,66 +76,84 @@ export function SeedanceBatchResults({ state, history, zoom, compare }: {
         </div>}
       </div>
       {error && <p role="alert" className="break-words text-xs text-destructive">{t(error)}</p>}
-      {batch && <BatchResultGrid key={batch.id} batch={batch} state={state} history={history} zoom={zoom} compare={compare} />}
+      {batch && <BatchResultGrid key={batch.id} batch={batch} targetItem={targetItem} state={state} history={history} zoom={zoom} compare={compare}
+        checked={checked} toggle={(id) => setChecked((previous) => {
+          const next = new Set(previous)
+          if (next.has(id)) next.delete(id)
+          else next.add(id)
+          return next
+        })} />}
     </>
   )
 }
 
-function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<typeof SeedanceBatchResults>[0] & { batch: SeedanceBatch }) {
+function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, checked, toggle }: Parameters<typeof SeedanceBatchResults>[0] & {
+  batch: SeedanceBatch; checked: ReadonlySet<string>; toggle: (id: string) => void
+}) {
   const [recovery, setRecovery] = useState<{ itemId: string; taskId: string } | null>(null)
-  const [packing, setPacking] = useState(false)
-  const { busy, paused, drive, progress } = state
+  const [packing, setPacking] = useState<'all' | 'retained' | null>(null)
+  const { busy, paused, drive, progress, submissionPaused } = state
+  const provider = batchProvider(batch)
+  const model = batch.snapshot.models[provider]?.model
+  const modelLabel = PROVIDER_META[provider].models.find(entry => entry.value === model)?.label || model || '—'
   const complete = batch.items.filter((item) => item.status === 'done').length
   const results = batch.items.map((item) => history.find((entry) => entry.id === item.resultId))
   const resultCount = results.filter(Boolean).length
+  const retainedCount = batchArchiveSelection(results, true).length
+  const refs = requestReferencePlan(batch.snapshot.recipe, provider === 'seedance' && batch.snapshot.settings.sendStitchedSheet)
+  useEffect(() => {
+    if (targetItem) document.getElementById('studio-task-' + targetItem)?.scrollIntoView({ block: 'nearest' })
+  }, [targetItem, batch.id])
   const extension = (url: string) => url.match(/^data:image\/(\w+)/)?.[1] || 'png'
-  const downloadBatch = async () => {
+  const downloadBatch = async (selection: 'all' | 'retained') => {
     if (packing) return
-    setPacking(true)
+    setPacking(selection)
     try {
-      const { zipSync } = await import('fflate')
-      const files: Record<string, Uint8Array> = {}
-      for (const [index, image] of results.entries()) {
-        if (!image) continue
-        const response = await fetch(image.imageUrl)
-        if (!response.ok) throw new Error('图片读取失败')
-        files[`zzai-${String(index + 1).padStart(2, '0')}.${extension(image.imageUrl)}`] = new Uint8Array(await response.arrayBuffer())
-      }
-      const blob = new Blob([zipSync(files, { level: 0 }).buffer as ArrayBuffer], { type: 'application/zip' })
+      const zip = await buildBatchArchive(batchArchiveSelection(results, selection === 'retained'))
+      const blob = new Blob([zip.buffer as ArrayBuffer], { type: 'application/zip' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
       link.href = url
-      link.download = `zzai-${batch.createdAt}.zip`
+      link.download = `zzai-${batch.createdAt}${selection === 'retained' ? '-retained' : ''}.zip`
+      document.body.append(link)
       link.click()
+      link.remove()
       setTimeout(() => URL.revokeObjectURL(url), 30_000)
     } catch {
-      toast.error(t('整批下载失败'))
-    } finally { setPacking(false) }
+      toast.error(selection === 'retained' ? t('保留图下载失败') : t('整批下载失败'))
+    } finally { setPacking(null) }
   }
   return (
     <Section title={t('生成结果')} className="@lg/section:grid-cols-1"
       actions={<div className="flex flex-wrap items-center justify-end gap-2">
         <span className="text-xs text-muted-foreground">{t(PROVIDER_META[batchProvider(batch)].name)}</span>
         <span role="status" className="text-xs tabular-nums text-muted-foreground">{t('已完成 {done}/{total}', { done: complete, total: batch.items.length })}</span>
-        {resultCount > 1 && <Button type="button" variant="outline" size="sm" disabled={packing} onClick={() => void downloadBatch()}>
-          {packing ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}{t('下载整批')}
+        {resultCount > 1 && <Button type="button" variant="outline" size="sm" disabled={Boolean(packing)} onClick={() => void downloadBatch('all')}>
+          {packing === 'all' ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}{t('下载整批')}
+        </Button>}
+        {retainedCount > 0 && <Button type="button" variant="outline" size="sm" disabled={Boolean(packing)} onClick={() => void downloadBatch('retained')}>
+          {packing === 'retained' ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}{t('下载本批保留图（{n}）', { n: retainedCount })}
         </Button>}
       </div>}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="max-w-full truncate font-mono text-xs text-muted-foreground" title={batch.snapshot.models.seedance.model}>{batch.snapshot.models.seedance.model}</span>
+        <span className="max-w-full truncate font-mono text-xs text-muted-foreground" title={model || modelLabel}>{modelLabel}</span>
         <time className="text-xs text-muted-foreground tabular-nums" dateTime={new Date(batch.createdAt).toISOString()}>{new Date(batch.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       </div>
       <ol className={batch.items.length === 1 ? 'grid gap-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2'}>
         {batch.items.map((item, index) => {
           const result = results[index]
-          const live = busy && (item.status === 'running' || item.status === 'submitting')
+          const live = busy && (item.status === 'running' || item.status === 'preparing' || item.status === 'submitting')
           const actionLabel = item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
+          const guidance = batchFailureGuidance(item)
           const needsAttention = item.status === 'unknown' || item.status === 'attention'
           const showDiscard = ['queued', 'attention', 'unknown'].includes(item.status) || (paused && !busy && item.status === 'running')
           return (
-            <li key={item.id} className="min-w-0 overflow-hidden rounded-lg border bg-background">
+            <li key={item.id} id={'studio-task-' + item.id} className={'min-w-0 overflow-hidden rounded-lg border bg-background' + (targetItem === item.id ? ' ring-2 ring-primary' : '')}>
               <div className="flex min-h-9 flex-wrap items-center justify-between gap-1 px-3 py-1.5 text-xs">
-                <span className="font-medium tabular-nums">#{index + 1}</span>
+                {item.status === 'queued' ? <label className="flex cursor-pointer items-center gap-1.5 font-medium tabular-nums">
+                  <input type="checkbox" checked={checked.has(item.id)} onChange={() => toggle(item.id)}
+                    aria-label={t('选择任务 #{n}', { n: index + 1 })} />#{index + 1}
+                </label> : <span className="font-medium tabular-nums">#{index + 1}</span>}
                 <span className={needsAttention || item.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{t(actionLabel)}</span>
               </div>
               {result ? <>
@@ -126,14 +165,16 @@ function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<ty
                     <a href={result.imageUrl} download={`zzai-${index + 1}.${extension(result.imageUrl)}`}><DownloadIcon /></a>
                   </Button>
                   <Button variant="ghost" size="icon-sm" title={t('对比参考')} aria-label={t('对比参考')} onClick={() => compare(result)}><ScanSearchIcon /></Button>
+                  <RetainHistoryButton item={result} />
                   <GalleryPublishButton item={result} />
                 </div>
               </> : (
                 <div className="flex aspect-[4/5] min-h-0 flex-col gap-2 overflow-auto bg-muted/50 p-3 text-xs">
                   {live && <LoaderCircleIcon className="size-4 animate-spin" />}
+                  {item.status === 'preparing' && <span className="text-muted-foreground">{t('可能已上传参考图，尚未提交生成。')}</span>}
                   {(needsAttention || item.status === 'failed') && <CircleAlertIcon className="size-4 text-destructive" />}
                   {item.status === 'done' && <span className="text-muted-foreground">{t('历史图片已删除')}</span>}
-                  {(item.error || progress[item.id]) && <p className="max-h-24 overflow-auto break-words text-muted-foreground">{t(item.error || progress[item.id].message)}</p>}
+                  {(guidance || progress[item.id]) && <p className="max-h-24 overflow-auto break-words text-muted-foreground">{t(guidance || progress[item.id].message)}</p>}
                   {item.status === 'unknown' && (
                     <form className="flex min-w-0 flex-col gap-2" onSubmit={(event) => {
                       event.preventDefault()
@@ -147,8 +188,12 @@ function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<ty
                     </form>
                   )}
                   <div className="mt-auto flex min-w-0 flex-wrap gap-1">
+                    {item.status === 'attention' && item.task && (
+                      <Button variant="outline" size="sm" onClick={() => void drive({ manual: true, resume: item.id })}><ScanSearchIcon />{t('查询原任务')}</Button>
+                    )}
+                    {item.failure === 'access' && <Button variant="ghost" size="sm" asChild><Link to="/settings">{t('检查渠道设置')}</Link></Button>}
                     {item.status === 'failed' && !item.error?.startsWith('已放弃') && (
-                      <Button variant="outline" size="sm" onClick={() => void drive({ manual: true, retry: item.id })}><RotateCcwIcon />{t('重试')}</Button>
+                      <Button variant="outline" size="sm" disabled={submissionPaused} onClick={() => void drive({ manual: true, retry: item.id })}><RotateCcwIcon />{t('重试')}</Button>
                     )}
                     {showDiscard && (
                       <Button variant="ghost" size="icon-sm" title={t('放弃本地跟踪')} aria-label={t('放弃本地跟踪')}
@@ -160,6 +205,9 @@ function BatchResultGrid({ state, batch, history, zoom, compare }: Parameters<ty
                 </div>
               )}
               {!result && <div className="min-h-12" aria-hidden="true" />}
+              {item.referenceBindings && <div className="border-t p-2 text-xs">
+                <RequestReferenceList refs={refs} runningHub bindings={item.referenceBindings} />
+              </div>}
             </li>
           )
         })}

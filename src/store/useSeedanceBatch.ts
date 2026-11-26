@@ -1,23 +1,26 @@
+import { beginSubmission } from '@/lib/restartSafety'
+import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, isBatchProvider, nextBatchJob, restoreBatch, seedanceQueue, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
+import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, editBatchItems, isBatchProvider, nextBatchJob, pauseBatchSubmissions, restoreBatch, seedanceQueue, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
 import { snapshotGeneration } from '@/lib/generationSnapshot'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { stitchRecipeCanvas, type GenerationProgress } from '@/services/aiGenerator'
 import { isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
-import { prepareRunningHubGeneration, resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type PreparedRunningHubGeneration } from '@/services/runningHub'
+import { prepareRunningHubGeneration, resumeRunningHubTask, RunningHubAppReadError, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type PreparedRunningHubGeneration } from '@/services/runningHub'
 import { isSeedanceTaskId, prepareSeedanceGeneration, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError, submitSeedanceGeneration, type PreparedSeedanceGeneration } from '@/services/seedance'
 import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gallery'
 
 type BatchCommand = {
-  create?: { count: number; recipe: RecipeState; prompt: string }
+  create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
   retry?: string
+  resume?: string
   recover?: { itemId: string; taskId: string }
   discard?: string
-  submit?: boolean
+  submit?: string[]
   manual?: boolean
 }
-type Notice = { submit?: string[]; resume?: string[] }
+type Notice = { submit?: { ids: string[]; confirmation: string }; resume?: string[] }
 type Preparation = { provider: 'seedance'; job: PreparedSeedanceGeneration } | PreparedRunningHubGeneration
 
 export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult: (result: GenerationHistoryItem) => Promise<void>) {
@@ -31,7 +34,8 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   const mounted = useRef(false)
   const channel = useRef<BroadcastChannel | null>(null)
   const tracking = useRef<AbortController | null>(null)
-  const eligible = useRef(new Set<string>())
+  const stopPreparations = useRef<(() => void) | null>(null)
+  const eligible = useRef(new Map<string, Set<string>>())
   const recoverable = useRef(new Set<string>())
   const revision = useRef(0)
   const wake = useRef<(() => void) | null>(null)
@@ -44,29 +48,34 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   const read = async () => seedanceQueue(await idbRead<StoredSeedanceQueue>(BATCH_STORAGE_KEY))
 
   async function update(change: (previous: SeedanceQueue) => SeedanceQueue) {
-    const next = seedanceQueue(await idbUpdate<StoredSeedanceQueue>(BATCH_STORAGE_KEY, (stored) => change(seedanceQueue(stored))))
+    let changed = false
+    const next = seedanceQueue(await idbUpdate<StoredSeedanceQueue>(BATCH_STORAGE_KEY, (stored) => {
+      const previous = seedanceQueue(stored)
+      const next = change(previous)
+      changed = next !== previous
+      return next
+    }))
     setQueue(next)
-    channel.current?.postMessage({})
+    if (changed) channel.current?.postMessage({})
     return next
   }
 
-  async function patchItem(id: string, patch: Partial<BatchItem>, expected?: BatchItem['status']) {
+  async function patchItem(id: string, patch: Partial<BatchItem>, expected?: BatchItem['status'], confirmation?: string) {
     let updated = false
-    await update((previous) => ({
-      ...previous, batches: previous.batches.map((batch) => {
-        if (!batch.items.some((item) => item.id === id)) return batch
-        return { ...batch, items: batch.items.map((item) => {
-          if (item.id !== id || (expected && item.status !== expected)) return item
-          updated = true
-          return { ...item, ...patch }
-        }) }
-      }),
+    await update((previous) => editBatchItems(previous, (item) => {
+      if (item.id !== id || (expected && item.status !== expected) || (confirmation && item.confirmation !== confirmation)) return item
+      updated = true
+      return { ...item, ...patch }
     }))
     return updated
   }
 
   function requestWork(notice: Notice = {}) {
-    for (const id of notice.submit ?? []) eligible.current.add(id)
+    if (notice.submit) for (const id of notice.submit.ids) {
+      const tokens = eligible.current.get(id) ?? new Set<string>()
+      tokens.add(notice.submit.confirmation)
+      eligible.current.set(id, tokens)
+    }
     for (const id of notice.resume ?? []) recoverable.current.add(id)
     revision.current++
     wake.current?.()
@@ -86,19 +95,28 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     tracking.current = controller
     let checked = revision.current
     try {
-      await navigator.locks.request(BATCH_STORAGE_KEY, { ifAvailable: true }, async (lock) => {
-        if (!lock || signal.aborted) { checked = revision.current; return }
+      await navigator.locks.request(BATCH_STORAGE_KEY, { signal }, async () => {
+        if (signal.aborted) return
         setBusy(true)
-        await update((stored) => ({
+        // Only the lock owner may interpret in-progress states as abandoned.
+        await update((stored) => stored.batches.some((batch) => batch.items.some((item) => item.status === 'preparing' || item.status === 'submitting')) ? ({
           ...stored, batches: stored.batches.map((batch) => restoreBatch(batch)!),
-        }))
+        }) : stored)
         const active = new Map<string, Promise<void>>()
-        const preparations = new Map<string, Promise<Preparation>>()
+        const preparations = new Map<string, { apiKey: string; controller: AbortController; work: Promise<Preparation> }>()
+        stopPreparations.current = () => {
+          for (const { controller } of preparations.values()) controller.abort()
+          preparations.clear()
+        }
         const attempted = new Set<string>()
 
         const prepare = (batch: SeedanceBatch, apiKey: string) => {
-          let prepared = preparations.get(batch.id)
-          if (!prepared) {
+          const cached = preparations.get(batch.id)
+          if (cached?.apiKey === apiKey) return cached.work
+          {
+            cached?.controller.abort()
+            const preparation = new AbortController()
+            const uploadSignal = AbortSignal.any([signal, preparation.signal])
             const { snapshot } = batch
             const { recipe, prompt } = snapshot
             const provider = batchProvider(batch)
@@ -109,14 +127,17 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
                 config: { ...config, ...snapshot.settings, providers: {
                   ...providers, seedance: { ...providers.seedance, model: snapshot.models.seedance.model },
                 } },
-                signal,
+                signal: uploadSignal,
                 prepareStitchedSheet: snapshot.settings.sendStitchedSheet ? () => stitchRecipeCanvas(recipe) : undefined,
               }).then((job) => ({ provider: 'seedance', job }))
-              : prepareRunningHubGeneration({ provider, recipe, prompt, apiKey, signal })
-            prepared = pending.catch((failure) => { preparations.delete(batch.id); throw failure })
-            preparations.set(batch.id, prepared)
+              : prepareRunningHubGeneration({ provider, recipe, prompt, apiKey, signal: uploadSignal })
+            const work = pending.catch((failure) => {
+              if (preparations.get(batch.id)?.controller === preparation) preparations.delete(batch.id)
+              throw failure
+            })
+            preparations.set(batch.id, { apiKey, controller: preparation, work })
+            return work
           }
-          return prepared
         }
 
         const execute = async (batch: SeedanceBatch, job: BatchItem) => {
@@ -124,43 +145,73 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           const provider = batchProvider(batch)
           const apiKey = providerConfigs.current[provider].apiKey.trim()
           if (!apiKey) return
-          let claimed = false
+          let sendingClaimed = false
           let sending = false
+          let savingResult = false
+          let releaseSubmission: (() => void) | undefined
           try {
             if (!remote) {
+              releaseSubmission = await beginSubmission()
+              if (!releaseSubmission || signal.aborted || !job.confirmation) return
+              const confirmation = job.confirmation
+              let advanced = false
+              await update((stored) => {
+                const next = advanceBatchSubmission(stored, job.id, confirmation, { status: 'preparing' })
+                advanced = stored !== next
+                return next
+              })
+              if (!advanced) return
               const prepared = await prepare(batch, apiKey)
               signal.throwIfAborted()
-              claimed = await patchItem(job.id, { status: 'submitting', error: undefined }, 'queued')
-              if (!claimed) return
+              await update((stored) => {
+                const next = advanceBatchSubmission(stored, job.id, confirmation, {
+                  status: 'submitting',
+                  referenceBindings: prepared.provider === 'seedance' ? undefined : prepared.payload.nodeInfoList.slice(1).map(({ nodeId, fieldName }) => ({ nodeId, fieldName })),
+                })
+                sendingClaimed = stored !== next
+                return next
+              })
+              if (!sendingClaimed) return
               signal.throwIfAborted()
               sending = true
               remote = prepared.provider === 'seedance'
                 ? await submitSeedanceGeneration(prepared.job, apiKey, signal)
                 : await submitRunningHubGeneration(prepared, apiKey, signal)
               await patchItem(job.id, { status: 'running', task: remote })
+              releaseSubmission()
             } else if (job.status === 'attention') {
-              if (!(await patchItem(job.id, { status: 'running', error: undefined }, 'attention'))) return
+              if (!(await patchItem(job.id, { status: 'running', error: undefined, failure: undefined }, 'attention'))) return
             }
             const onProgress = (value: GenerationProgress) => setProgress((previous) => ({ ...previous, [job.id]: value }))
             const result = remote.provider === 'seedance'
               ? await resumeSeedanceTask({ task: remote, apiKey, signal, onProgress })
               : await resumeRunningHubTask({ task: remote, apiKey, signal, onProgress })
             signal.throwIfAborted()
+            savingResult = true
             await saveResult({ id: job.id, batchId: batch.id, createdAt: Date.now(), imageUrl: result.imageUrl, sourceImageUrl: result.sourceImageUrl, model: result.modelUsed,
               provider: result.providerUsed, prompt: batch.snapshot.prompt, recipeSummary: batch.summary, snapshot: batch.snapshot })
-            await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined })
+            await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined, failure: undefined })
           } catch (failure) {
-            const message = failure instanceof Error ? failure.message : '生成失败'
+            // Persist a known diagnostic code, never raw vendor messages or request data.
             if (remote) {
-              await patchItem(job.id, { task: remote, status: (failure instanceof SeedanceTerminalError || failure instanceof RunningHubTerminalError) ? 'failed' : signal.aborted ? 'running' : 'attention', error: message })
+              const terminal = failure instanceof SeedanceTerminalError || failure instanceof RunningHubTerminalError
+              await patchItem(job.id, {
+                task: remote, status: terminal ? 'failed' : signal.aborted ? 'running' : 'attention',
+                error: undefined, failure: terminal ? 'remote' : signal.aborted ? undefined
+                  : savingResult ? 'save' : failure instanceof GenerationResultUnavailable ? 'download' : 'query',
+              })
             } else if (sending && !(failure instanceof SeedanceRejectedError || failure instanceof RunningHubRejectedError)) {
-              await patchItem(job.id, { status: 'unknown', error: message })
+              await patchItem(job.id, { status: 'unknown', error: undefined, failure: undefined })
             } else if (signal.aborted) {
-              if (claimed) await patchItem(job.id, { status: 'queued' }, 'submitting')
+              if (sendingClaimed) await patchItem(job.id, { status: 'queued', referenceBindings: undefined }, 'submitting')
+              else if (job.confirmation) await patchItem(job.id, { status: 'queued', confirmation: undefined }, 'preparing', job.confirmation)
             } else {
-              await patchItem(job.id, { status: 'failed', error: message }, claimed ? 'submitting' : 'queued')
+              await patchItem(job.id, { status: 'failed', error: undefined, confirmation: undefined, failure: sending ? 'rejected'
+                : failure instanceof RunningHubAppReadError ? 'access' : 'prepare' }, sendingClaimed ? 'submitting' : 'preparing',
+                sendingClaimed ? undefined : job.confirmation)
             }
           } finally {
+            releaseSubmission?.()
             setProgress((previous) => {
               if (!(job.id in previous)) return previous
               const next = { ...previous }
@@ -179,10 +230,15 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             const items = disk.batches
               .filter((batch) => providerConfigs.current[batchProvider(batch)].apiKey.trim())
               .flatMap((batch) => batch.items)
-            const job = nextBatchJob(items, active, attempted, eligible.current, recoverable.current)
+            const job = nextBatchJob(items, active, attempted, { has: (id) => {
+              const token = items.find((item) => item.id === id)?.confirmation
+              return !disk.submissionPaused && !!token && !!eligible.current.get(id)?.has(token)
+            } }, recoverable.current)
             if (job) {
               const batch = disk.batches.find((entry) => entry.items.includes(job))!
-              eligible.current.delete(job.id)
+              const tokens = eligible.current.get(job.id)
+              if (job.confirmation) tokens?.delete(job.confirmation)
+              if (!tokens?.size) eligible.current.delete(job.id)
               recoverable.current.delete(job.id)
               attempted.add(job.id)
               active.set(job.id, execute(batch, job).catch(() => {
@@ -204,6 +260,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
       if (!signal.aborted) setError(failure instanceof Error ? failure.message : '无法处理批次')
     } finally {
       wake.current = null
+      stopPreparations.current = null
       tracking.current = null
       setBusy(false)
       if (checked !== revision.current) requestWork()
@@ -217,45 +274,70 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
       if (command.create) {
         const provider = config.activeProvider
         if (!isBatchProvider(provider) || savingDraft.current) return
-        if (!config.providers[provider].apiKey.trim()) {
+        const { count, recipe, prompt, hold } = command.create
+        if (!hold && !config.providers[provider].apiKey.trim()) {
           setError(provider === 'seedance' ? '请先配置真真 AI 的 API Key' : '请先配置对应地区的 RunningHub API Key')
           return
         }
         savingDraft.current = true
         setEnqueueing(true)
+        let release: (() => void) | undefined
         try {
-          const { count, recipe, prompt } = command.create
+          if (!hold) {
+            release = await beginSubmission()
+            if (!release) { setError('正在安全重启，暂不提交新任务。'); return }
+          }
           if (!BATCH_COUNTS.some((option) => option === count)) throw new Error('生成数量无效')
-          const snapshot = await snapshotGeneration({ ...recipe, workflowImages: {}, workflowImagesIdentity: undefined }, config, prompt)
+          const snapshot = await snapshotGeneration({ ...recipe, workflowImages: {}, workflowImagesIdentity: undefined }, config, prompt, { keepRemoteReferences: hold })
+          const confirmation = hold ? undefined : crypto.randomUUID()
           const batch: SeedanceBatch = {
             id: crypto.randomUUID(), createdAt: Date.now(), snapshot, paused: false,
             summary: [recipe.portrait?.标题, recipe.costume?.服装名称, recipe.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成',
-            items: Array.from({ length: count }, () => ({ id: crypto.randomUUID(), status: 'queued' })),
+            items: Array.from({ length: count }, () => ({ id: crypto.randomUUID(), status: 'queued', confirmation })),
           }
           await update((stored) => {
+            if (!hold && stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
             const finished = stored.batches.filter((entry) => !batchHasPending(entry)).slice(-19)
-            return { ...stored, batches: [...stored.batches.filter((entry) => batchHasPending(entry) || finished.includes(entry)), batch] }
+            return { ...stored, paused: hold ? stored.paused : false, batches: [...stored.batches.filter((entry) => batchHasPending(entry) || finished.includes(entry)), batch] }
           })
-          announce({ submit: batch.items.map((item) => item.id) })
+          if (confirmation) announce({ submit: { ids: batch.items.map((item) => item.id), confirmation } })
         } finally {
+          release?.()
           savingDraft.current = false
           setEnqueueing(false)
         }
         return
       }
+      if (command.submit) {
+        const ids = new Set(command.submit)
+        const confirmation = crypto.randomUUID()
+        const next = await update((stored) => {
+          if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
+          if (stored.batches.some((batch) => !providerConfigs.current[batchProvider(batch)].apiKey.trim() &&
+            batch.items.some((item) => item.status === 'queued' && ids.has(item.id)))) throw new Error('请先配置所选任务对应渠道的 API Key。')
+          const authorized = authorizeBatchItems(stored, ids, confirmation)
+          return authorized !== stored && authorized.paused ? { ...authorized, paused: false } : authorized
+        })
+        const authorized = next.batches.flatMap((batch) => batch.items.filter((item) => item.confirmation === confirmation).map((item) => item.id))
+        if (authorized.length) announce({ submit: { ids: authorized, confirmation } })
+        return
+      }
       const id = command.retry || command.recover?.itemId || command.discard
       let edited = false
+      const confirmation = command.retry && crypto.randomUUID()
       const next = await update((stored) => ({
         ...stored, paused: command.manual && !command.discard ? false : stored.paused,
         batches: stored.batches.map((batch) => ({
           ...batch, items: batch.items.map((item) => {
             if (item.id !== id) return item
             if (command.discard && (['queued', 'attention', 'unknown'].includes(item.status) || (stored.paused && item.status === 'running'))) {
-              return { ...item, status: 'failed', task: undefined, error: '已放弃本地跟踪' }
+              return { ...item, status: 'failed', confirmation: undefined, task: undefined, error: '已放弃本地跟踪', failure: undefined }
             }
             if (command.retry && item.status === 'failed' && !item.error?.startsWith('已放弃')) {
+              if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
+              if (!providerConfigs.current[batchProvider(batch)].apiKey.trim()) throw new Error('请先配置所选任务对应渠道的 API Key。')
               edited = true
-              return { ...item, status: 'queued', error: undefined, task: undefined, resultId: undefined }
+              return { ...item, status: 'queued', confirmation, error: undefined, failure: undefined, task: undefined, resultId: undefined, referenceBindings: undefined }
             }
             if (command.recover && item.status === 'unknown') {
               const { taskId } = command.recover
@@ -268,7 +350,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               const task = provider === 'seedance'
                 ? { provider, taskId, baseUrl: SEEDANCE_BASE_URL, model: batch.snapshot.models.seedance.model, submittedAt } as const
                 : { provider, taskId, baseUrl: RUNNINGHUB_APPS[provider].origin, model: RUNNINGHUB_MODEL_NAME, submittedAt }
-              return { ...item, status: 'running', error: undefined, task }
+              return { ...item, status: 'running', error: undefined, failure: undefined, task }
             }
             return item
           }),
@@ -276,27 +358,28 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
       }))
       const items = next.batches.flatMap((batch) => batch.items)
       announce({
-        submit: command.submit ? items.filter((item) => item.status === 'queued').map((item) => item.id) : command.retry && edited ? [command.retry] : [],
-        resume: command.manual && !id ? items.filter((item) => item.status === 'attention').map((item) => item.id) : [],
+        submit: command.retry && edited && confirmation ? { ids: [command.retry], confirmation } : undefined,
+        resume: command.manual && !id ? items.filter((item) => item.status === 'attention' && (!command.resume || command.resume === item.id)).map((item) => item.id) : [],
       })
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '无法处理批次')
     }
   }
 
-  async function pause() {
+  async function setSubmissionPaused(paused: boolean) {
     try {
-      await update((previous) => ({ ...previous, paused: true }))
-      tracking.current?.abort()
-      wake.current?.()
+      await update((previous) => paused ? pauseBatchSubmissions(previous) : { ...previous, submissionPaused: false })
+      if (paused) { eligible.current.clear(); stopPreparations.current?.() }
+      requestWork()
     } catch { setError('暂停状态保存失败，任务编号仍可查询。') }
   }
 
   const onNotice = useEffectEvent((notice: Notice) => {
     void read().then((next) => {
       setQueue(next)
+      if (next.submissionPaused) stopPreparations.current?.()
       if (next.paused) { tracking.current?.abort(); wake.current?.() }
-      else if ((notice.submit?.length || notice.resume?.length) || next.batches.some((batch) => batch.items.some((item) => item.status === 'running'))) requestWork(notice)
+      else if (notice.submit || notice.resume?.length || next.batches.some((batch) => batch.items.some((item) => item.status === 'running'))) requestWork(notice)
     }).catch(() => setError('无法读取批次记录，请恢复浏览器存储后刷新。'))
   })
   useEffect(() => {
@@ -324,5 +407,5 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   }, [ready, enabled, seedanceKey, domesticKey, overseasKey])
   useEffect(() => () => { tracking.current?.abort(); wake.current?.() }, [])
 
-  return { batches: queue.batches, paused: queue.paused, ready, busy, enqueueing, error, progress, drive, pause }
+  return { batches: queue.batches, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, drive, setSubmissionPaused }
 }

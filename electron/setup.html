@@ -15,8 +15,12 @@
     </header>
     <section>
       <h1>初始化工作台图库</h1>
-      <p>同步原版的人像、服装和姿势素材。同步完成后，内置图库可以离线浏览。</p>
+      <p>不必等同步：可以先用随包人像、服装和姿势组合参考图。需要更多素材时，再同步或选择已有完整图库。</p>
       <div class="steps">
+        <div>
+          <strong>先用随包图库</strong>
+          <span>无需联网或配置 Key，即可选图、预览并复制提示词。不会自动提交生成。</span>
+        </div>
         <div>
           <strong>同步原版图库</strong>
           <span>从 Anhao 的 GitHub 仓库下载素材，请保持联网并留出足够的磁盘空间。</span>
@@ -32,6 +36,7 @@
       <p id="status" role="status" aria-live="polite"></p>
     </div>
     <div class="actions">
+      <button type="button" id="starter">先用随包图库</button>
       <button type="button" id="sync">同步原版图库</button>
       <button type="button" id="choose">选择已有图库</button>
     </div>

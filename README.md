@@ -2,7 +2,9 @@
 
 把**人像、服装和姿势**组合成一套角色参考，在同一工作台配置模型、批量出图、对照成片并复用素材。项目由 T8 在 Anhao 的《AI 姿势图库中文版》基础上修改。
 
-**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.1.0/AI-Pose-Workbench-T8-2.1.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
+真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
+
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.0/AI-Pose-Workbench-T8-2.2.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
 
 ![Windows 桌面版合成台，左侧为参考图、模型和提示词，右侧为批次结果](docs/screenshots/studio.webp)
 
@@ -22,11 +24,11 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.1.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
-2. 首次选择 **同步原版图库**，保持联网并预留约 2 GB 可用空间，等待下载和解包完成。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
-3. 初始化完成后自动进入合成台。下次打开会继续使用该图库，已同步的素材可以离线浏览。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
+3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 
-**更新**：从 v2.1.0 起，便携版每次启动都会检查本仓库的稳定版。发现新版时先显示更新日志；选择「暂不更新」不会下载。确认后会验签和校验文件，再让你选择重启或稍后启动。新旧 EXE 共存；更新后请使用新版 EXE（有旧快捷方式则改指新版）。v2.0.0 用户需先手动下载 v2.1.0。
+**更新**：从 v2.1.0 起，便携版每次启动都会检查本仓库的稳定版。发现新版时先显示更新日志；选择「暂不更新」不会下载。确认后会验签和校验文件，再让你选择重启或稍后启动。新旧 EXE 共存；更新后请使用新版 EXE（有旧快捷方式则改指新版）。v2.0.0 用户可先从发行页手动下载最新版。
 
 <p align="center"><img src="docs/screenshots/first-run.webp" width="750" alt="首次启动可同步原版图库或选择现有图库目录"></p>
 
@@ -75,6 +77,14 @@
 
 </details>
 
+### 保存草稿、对比和整理成片
+
+- **草稿架**：在合成台最多保存 12 份命名草稿。恢复前先预览；同名覆盖和删除都需确认。草稿只存当前设备，不保存 API Key 或连接地址。
+- **成片 A/B**：在历史记录选两张已有成片，可并排或用滑杆查看，不会补跑任务或公开发布。
+- **下载本批保留图**：在结果中先标记要保留的成片，再单独下载这些图的 ZIP；也可以继续下载整批。
+
+- **作品资料包**：从历史详情打包一张成片和勾选的本机参考图。提示词默认关闭，启用后可先检查过滤预览。图片重新编码为 PNG，不保留源文件名、EXIF 或原始任务。导入先校验再预览，确认后才写入本机历史，不会重新生成或发布。校验可发现损坏，不验证作者或授权真伪。
+
 ## 常见问题
 
 | 遇到的情况 | 可检查的项目 |
@@ -120,3 +130,34 @@ T8 在 Anhao 的 [AI 姿势图库中文版](https://github.com/anhao/ai-pose-gal
 | 视频与动态 | [B站](https://space.bilibili.com/385085361) · [YouTube](https://www.youtube.com/@T8star-Aix/) |
 | 在线服务 | [API 注册](https://api.seedance.nz/sign-up?aff=5f4w) · [在线 AI 应用](https://www.runninghub.ai/zh-cn/user-center/1907375370302308353/userPost?inviteCode=rh-v1121) |
 | 本地安装与模型 | [ComfyUI 整合包](https://pan.quark.cn/s/264edb7e36bd) · [模型网盘](https://pan.quark.cn/s/c9c267081fbf) · [Hugging Face](https://huggingface.co/t8star) |
+
+## 维护者：内置图库入库预检
+
+要求 Python 与 Pillow。提供明确授权的单张最终图和 JSON 清单；姿势还须另选独立的灰度深度图。预检只在仓库外的新目录生成候选图、审核报告和可应用的补丁，不改当前图库，也不会推送。
+
+在项目目录运行：
+
+    python scripts/preview-catalog-import.py --manifest D:/Review/portrait.json --image D:/Review/portrait.png --out D:/Review/catalog-candidate
+
+人像清单示例（ID 全局唯一，评分人工填写且须严格高于 8.6）：
+
+    {
+      "kind": "portrait",
+      "id": "T8-ASSET-PORTRAIT-001",
+      "title": "正脸短发",
+      "hairLength": "短发",
+      "hairStyle": "齐下巴短发",
+      "score": "8.72",
+      "rights": {
+        "author": "作者名",
+        "license": "written-permission",
+        "evidence": "AUTH-001",
+        "redistributionAllowed": true
+      }
+    }
+
+其他类别同样填写 kind、id、title、rights：
+- 服装：kind 为 costume，填写 category、tags 和布尔值 sensitive。
+- 姿势：kind 为 pose，填写 system、number、category、angle；命令加上 --depth 和单独的深度图文件路径。同组可依次添加不同视角。
+
+先审核 review.json 和 candidate，再决定是否手工应用 catalog.patch。补丁只适用于同一个索引版本。公开补丁记录作品署名和许可类型；原清单、源文件名和本地授权凭证不会写入补丁。维护者负责确认实际授权和署名要求。

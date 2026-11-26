@@ -8,7 +8,7 @@ import {
   ScanSearchIcon,
   SparklesIcon,
 } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { Field, Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -18,7 +18,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { detectComfyUi, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
-import { isRunningHubProvider, RUNNINGHUB_APPS } from '@/lib/runningHubEndpoints'
+import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
+import { checkRunningHubConfiguration } from '@/services/runningHub'
 import type { ImagePassMode } from '@/types/gallery'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
@@ -28,6 +29,37 @@ export const Route = createFileRoute('/settings')({
   staticData: { title: 'API 配置' },
   component: SettingsPage,
 })
+
+function RunningHubCheck({ provider, apiKey }: { provider: RunningHubProvider; apiKey: string }) {
+  const controller = useRef<AbortController | null>(null)
+  const [result, setResult] = useState<Awaited<ReturnType<typeof checkRunningHubConfiguration>> | 'checking' | null>(null)
+  useEffect(() => {
+    setResult(null)
+    return () => controller.current?.abort()
+  }, [provider, apiKey])
+  async function check() {
+    controller.current?.abort()
+    const attempt = new AbortController()
+    controller.current = attempt
+    setResult('checking')
+    const response = await checkRunningHubConfiguration(provider, apiKey, attempt.signal)
+    if (!attempt.signal.aborted) setResult(response)
+  }
+  const message = result === 'checking' ? t('正在只读检查…')
+    : result?.status === 'ready' ? t('应用输入可读，最多接收 {n} 张参考图。', { n: result.max })
+    : result?.status === 'denied' ? t('访问被拒绝。请核对该地区的 API Key 和应用权限。')
+    : result?.status === 'incompatible' ? t('能读取应用，但没有找到可用的提示词和图片输入。')
+    : result?.status === 'unavailable' ? t('无法读取应用输入。请检查网络、代理和对应地区的应用状态。')
+    : t('连接未验证')
+  return <Field label={t('渠道配置检查')} hint={t('只读取该地区的应用输入，不上传图片、不提交生成、不检查余额。')}>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button type="button" variant="outline" size="sm" disabled={!apiKey.trim() || result === 'checking'} onClick={() => void check()}>
+        {t('检查配置（只读）')}
+      </Button>
+      <p role="status" className="text-xs text-muted-foreground">{message}</p>
+    </div>
+  </Field>
+}
 
 function SettingsPage() {
   const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection } = useStudio()
@@ -198,6 +230,9 @@ function SettingsPage() {
             </Button>
           </div>
         </Field>}
+
+        {isRunningHubProvider(pid) && <RunningHubCheck key={pid} provider={pid} apiKey={pCfg.apiKey} />}
+        {!runningHub && pid !== 'comfyui' && <p className="text-xs text-muted-foreground">{t('连接未验证')} · {t('此渠道未提供只读检查。不会提交测试生成。')}</p>}
 
         {pid !== 'comfyui' && (
           <Field label={t('默认模型 ID')}>

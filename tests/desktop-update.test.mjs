@@ -86,6 +86,18 @@ test('approved signed update is saved beside the old file; only a second confirm
   assert.equal(restarted, true)
 })
 
+test('a confirmed, downloaded update stays saved when the final restart guard refuses', async (t) => {
+  const directory = await fixture(t)
+  let checked = 0
+  assert.equal(await runStartupUpdate({ ...transport(), currentVersion, publicKey, directory,
+    confirm: () => true, offerRestart: () => true,
+    prepareRestart: async () => { checked++; return false },
+    restart: () => assert.fail('guard refusal must not relaunch'),
+  }), 'saved')
+  assert.equal(checked, 1)
+  assert.deepEqual(await readFile(join(directory, asset)), executable)
+})
+
 test('reject damaged files, unapproved redirects and an unrelated file with the update name', async (t) => {
   const directory = await fixture(t)
   const damaged = transport({ binary: Buffer.alloc(executable.length, 0x45) })

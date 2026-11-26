@@ -38,8 +38,8 @@ export function RecipeDock() {
 
   const handleCopyPrompt = async () => {
     const text = buildRecipePrompt(recipe, apiConfig.stylePreset, workflowImages)
-    await navigator.clipboard.writeText(text)
-    toast.success(t('已复制提示词'))
+    try { await navigator.clipboard.writeText(text); toast.success(t('已复制提示词')) }
+    catch { toast.error(t('无法复制，请手动选中提示词后复制。')) }
   }
 
   return (

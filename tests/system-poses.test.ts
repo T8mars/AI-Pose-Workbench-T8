@@ -1,3 +1,4 @@
+import maintained from '../src/api/maintainedAssets.json'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -16,8 +17,8 @@ test('the shipped P080 group extends the unmodified upstream gallery just once',
   assert.equal(typeof posesQuery.queryFn, 'function')
   if (typeof posesQuery.queryFn !== 'function') throw new Error('missing pose query')
   const groups = await posesQuery.queryFn({} as never)
-  assert.equal(groups.groups.length, before.groups.length + 1)
-  assert.equal(groups.items.length, upstream.length + 5)
+  assert.equal(groups.groups.length, buildPoseGroups([...before.items, ...systemPoses, ...maintained.pose as PoseItem[]]).groups.length)
+  assert.equal(groups.items.length, upstream.length + 5 + maintained.pose.length)
   assert.deepEqual(groups.items.slice(0, upstream.length), upstream)
   const group = groups.groups.find(g => g.number === 'P080' && g.system === '全身单人・标准系')
   assert.ok(group)

@@ -10,7 +10,7 @@ import {
   ShirtIcon,
   UserRoundIcon,
 } from 'lucide-react'
-import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
+import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { PageHeader } from '@/components/common/PageHeader'
 import { StatCard } from '@/components/common/StatCard'
 import { Badge } from '@/components/ui/badge'
@@ -34,12 +34,17 @@ export const Route = createFileRoute('/')({
 
 function DashboardPage() {
   const { data: posesData } = useSuspenseQuery(posesQuery)
-  const { data: costumes } = useSuspenseQuery(costumesQuery)
+  const { data: allCostumes } = useSuspenseQuery(costumesQuery)
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
-  const { recipe, togglePortrait } = useStudio()
+  const { recipe, safeMode, togglePortrait } = useStudio()
+  const costumes = safeMode ? allCostumes.filter(item => !isNsfwCostume(item)) : allCostumes
+  const poses = safeMode ? posesData.items.filter(item => !isNsfwPose(item)) : posesData.items
+  const poseGroups = safeMode ? posesData.groups.filter(group => !isNsfwPose(group)) : posesData.groups
+  const anime = costumes.filter(item => item.一级分类 === '二次元').length
+  const hair = new Set(portraits.map(item => item.发长).filter(Boolean)).size
 
   const topPortraits = portraits.filter((p) => p.热门).slice(0, 10)
-  const totalImages = posesData.items.length + costumes.length + portraits.length
+  const totalImages = poses.length + costumes.length + portraits.length
 
   return (
     <>
@@ -51,25 +56,25 @@ function DashboardPage() {
           title={t('总参考图')}
           value={formatNumber(totalImages)}
           icon={<LayersIcon />}
-          desc={t('11,568 本地高清图')}
+          desc={t('已加载的本机素材')}
         />
         <StatCard
           title={t('动作姿势 (Pose)')}
-          value={t('{n} 组', { n: posesData.groups.length })}
+          value={t('{n} 组', { n: poseGroups.length })}
           icon={<PersonStandingIcon />}
-          desc={t('{n} 张 · 白模/深度', { n: posesData.items.length })}
+          desc={t('{n} 张 · 白模/深度', { n: poses.length })}
         />
         <StatCard
           title={t('服装穿搭 (Costume)')}
           value={t('{n} 套', { n: formatNumber(costumes.length) })}
           icon={<ShirtIcon />}
-          desc={t('现实 1,407 · 二次元 440')}
+          desc={t('现实 {real} · 二次元 {anime}', { real: formatNumber(costumes.length - anime), anime: formatNumber(anime) })}
         />
         <StatCard
           title={t('人像颜值 (Portrait)')}
           value={t('{n} 张', { n: formatNumber(portraits.length) })}
           icon={<UserRoundIcon />}
-          desc={t('CC0 协议 · 51 款发型')}
+          desc={t('{n} 类发长', { n: hair })}
         />
       </div>
 
@@ -81,10 +86,10 @@ function DashboardPage() {
         >
           <div className="flex items-center justify-between">
             <h2 className="text-base font-semibold">{t('🕺 动作姿势库')}</h2>
-            <Badge variant="secondary">1,439</Badge>
+            <Badge variant="secondary">{formatNumber(poses.length)}</Badge>
           </div>
           <div className="mt-3 grid grid-cols-4 gap-1.5">
-            {posesData.groups.slice(0, 4).map((g) => (
+            {poseGroups.slice(0, 4).map((g) => (
               <img
                 key={g.key}
                 src={`/${g.order[0].缩略图}`}

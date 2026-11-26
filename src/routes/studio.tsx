@@ -1,7 +1,11 @@
+import { NamedDraftShelf } from '@/components/studio/NamedDraftShelf'
 import { PIXAI_FLASH_MODEL } from '@/services/pixai'
 import { isRunningHubProvider } from '@/lib/runningHubEndpoints'
 import { seedanceReferences } from '@/services/seedance'
-import { seedanceModel, validateSeedanceInput } from '@/services/seedanceModels'
+import { seedanceModel } from '@/services/seedanceModels'
+import { generationPreflight } from '@/lib/generationPreflight'
+import { requestReferencePlan, type ReferenceAnchor } from '@/lib/requestReferences'
+import { ReferenceNumberWarning, RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
 import { SeedanceBatchResults } from '@/components/studio/SeedanceBatchResults'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
@@ -87,18 +91,23 @@ import type {
 import { costumeName, portraitStyle, portraitTitle, poseName, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/studio')({
+  validateSearch: (search: Record<string, unknown>): { batch?: string; item?: string } => {
+    const id = (value: unknown) => typeof value === 'string' && /^[\w-]{1,128}$/.test(value) ? value : undefined
+    return { batch: id(search.batch), item: id(search.item) }
+  },
   staticData: { title: 'AI 合成台' },
   component: StudioPage,
 })
 
 function StudioPage() {
+  const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
     hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch,
     recipe,
     apiConfig,
     history,
     customPrompt,
-    setCustomPrompt,
+    setCustomPrompt, canUndoHistoryDraft, undoHistoryDraft,
     previewUrl,
     isGenerating,
     isTrackingSingleTask,
@@ -158,6 +167,7 @@ function StudioPage() {
     ? ''
     : buildRecipePrompt(activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe, apiConfig.stylePreset, activeWorkflowImages)
   const prompt = customPrompt ?? defaultPrompt
+  const [promptAnchor, setPromptAnchor] = useState<(ReferenceAnchor & { text: string }) | undefined>()
   const [recoveryTaskId, setRecoveryTaskId] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [extraUrlInput, setExtraUrlInput] = useState('')
@@ -317,6 +327,21 @@ function StudioPage() {
   const extraImages = recipe.extraImages || []
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
+  const cp = apiConfig.comfyuiParams
+  const preflight = generationPreflight(apiConfig, recipe, prompt, batchCount, activeProvider === 'comfyui' ? {
+    invalid: !parsedComfyNodes.valid,
+    count: [recipe.portrait && cp.portraitNodeId, recipe.costume && cp.costumeNodeId, recipe.pose && cp.poseNodeId,
+      hasStitchRefs && cp.stitchedNodeId].filter((id) => id && id !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === id)).length +
+      activeWorkflowImages.filter((image) => image.url).length,
+  } : undefined)
+  const preflightModel = activeProvider === 'comfyui' ? t('由工作流决定')
+    : t(providerMeta.models.find((entry) => entry.value === preflight.model)?.label ?? (preflight.model || '—'))
+  const currentReferenceAnchor: ReferenceAnchor | undefined = isBatchProvider(activeProvider)
+    ? { provider: activeProvider, refs: requestReferencePlan(recipe, activeProvider === 'seedance' && apiConfig.sendStitchedSheet) } : undefined
+  const validAnchor = customPrompt !== null && promptAnchor?.text === customPrompt ? promptAnchor : undefined
+  const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null ||
+    (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating)
+
 
   const processFiles = async (files: File[]) => {
     if (activeProvider === 'pixai') { toast.error(t('PixAI 仅支持三张独立参考图，请使用各槽位的上传按钮')); return }
@@ -424,7 +449,7 @@ function StudioPage() {
     }
   }
 
-  const handleGenerate = () => {
+  const handleGenerate = (hold = false) => {
     if (activeProvider === 'comfyui') {
       const cp = apiConfig.comfyuiParams
       const workflowImages = recipe.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? recipe.workflowImages || {} : {}
@@ -437,23 +462,26 @@ function StudioPage() {
       requestAnimationFrame(() => referenceErrorsRef.current?.focus())
       return
     }
+    const issue = hold ? generationPreflight(apiConfig, recipe, prompt, batchCount, undefined, { requireKey: false }).issue : preflight.issue
+    if (issue) { toast.error(t(issue)); return }
     if (!useBatch) { void startGeneration(prompt); return }
-    const referenceCount = seedanceReferences(recipe).length
-    if (seedance) {
-      try { validateSeedanceInput(seedance, prompt, referenceCount + (apiConfig.sendStitchedSheet && referenceCount > 0 ? 1 : 0)) }
-      catch (error) { toast.error(error instanceof Error ? error.message : t('调用失败')); return }
-    } else if (isRunningHubProvider(activeProvider) && (!prompt.trim() || referenceCount === 0)) {
-      toast.error(t('请提供编辑提示词和至少一张参考图。'))
-      return
-    }
-    void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt } })
+    void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt, hold } })
   }
 
   return (
     <>
+      {canUndoHistoryDraft && <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
+        <span>{t('当前草稿已从历史恢复')}</span>
+        <Button type="button" variant="outline" size="sm" onClick={() => {
+          if (window.confirm(t('撤销将恢复之前的草稿。当前草稿的改动将被替换，是否继续？'))) void undoHistoryDraft()
+            .then(() => toast.success(t('已撤销配方恢复')))
+            .catch((error) => toast.error(t(error instanceof Error ? error.message : '配方保存失败，请检查浏览器存储空间')))
+        }}>{t('撤销配方恢复')}</Button>
+      </div>}
       <PageHeader
         title={t('AI 角色合成台')}
         actions={<>
+          <NamedDraftShelf />
           <Button variant="outline" size="sm" asChild><Link to="/history"><HistoryIcon />{t('历史记录')}</Link></Button>
           {activeProvider === 'comfyui' ? <ComfyConnectionStatus compact /> : <Button variant="outline" size="sm" asChild>
             <Link to="/settings">
@@ -660,6 +688,7 @@ function StudioPage() {
                             >
                               <button
                                 type="button"
+                                aria-pressed={!recipe.pose.useDepth}
                                 onClick={() => {
                                   if (recipe.pose?.useDepth) toggleRecipePoseDepth()
                                 }}
@@ -673,6 +702,7 @@ function StudioPage() {
                               </button>
                               <button
                                 type="button"
+                                aria-pressed={Boolean(recipe.pose.useDepth)}
                                 onClick={() => {
                                   if (!recipe.pose?.useDepth) toggleRecipePoseDepth()
                                 }}
@@ -1483,7 +1513,7 @@ function StudioPage() {
             className="@lg/section:grid-cols-1"
             actions={
               <div className="flex items-center gap-1.5">
-                <Button variant="ghost" size="sm" onClick={() => setCustomPrompt(null)}>
+                <Button variant="ghost" size="sm" onClick={() => { setPromptAnchor(undefined); setCustomPrompt(null) }}>
                   <RotateCcwIcon className="size-3.5" />
                   {t('重置')}
                 </Button>
@@ -1491,8 +1521,8 @@ function StudioPage() {
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    void navigator.clipboard.writeText(prompt)
-                    toast.success(t('已复制'))
+                    void navigator.clipboard.writeText(prompt).then(() => toast.success(t('已复制')))
+                      .catch(() => toast.error(t('无法复制，请手动选中提示词后复制。')))
                   }}
                 >
                   <CopyIcon className="size-3.5" />
@@ -1503,7 +1533,12 @@ function StudioPage() {
           >
             <Textarea
               value={prompt}
-              onChange={(e) => setCustomPrompt(e.target.value)}
+              onChange={(e) => {
+                const text = e.target.value
+                const anchor = validAnchor ?? currentReferenceAnchor
+                setPromptAnchor(anchor ? { ...anchor, text } : undefined)
+                setCustomPrompt(text)
+              }}
               rows={5}
               className="bg-background font-mono text-xs leading-relaxed"
             />
@@ -1515,10 +1550,23 @@ function StudioPage() {
                   onClick={() => setBatchCount(count)}>{count}</Button>)}
               </div>
             </Field>}
+            <div role="region" aria-label={t('生成前检查')} className="space-y-1 rounded-lg border bg-background px-3 py-2 text-xs">
+              <p className="break-words font-medium">{t('生成前检查')} · {t(providerMeta.name)} · {preflightModel}</p>
+              <p className="text-muted-foreground">{t('本次提交 {tasks} 个任务 · 每个任务 {refs} 张参考图 · 输出 {size}', {
+                tasks: preflight.submissions, refs: preflight.references, size: t(preflight.size),
+              })}</p>
+              {preflight.issue && <p className="text-destructive">{t(preflight.issue)}</p>}
+              {missingReferences.length > 0 && <p className="text-destructive">{t('待补参考图：{list}', { list: missingReferences.map((label) => t(label)).join(t('、')) })}</p>}
+              {currentReferenceAnchor && <RequestReferenceList refs={currentReferenceAnchor.refs}
+                runningHub={isRunningHubProvider(activeProvider)} stitched={apiConfig.sendStitchedSheet} />}
+            </div>
+            {currentReferenceAnchor && customPrompt !== null && <ReferenceNumberWarning prompt={customPrompt}
+              current={currentReferenceAnchor} anchor={validAnchor}
+              acknowledge={() => setPromptAnchor({ ...currentReferenceAnchor, text: customPrompt })} />}
+            <div className={useBatch ? 'grid gap-2 sm:grid-cols-[1fr_auto]' : ''}>
             <Button
-              onClick={handleGenerate}
-              disabled={!hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null
-                || (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating)}
+              onClick={() => handleGenerate()}
+              disabled={batchControlsDisabled || (useBatch && seedanceBatch.submissionPaused)}
               className="h-11 w-full text-sm font-semibold"
             >
               {(useBatch ? savingBatch : isGenerating) ? (
@@ -1534,12 +1582,16 @@ function StudioPage() {
                 </>
               )}
             </Button>
+            {useBatch && <Button type="button" variant="outline" className="h-11" disabled={batchControlsDisabled} onClick={() => handleGenerate(true)}>
+              {t('保存为待提交')}
+            </Button>}
+            </div>
           </Section>
         </div>
 
         {/* 右栏：专注展示 AI 生成结果与生成状态 */}
         <div className="min-w-0 space-y-4 lg:col-span-5">
-          {showBatch ? <SeedanceBatchResults state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult} /> : <Section
+          {showBatch ? <div id="studio-batch-results"><SeedanceBatchResults state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult}  targetBatch={targetBatch} targetItem={targetItem} /></div> : <Section
             title={t('生成结果')}
             className="@lg/section:grid-cols-1"
             actions={
@@ -1612,7 +1664,7 @@ function StudioPage() {
               )}
             </div>
           </Section>}
-          {activeTask && <Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
+          {activeTask && <div id="studio-legacy-task"><Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
             <p className="break-all text-xs">{activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: 'promptId' in activeTask.task ? activeTask.task.promptId : activeTask.task.taskId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
             {!activeTask.task && (activeTask.provider === 'pixai' || activeTask.provider === 'seedance' || isRunningHubProvider(activeTask.provider)) && <div className="flex flex-wrap gap-2">
               <Input aria-label={t('已确认的任务编号')} placeholder={t('已确认的任务编号')} value={recoveryTaskId} onChange={(e) => setRecoveryTaskId(e.target.value)} />
@@ -1624,7 +1676,7 @@ function StudioPage() {
               <Button variant="outline" disabled={!isTrackingSingleTask} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
               <Button variant="outline" disabled={isTrackingSingleTask} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
             </div>
-          </Section>}
+          </Section></div>}
         </div>
       </div>
 

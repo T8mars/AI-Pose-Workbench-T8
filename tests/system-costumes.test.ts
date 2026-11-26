@@ -1,3 +1,4 @@
+import maintained from '../src/api/maintainedAssets.json'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
@@ -18,7 +19,7 @@ test('T8 outfit ships once as a sensitive system asset, not as an upstream or up
   if (typeof costumesQuery.queryFn !== 'function') throw new Error('Missing costumes query')
   const loaded = await costumesQuery.queryFn({} as never)
   assert.deepEqual(loaded.slice(0, existing.length), existing)
-  assert.equal(loaded.length, existing.length + systemCostumes.length)
+  assert.equal(loaded.length, existing.length + systemCostumes.length + maintained.costume.length)
   const matches = loaded.filter(x => x.id === 'T8-SXY-LOCAL-001' && x.检索.includes('梅酒红'))
   assert.equal(matches.length, 1)
   const item = matches[0]

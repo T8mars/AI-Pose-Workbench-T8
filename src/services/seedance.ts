@@ -1,5 +1,7 @@
+import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
-import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
+import { referenceImageUrl } from '@/lib/recipeImages'
+import { independentReferences, requestReferencePlan } from '@/lib/requestReferences'
 import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_BASE_URL, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH, type SeedanceOrigin } from '@/lib/seedanceEndpoints'
 import type { ApiConfig, RecipeState } from '@/types/gallery'
 import type { GenerationProgress } from './aiGenerator'
@@ -50,12 +52,7 @@ interface SeedanceResponse {
 export const isSeedanceTaskId = (id: unknown): id is string => typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id)
 
 export function seedanceReferences(recipe: RecipeState) {
-  return [
-    { label: '人像', source: recipe.portrait?.原图 || recipe.portrait?.缩略图 },
-    { label: '服装', source: recipe.costume?.预览图 || recipe.costume?.原图 || recipe.costume?.缩略图 },
-    { label: '姿势', source: recipe.pose && poseImagePath(recipe.pose) },
-    ...(recipe.extraImages || []).map((image) => ({ label: image.name || '附加图', source: image.url })),
-  ].filter((ref): ref is { label: string; source: string } => Boolean(ref.source))
+  return independentReferences(recipe).map(({ label, name, source, kind }) => ({ label: kind === 'extra' ? name || label : label, source }))
 }
 
 function requestSignal(signal?: AbortSignal) {
@@ -176,7 +173,7 @@ async function resolveReference(source: string, maxBytes: number, apiKey: string
   return data.url
 }
 
-function promptWithPictureTags(model: string, prompt: string, imageCount: number) {
+export function promptWithPictureTags(model: string, prompt: string, imageCount: number) {
   if (model !== 'minimax-h3-image' || !imageCount) return prompt
   return prompt.replace(/(?:参考图|图)(一|[1-9][0-9]*)/g, (match, index: string) => {
     const number = index === '一' ? 1 : Number(index)
@@ -235,10 +232,15 @@ export async function resumeSeedanceTask({ task, apiKey, signal, onProgress }: {
     if (record?.status === 'SUCCESS') {
       const content = record.data?.content
       const url = record.result_url || content?.image_url || content?.image_urls?.[0]
-      if (!url) throw new Error(`[真真 AI] 任务 ${task.taskId} 没有返回图片地址`)
-      onProgress?.({ stage: 'download', message: '真真 AI 正在下载生成结果…' })
-      const imageUrl = await downloadResult(url, signal)
-      return { imageUrl, sourceImageUrl: url, modelUsed: task.model, providerUsed: 'seedance' as const }
+      try {
+        if (!url) throw new GenerationResultUnavailable()
+        onProgress?.({ stage: 'download', message: '真真 AI 正在下载生成结果…' })
+        const imageUrl = await downloadResult(url, signal)
+        return { imageUrl, sourceImageUrl: url, modelUsed: task.model, providerUsed: 'seedance' as const }
+      } catch {
+        signal?.throwIfAborted()
+        throw new GenerationResultUnavailable('原任务未能下载有效图片。请按原编号重新查询结果，不要重发。')
+      }
     }
     const status = record?.status
     if (status !== 'NOT_START' && status !== 'SUBMITTED' && status !== 'QUEUED' && status !== 'IN_PROGRESS') {
@@ -270,19 +272,21 @@ export async function prepareSeedanceGeneration(params: SeedanceGenerationParams
   const model = seedanceModel(id)
   if (!model) throw new SeedanceRejectedError('[真真 AI] 请选择受支持的模型')
   const settings = config.seedanceParams[id]
-  const refs = seedanceReferences(recipe)
-  const addSheet = params.prepareStitchedSheet && refs.length > 0
-  const imageCount = refs.length + (addSheet ? 1 : 0)
+  const refs = requestReferencePlan(recipe, Boolean(params.prepareStitchedSheet))
+  const imageCount = refs.length
   const prompt = promptWithPictureTags(id, params.prompt, imageCount)
   seedancePayload(model, prompt, Array<string>(imageCount).fill('pending'), settings)
-  if (addSheet) refs.push({ label: '合成拼图', source: await params.prepareStitchedSheet!() })
-
+  const sheet = refs.at(-1)?.kind === 'sheet' ? await params.prepareStitchedSheet!() : undefined
   const images: string[] = []
   const maxBytes = model.maxReferenceMb ? model.maxReferenceMb * 1_000_000 : SEEDANCE_UPLOAD_BYTES
-  for (const { label, source } of refs) {
+  for (const ref of refs) {
     signal?.throwIfAborted()
+    const label = ref.kind === 'extra' ? ref.name || ref.label : ref.label
     onProgress?.({ stage: 'upload', message: `真真 AI 正在准备第 ${images.length + 1}/${refs.length} 张参考图（${label}）…` })
-    try { images.push(await resolveReference(source, maxBytes, apiKey, signal)) }
+    try {
+      const source = ref.kind === 'sheet' ? sheet! : ref.source
+      images.push(await resolveReference(source, maxBytes, apiKey, signal))
+    }
     catch (error) {
       signal?.throwIfAborted()
       throw new Error(`[真真 AI] ${label}处理失败：${error instanceof Error ? error.message : '无法读取参考图'}`)

@@ -24,6 +24,11 @@ const SLOTS = [
 ] as const
 const PAGE_SIZE = 36
 
+type GalleryFilter = { query: string; category: string; order: 'catalog' | typeof LATEST_GALLERY_ORDER }
+type GallerySource = 'builtin' | 'custom'
+type GalleryFilterKey = `${ReferenceKind}:${GallerySource}`
+const DEFAULT_FILTER: GalleryFilter = { query: '', category: 'all', order: 'catalog' }
+
 type Entry = (
   | { kind: 'portrait'; item: PortraitItem }
   | { kind: 'costume'; item: CostumeItem }
@@ -33,6 +38,10 @@ type Entry = (
 export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
   const { recipe } = useStudio()
   const [slot, setSlot] = useState<ReferenceKind>('portrait')
+  const [sources, setSources] = useState<Record<ReferenceKind, GallerySource>>({ portrait: 'builtin', costume: 'builtin', pose: 'builtin' })
+  const [filters, setFilters] = useState<Partial<Record<GalleryFilterKey, GalleryFilter>>>({})
+  const source = sources[slot]
+  const filterKey: GalleryFilterKey = `${slot}:${source}`
   const selected = SLOTS.filter(({ kind }) => recipe[kind]).length
   return (
     <Dialog onOpenChange={(open) => {
@@ -65,7 +74,9 @@ export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
             ))}
           </Tabs.List>
           <Tabs.Content key={slot} value={slot} className="flex min-h-0 flex-1 flex-col outline-none">
-            <GalleryPanel slot={slot} />
+            <GalleryPanel slot={slot} source={source} filter={filters[filterKey] ?? DEFAULT_FILTER}
+              onSource={next => setSources(previous => ({ ...previous, [slot]: next }))}
+              onFilter={patch => setFilters(previous => ({ ...previous, [filterKey]: { ...(previous[filterKey] ?? DEFAULT_FILTER), ...patch } }))} />
           </Tabs.Content>
         </Tabs.Root>
         <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
@@ -77,12 +88,17 @@ export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
   )
 }
 
-function GalleryPanel({ slot }: { slot: ReferenceKind }) {
+function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
+  slot: ReferenceKind
+  source: GallerySource
+  filter: GalleryFilter
+  onSource: (source: GallerySource) => void
+  onFilter: (patch: Partial<GalleryFilter>) => void
+}) {
   const { recipe, safeMode, poseDepthMode, customFaces, customCostumes, customPoses, setPortrait, setCostume, setPose } = useStudio()
   const lang = useLang()
-  const [custom, setCustom] = useState(false)
-  const [query, setQuery] = useState('')
-  const [category, setCategory] = useState('all')
+  const custom = source === 'custom'
+  const { query, category: savedCategory, order } = filter
   const [shown, setShown] = useState(PAGE_SIZE)
   const scroll = useRef<HTMLDivElement>(null)
   const portraits = useQuery({ ...portraitsQuery, enabled: slot === 'portrait' && !custom })
@@ -106,13 +122,15 @@ function GalleryPanel({ slot }: { slot: ReferenceKind }) {
   }, [slot, custom, customFaces.items, customCostumes.items, customPoses.items, portraits.data, costumes.data, poses.data, safeMode, poseDepthMode])
 
   const categories = useMemo(() => custom ? [] : [...new Set(entries.map((entry) => entry.category).filter(Boolean))], [entries, custom])
+  // A saved class may be hidden by Safe Mode or no longer exist. Never echo it in the selector.
+  const category = categories.includes(savedCategory) ? savedCategory : 'all'
+  const filtersActive = query.length > 0 || category !== 'all' || (!custom && order !== 'catalog')
   const normalized = query.trim().toLocaleLowerCase(lang)
   const matches = useMemo(() => {
-    const latest = category === LATEST_GALLERY_ORDER
-    const filtered = entries.filter((entry) => (latest || category === 'all' || entry.category === category) &&
+    const filtered = entries.filter((entry) => (category === 'all' || entry.category === category) &&
       (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized)))
-    return latest ? newestCatalogEntries(filtered) : filtered
-  }, [entries, category, lang, normalized])
+    return !custom && order === LATEST_GALLERY_ORDER ? newestCatalogEntries(filtered) : filtered
+  }, [entries, category, lang, normalized, custom, order])
   const pending = custom ? !local.ready && !local.error : remote.isPending
   const failed = custom ? local.error : remote.isError ? t('图库加载失败') : ''
 
@@ -135,27 +153,38 @@ function GalleryPanel({ slot }: { slot: ReferenceKind }) {
   return <>
     <div className="grid shrink-0 gap-2 px-4 py-3 sm:flex sm:items-center sm:px-6">
       <ReferenceLibrarySwitcher custom={custom} count={local.items.length} label={t(CUSTOM_REFERENCE_SECTIONS[slot])} onChange={(value) => {
-        setCustom(value)
-        setCategory('all')
-        setQuery('')
+        onSource(value ? 'custom' : 'builtin')
         resetScroll()
       }} />
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-9" value={query} aria-label={t('搜索图库')} placeholder={t('搜索图库')}
-            onChange={(event) => { setQuery(event.target.value); resetScroll() }} />
+            onChange={(event) => { onFilter({ query: event.target.value }); resetScroll() }} />
         </div>
         {categories.length > 0 && (
-          <Select value={category} onValueChange={(value) => { setCategory(value); resetScroll() }}>
+          <Select value={category} onValueChange={(value) => { onFilter({ category: value }); resetScroll() }}>
             <SelectTrigger aria-label={t('筛选分类')} className="max-w-[42%] shrink-0 sm:max-w-44"><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">{t('全部分类')}</SelectItem>
-              <SelectItem value={LATEST_GALLERY_ORDER}>{t('最新')}</SelectItem>
               {categories.map((value) => <SelectItem key={value} value={value}>{term(value)}</SelectItem>)}
             </SelectContent>
           </Select>
         )}
+        {!custom && <Select value={order} onValueChange={(value) => {
+          onFilter({ order: value === LATEST_GALLERY_ORDER ? LATEST_GALLERY_ORDER : 'catalog' })
+          resetScroll()
+        }}>
+          <SelectTrigger aria-label={t('图库排序')} className="shrink-0"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="catalog">{t('默认顺序')}</SelectItem>
+            <SelectItem value={LATEST_GALLERY_ORDER}>{t('最新')}</SelectItem>
+          </SelectContent>
+        </Select>}
+        {filtersActive && <Button type="button" variant="ghost" size="sm" onClick={() => {
+          onFilter(DEFAULT_FILTER)
+          resetScroll()
+        }}>{t('清除筛选')}</Button>}
       </div>
     </div>
     <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t bg-muted/20 px-4 pt-4 pb-5 sm:px-6">
@@ -165,7 +194,10 @@ function GalleryPanel({ slot }: { slot: ReferenceKind }) {
         <p role="alert">{failed}</p>
         {!custom && <Button variant="outline" size="sm" onClick={() => void remote.refetch()}>{t('重试')}</Button>}
       </div> : matches.length === 0 ? (
-        <EmptyState icon={ImagesIcon} title={custom && !query.trim() ? t('暂无自定义素材') : t('没有找到匹配的素材')} />
+        <div className="space-y-2">
+          <EmptyState icon={ImagesIcon} title={custom && !query.trim() ? t('暂无自定义素材') : t('没有找到匹配的素材')} />
+          {!custom && safeMode && slot !== 'portrait' && <p className="text-center text-xs text-muted-foreground">{t('安全模式会隐藏部分素材。可在页头查看当前设置。')}</p>}
+        </div>
       ) : <>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {matches.slice(0, shown).map((entry) => <GalleryCard key={entry.item.id} entry={entry}

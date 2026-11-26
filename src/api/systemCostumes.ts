@@ -28,5 +28,19 @@ export const systemCostumes: readonly CostumeItem[] = [
     "source": "system",
     "一级分类": "现实",
     "来源": "系统原创"
-  }
+  },
+  {
+    id: 'T8-STARTER-UTILITY-001',
+    source: 'system',
+    分类: '日常休闲',
+    服装名称: '蓝灰工装衬衫・炭灰直筒裤',
+    标签: ['工装', '衬衫', '直筒裤', '蓝灰'],
+    关键词: 'blue-grey utility shirt and charcoal straight-leg trousers, workwear',
+    缩略图: 'assets/system-costumes/thumbs/T8-STARTER-UTILITY-001.webp',
+    预览图: 'assets/system-costumes/img/T8-STARTER-UTILITY-001.webp',
+    原图: 'assets/system-costumes/img/T8-STARTER-UTILITY-001.webp',
+    检索: 'T8-STARTER-UTILITY-001 蓝灰工装衬衫 炭灰直筒裤 日常休闲 随包 系统原创 casual workwear office',
+    一级分类: '现实',
+    来源: '系统原创',
+  },
 ]

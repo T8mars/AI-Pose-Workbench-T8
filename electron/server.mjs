@@ -5,7 +5,7 @@ import { extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createProxyServer } from 'http-proxy-3'
 import { serveApiProxy } from '../server/proxy.ts'
-import { isGalleryAsset } from './gallery.mjs'
+import { isGalleryAsset, isGalleryIndex } from './gallery.mjs'
 
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -80,7 +80,16 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
         })
       }
       if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end()
+      if (pathname === '__desktop/gallery') {
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+          .end(req.method === 'HEAD' ? undefined : JSON.stringify({ mode: gallery.mode, phase: gallery.status?.phase }))
+      }
       if (isGalleryAsset(pathname)) {
+        if (gallery.mode === 'starter' && isGalleryIndex(pathname)) {
+          // The normal renderer catalog attaches bundled first-party assets to these indexes.
+          return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+            .end(req.method === 'HEAD' ? undefined : '[]')
+        }
         const ext = extname(pathname).toLowerCase()
         if (!['.json', '.csv', '.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif'].includes(ext)) return res.writeHead(404).end()
         return await sendFile(gallery.root, pathname, req, res, true)
@@ -90,7 +99,7 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
       }
       if (pathname.startsWith('assets/')) return await sendFile(join(bundle, 'dist'), pathname, req, res)
       if (pathname.startsWith('api/') || pathname.startsWith('__desktop/')) return res.writeHead(404).end()
-      if (!gallery.root) return res.writeHead(302, { Location: '/setup.html' }).end()
+      if (!gallery.root && gallery.mode !== 'starter') return res.writeHead(302, { Location: '/setup.html' }).end()
       return await sendFile(join(bundle, 'dist'), 'index.html', req, res)
     } catch {
       if (!res.headersSent) res.writeHead(500).end()

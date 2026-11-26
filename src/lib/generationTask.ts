@@ -1,3 +1,4 @@
+export const TASK_STORAGE_KEY = 'pose_atlas_active_task_v1'
 import type { ComfyTaskHandle } from '@/services/aiGenerator'
 import type { PixAiTaskHandle } from '@/services/pixai'
 import type { SeedanceTaskHandle } from '@/services/seedance'

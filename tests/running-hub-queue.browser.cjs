@@ -49,12 +49,16 @@ async function main() {
       return canvas.toDataURL().split(',')[1]
     }), 'base64')
     const newPosts = [], requests = new Map(), queried = new Set(), running = new Set(), uploads = new Map()
-    let release = false, peak = 0
+    let release = false, peak = 0, denyGlobal = false, failDownload = false
+    const metadataReads = []
+    const brokenResult = 'https://rh-images.xiaoyaoyou.com/fixture/output/recovery.png'
+    let downloadTaskId = ''
     await page.route('**/api/proxy', async route => {
       const request = route.request()
       const url = new URL(request.headers()['x-target-url'])
-      if (url.href === photo) {
+      if (url.href === photo || url.href === brokenResult) {
         assert.equal(request.headers().authorization, undefined)
+        if (url.href === brokenResult && failDownload) return route.fulfill({ status: 502 })
         return route.fulfill({ contentType: 'image/png', body: png })
       }
       const region = hosts[url.hostname]
@@ -62,6 +66,10 @@ async function main() {
       assert.equal(request.headers().authorization, 'Bearer ' + region.key)
       if (url.pathname === '/api/webapp/apiCallDemo') {
         assert.equal(url.searchParams.get('webappId'), region.appId)
+        assert.equal(request.method(), 'GET')
+        assert.equal(request.postData(), null)
+        metadataReads.push(url.hostname)
+        if (denyGlobal && url.hostname === 'www.runninghub.ai') return route.fulfill({ status: 403, json: { code: 1, message: 'private-vendor-marker' } })
         return route.fulfill({ json: { code: 0, data: { nodeInfoList: [
           { nodeId: '1', fieldName: 'prompt', fieldType: 'STRING' },
           { nodeId: '8', fieldName: 'image', fieldType: 'IMAGE' },
@@ -81,6 +89,7 @@ async function main() {
           return route.fulfill({ status: 503, json: {} })
         }
         const taskId = String(1 + requests.size).padStart(19, '2')
+        if (prompt === 'fixture missing download') downloadTaskId = taskId
         requests.set(taskId, url.hostname)
         newPosts.push({ host: url.hostname, prompt })
         running.add(taskId)
@@ -95,31 +104,57 @@ async function main() {
       peak = Math.max(peak, running.size)
       if (!release) return route.fulfill({ json: { status: 'RUNNING' } })
       running.delete(taskId)
-      return route.fulfill({ json: { status: 'SUCCESS', results: [{ url: photo, outputType: 'png' }] } })
+      return route.fulfill({ json: { status: 'SUCCESS', results: [{ url: taskId === downloadTaskId ? brokenResult : photo, outputType: 'png' }] } })
     })
 
     await page.goto(base + '/studio')
     const generate = page.getByRole('button', { name: '生成角色图', exact: true })
     await generate.waitFor()
+    const preflight = page.getByRole('region', { name: '生成前检查', exact: true })
+    if (process.env.PHASE02_BASELINE_PROBE === '1') {
+      console.log('baseline preflight panels=' + await preflight.count())
+      assert.equal(await preflight.count(), 0)
+      await page.goto(base + '/settings')
+      await page.getByRole('button', { name: '获取国内 API Key' }).or(page.getByRole('link', { name: '获取国内 API Key' })).waitFor()
+      const checks = await page.getByRole('button', { name: '检查配置（只读）' }).count()
+      assert.equal(checks, 0)
+      console.log('baseline read-only check buttons=' + checks + '; intercepted generation POST=' + newPosts.length)
+      return
+    }
+    await preflight.getByText('请提供编辑提示词和至少一张参考图。', { exact: true }).waitFor()
+    assert.match(await preflight.innerText(), /RunningHub 国内.*Qwen Image 2.1 编辑/s)
+    assert.match(await preflight.innerText(), /本次提交 1 个任务 · 每个任务 0 张参考图 · 输出 由应用决定/)
+    await generate.click()
+    await page.getByText('请提供编辑提示词和至少一张参考图。', { exact: true }).last().waitFor()
+    assert.deepEqual([metadataReads.length, uploads.size, newPosts.length], [0, 0, 0])
     await page.getByRole('button', { name: '从图库选择' }).click()
     const picker = page.getByRole('dialog', { name: '从图库选择' })
     const search = picker.getByRole('textbox', { name: '搜索图库' })
+    const order = picker.getByRole('combobox', { name: '图库排序' })
     const category = picker.getByRole('combobox', { name: '筛选分类' })
     const cards = picker.locator('button[title][aria-pressed]')
     const latest = []
     for (const [tab, keyword, expected] of [
-      ['人像', 'local-portrait-10', /本地人像 10/],
+      ['人像', 'T8-FACE-JP-001', /日系短波波/],
       ['服装', '', null],
       ['姿势', 'P080', /踏台回望/],
     ]) {
       await picker.getByRole('tab', { name: tab }).click()
       await cards.first().waitFor()
-      await category.click()
+      await order.click()
       const option = page.getByRole('option', { name: '最新', exact: true })
       if (!(await option.count())) { await page.keyboard.press('Escape'); continue }
       await option.click()
       await cards.first().waitFor()
       if (expected) assert.match(await cards.first().getAttribute('title'), expected)
+      if (tab === '人像') {
+        await category.click()
+        await page.getByRole('option', { name: '短发', exact: true }).click()
+        assert.match(await order.innerText(), /最新/)
+        assert.match(await category.innerText(), /短发/)
+        await category.click()
+        await page.getByRole('option', { name: '全部分类' }).click()
+      }
       if (keyword) {
         await search.fill(keyword)
         assert.match(await cards.first().getAttribute('title'), expected)
@@ -131,8 +166,34 @@ async function main() {
       }
       latest.push(tab)
     }
-    console.log('图库「最新」：' + (latest.join('、') || '无'))
+    await picker.getByRole('tab', { name: '人像' }).click()
+    assert.equal(await search.inputValue(), 'T8-FACE-JP-001')
+    assert.match(await order.innerText(), /最新/)
+    await picker.getByRole('button', { name: '清除筛选' }).click()
+    assert.equal(await search.inputValue(), '')
+    assert.match(await order.innerText(), /默认顺序/)
+    await picker.getByRole('tab', { name: '服装' }).click()
+    assert.equal(await search.inputValue(), '梅酒红')
+    await picker.getByText('没有找到匹配的素材', { exact: true }).waitFor()
+    console.log('图库：三类独立「最新」，可叠加分类，切页记住筛选，清除仅影响当前页，安全模式保留。')
+    console.log('生成前检查：空参考图拦截；应用输入 GET、上传 POST、生成 POST 均为 0。')
     await picker.getByRole('button', { name: '完成' }).click()
+
+    await page.goto(base + '/settings')
+    const check = page.getByRole('button', { name: '检查配置（只读）' })
+    await check.click()
+    await page.getByText('应用输入可读，最多接收 1 张参考图。', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /RunningHub 海外/ }).click()
+    await page.getByText('连接未验证', { exact: true }).waitFor()
+    denyGlobal = true
+    await check.click()
+    await page.getByText('访问被拒绝。请核对该地区的 API Key 和应用权限。', { exact: true }).waitFor()
+    assert.equal(await page.locator('body').getByText('private-vendor-marker').count(), 0)
+    denyGlobal = false
+    await page.getByRole('button', { name: /RunningHub 国内/ }).click()
+    assert.deepEqual(metadataReads, ['www.runninghub.cn','www.runninghub.ai'])
+    assert.deepEqual([uploads.size, newPosts.length], [0, 0])
+    console.log('设置只读检查：国内/海外各一个 GET，独立 Key，应用拒绝不显示原始响应；上传 POST、生成 POST 均为 0。')
 
     // Simulate an already-submitted legacy task (as in the report), without submitting it.
     await page.goto(base + '/queue-test-fixture')
@@ -206,6 +267,19 @@ async function main() {
     await page.reload()
     await page.getByRole('textbox', { name: '已确认的任务编号' }).waitFor()
     assert.equal(newPosts.length, 5)
+    await page.getByText(/没有收到可靠回执/).waitFor()
+    assert.equal(await page.getByRole('button', { name: '重试', exact: true }).count(), 0)
+    failDownload = true
+    await prompt.fill('fixture missing download')
+    await page.getByRole('button', { name: '追加生成 · 1 张', exact: true }).click()
+    await page.getByText(/原任务未能下载有效图片/).waitFor()
+    assert.ok(queried.has(downloadTaskId))
+    assert.equal(newPosts.length, 6)
+    failDownload = false
+    await page.getByRole('button', { name: '查询原任务', exact: true }).click()
+    await page.getByText('已完成 1/1', { exact: true }).waitFor()
+    assert.equal(newPosts.length, 6)
+    console.log('结果恢复：下载曾失败，查询原编号后完成；恢复前后生成 POST 都是 6。')
     assert.deepEqual(errors, [])
     console.log('RunningHub：国内 2 + 海外 2 在原任务跟踪时并行，峰值 5；两地区各上传一次；刷新只查询，未知回执未重发。')
   } finally {

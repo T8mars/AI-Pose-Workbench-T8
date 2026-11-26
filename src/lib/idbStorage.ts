@@ -28,6 +28,18 @@ export async function idbRead<T>(key: string): Promise<T | undefined> {
     })
   } finally { db.close() }
 }
+export async function idbReadMany(keys: readonly string[]): Promise<unknown[]> {
+  const db = await openDb()
+  try {
+    return await new Promise<unknown[]>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly')
+      const store = tx.objectStore(STORE_NAME)
+      const requests = keys.map(key => store.get(key))
+      tx.oncomplete = () => resolve(requests.map(request => request.result))
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Browser storage read failed'))
+    })
+  } finally { db.close() }
+}
 export async function idbGet<T>(key: string): Promise<T | undefined> {
   try { return await idbRead<T>(key) } catch { return undefined }
 }
@@ -55,6 +67,24 @@ export async function idbWrite<T>(key: string, value: T): Promise<void> {
       tx.objectStore(STORE_NAME).put(value, key)
       tx.oncomplete = () => resolve()
       tx.onerror = tx.onabort = () => reject(tx.error || new Error('浏览器存储写入失败'))
+    })
+  } finally { db.close() }
+}
+
+export async function idbWriteMany(entries: readonly (readonly [string, unknown])[]): Promise<void> {
+  const db = await openDb()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      tx.oncomplete = () => resolve()
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('浏览器存储写入失败'))
+      try {
+        const store = tx.objectStore(STORE_NAME)
+        for (const [key, value] of entries) store.put(value, key)
+      } catch (error) {
+        tx.abort()
+        reject(error)
+      }
     })
   } finally { db.close() }
 }
