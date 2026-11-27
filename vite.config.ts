@@ -5,6 +5,9 @@ import { chooseLegacyPreview, confirmLegacyPreview, type LegacyPreview } from '.
 import { desktopControl } from './server/desktopControl.ts'
 import { desktopRestartFor } from './server/desktopRestart.ts'
 import { serveApiProxy } from './server/proxy.ts'
+import { createComfyProxy, isComfyProxyPath } from './server/comfyProxy.mjs'
+import type { Server as HttpServer } from 'node:http'
+import type { Http2SecureServer } from 'node:http2'
 import path from 'node:path'
 import tailwindcss from '@tailwindcss/vite'
 import { tanstackRouter } from '@tanstack/router-plugin/vite'
@@ -29,9 +32,16 @@ const MIME: Record<string, string> = {
 // 2. 提供 /api/proxy 同源转发接口，解决 DashScope (Qwen) / 火山方舟 (Doubao) 官方接口的浏览器 CORS 限制
 function localAssetsAndProxyPlugin(active?: LegacyPreview): Plugin {
   const rootDir = import.meta.dirname
+  const comfy = createComfyProxy()
+  const attachComfySocket = (httpServer: HttpServer | Http2SecureServer | null) => {
+    httpServer?.on('upgrade', (req, socket, head) => {
+      if (isComfyProxyPath(req.url)) void comfy.ws(req, socket, head)
+    })
+  }
   const prefixes = ['/data/', '/thumbs/', '/img/', '/og-cover.jpg', '/robots.txt', '/sitemap.xml']
 
   const serve = (req: any, res: any, next: any) => {
+    if (isComfyProxyPath(req.url)) return void comfy.web(req, res)
     const rawUrl = (req.url || '').split('?')[0]
     if (rawUrl === '/api/proxy') {
       void serveApiProxy(req, res)
@@ -62,9 +72,11 @@ function localAssetsAndProxyPlugin(active?: LegacyPreview): Plugin {
       this.emitFile({ type: 'asset', fileName: 't8-build.json', source: JSON.stringify({ version }) + '\n' })
     },
     configureServer(server) {
+      attachComfySocket(server.httpServer)
       server.middlewares.use(serve)
     },
     configurePreviewServer(server) {
+      attachComfySocket(server.httpServer)
       const restart = desktopRestartFor(rootDir)
       const control = desktopControl(process.env.POSE_GALLERY_DESKTOP_TOKEN, () => {
         process.stdout.write('pose-gallery-shutdown-requested\n')
@@ -93,23 +105,6 @@ function localAssetsAndProxyPlugin(active?: LegacyPreview): Plugin {
       server.middlewares.use(serve)
     },
   }
-}
-
-// 本地 ComfyUI 同源代理：浏览器请求 /comfy/* → ComfyUI（默认 Desktop 端口 8000）
-// 这样无需修改 ComfyUI 的 --enable-cors-header 白名单。可用环境变量 COMFYUI_URL 指定其他地址。
-const COMFYUI_URL = process.env.COMFYUI_URL || 'http://127.0.0.1:8000'
-const comfyProxy = {
-  '/comfy': {
-    target: COMFYUI_URL,
-    changeOrigin: true,
-    ws: true,
-    rewrite: (p: string) => p.replace(/^\/comfy/, '') || '/',
-    configure: (proxy: any) => {
-      // ComfyUI 对带 Origin 的跨源请求做校验，代理转发时去掉浏览器 Origin，按同源请求处理
-      proxy.on('proxyReq', (proxyReq: any) => proxyReq.removeHeader('origin'))
-      proxy.on('proxyReqWs', (proxyReq: any) => proxyReq.removeHeader('origin'))
-    },
-  },
 }
 
 export default defineConfig(({ isPreview }) => {
@@ -142,10 +137,6 @@ export default defineConfig(({ isPreview }) => {
   },
   server: {
     port: 5173,
-    proxy: comfyProxy,
-  },
-  preview: {
-    proxy: comfyProxy,
   },
   }
 })

@@ -3,7 +3,7 @@ import { realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { createProxyServer } from 'http-proxy-3'
+import { createComfyProxy, isComfyProxyPath } from '../server/comfyProxy.mjs'
 import { serveApiProxy } from '../server/proxy.ts'
 import { isGalleryAsset, isGalleryIndex } from './gallery.mjs'
 
@@ -44,18 +44,8 @@ async function sendFile(base, pathname, req, res, localGallery = false) {
 
 export function createWorkbenchServer({ bundle, gallery, token, port }) {
   const host = '127.0.0.1:' + port
-  const comfy = createProxyServer({
-    target: process.env.COMFYUI_URL || 'http://127.0.0.1:8000',
-    changeOrigin: true,
-  })
+  const comfy = createComfyProxy()
   const allow = (req) => req.headers.host === host && req.headers['x-t8-desktop-session'] === token
-  const isComfy = (url) => /^\/comfy(?:\/|\?|$)/.test(url)
-  const prepareComfy = (req) => {
-    req.url = req.url.replace(/^\/comfy(?=\/|\?|$)/, '')
-    if (!req.url.startsWith('/')) req.url = '/' + req.url
-    delete req.headers.origin
-    delete req.headers['x-t8-desktop-session']
-  }
 
   const listener = createServer(async (req, res) => {
     if (!allow(req)) return res.writeHead(403).end()
@@ -72,13 +62,7 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
         delete req.headers['x-t8-desktop-session']
         return await serveApiProxy(req, res)
       }
-      if (isComfy(url)) {
-        prepareComfy(req)
-        return comfy.web(req, res, {}, () => {
-          if (!res.headersSent) res.writeHead(502)
-          res.end()
-        })
-      }
+      if (isComfyProxyPath(url)) return await comfy.web(req, res)
       if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end()
       if (pathname === '__desktop/gallery') {
         return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -107,9 +91,8 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
     }
   })
   listener.on('upgrade', (req, socket, head) => {
-    if (!allow(req) || !isComfy(req.url || '')) return socket.destroy()
-    prepareComfy(req)
-    comfy.ws(req, socket, head, {}, () => socket.destroy())
+    if (!allow(req) || !isComfyProxyPath(req.url)) return socket.destroy()
+    void comfy.ws(req, socket, head)
   })
   return listener
 }

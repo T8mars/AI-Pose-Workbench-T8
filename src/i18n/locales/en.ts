@@ -760,7 +760,7 @@ const dict: Record<string, string> = {
   "文档": "Docs",
   "已恢复默认": "Defaults restored",
   "ComfyUI 地址 (Base URL)": "ComfyUI address (Base URL)",
-  "本地运行本站时填 /comfy（同源代理，无需改跨域设置）；直连时 ComfyUI 需加启动参数 --enable-cors-header \"{origin}\"。Desktop 版默认端口 8000，便携版 8188": "When running this site locally, enter /comfy (same-origin proxy; no CORS setup needed). For direct connection, add the ComfyUI launch flag --enable-cors-header \"{origin}\". Desktop default port is 8000; portable is 8188.",
+  "本地运行时保留 /comfy，会自动识别 ComfyUI 的 8000 或 8188 端口，无需改跨域设置；直连才需要 --enable-cors-header \"{origin}\"。": "Keep /comfy when running locally. It detects ComfyUI on port 8000 or 8188 without changing CORS. Only direct connections need --enable-cors-header \"{origin}\".",
   "API Key（可选，本地留空）": "API Key (optional; leave blank locally)",
   "本地 ComfyUI 无需填写，远程鉴权可填 Token": "Not needed for local ComfyUI; enter a token for remote auth",
   "输入 API Key（仅保存在本地浏览器）": "Enter API Key (stored only in this browser)",

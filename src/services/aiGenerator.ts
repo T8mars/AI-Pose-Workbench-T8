@@ -787,7 +787,7 @@ function describeComfyNetworkError(baseUrl: string, timedOut: boolean): string {
     return `[ComfyUI] 请求 ${baseUrl} 超时：ComfyUI 可能正忙或无响应，请查看 ComfyUI 终端日志。`
   }
   if (baseUrl.startsWith('/')) {
-    return `[ComfyUI] 本地代理 ${baseUrl} 无法连通 ComfyUI：请确认 ComfyUI 已启动，且端口与启动网页时的 COMFYUI_URL 一致（默认 http://127.0.0.1:8000）。`
+    return `[ComfyUI] 本地代理 ${baseUrl} 无法连通 ComfyUI：请确认 ComfyUI 已在本机 8000 或 8188 启动；如设置了 COMFYUI_URL，请检查指定地址。`
   }
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const reasons = [
