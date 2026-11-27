@@ -53,3 +53,5 @@ thumbs/depth/*.jpg
 *.pfx
 *.p12
 *.key
+
+/.t8-web-updates/

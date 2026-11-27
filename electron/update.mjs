@@ -12,6 +12,7 @@ const latestUrl = 'https://api.github.com/repos/' + UPDATE_REPO + '/releases/lat
 const releaseFiles = 'https://github.com/' + UPDATE_REPO + '/releases/download/'
 const redirectHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'])
 const maxSize = 350 * 1024 * 1024
+export const maxLegacyWebSize = 900 * 1024 * 1024
 
 function versionParts(version) {
   if (typeof version !== 'string' || !/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(version)) return null
@@ -28,6 +29,11 @@ export function isNewerVersion(candidate, current) {
 export function portableAssetName(version) {
   if (!versionParts(version)) throw new Error('无效的版本号')
   return 'AI-Pose-Workbench-T8-' + version + '-win-x64.exe'
+}
+
+export function legacyWebAssetName(version) {
+  if (!versionParts(version)) throw new Error('无效的版本号')
+  return 'AI-Pose-Workbench-T8-' + version + '-legacy-web.tar.gz'
 }
 
 function assetUrl(version, name) {
@@ -74,7 +80,15 @@ export function verifyManifest(content, signature, publicKey, version) {
       typeof data.notes !== 'string' || !data.notes.trim() || data.notes.length > 6000 ||
       !Number.isSafeInteger(data.size) || data.size <= 0 || data.size > maxSize ||
       typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) throw new Error('更新清单与版本不匹配')
-  return Object.freeze({ version, asset: data.asset, size: data.size, sha256: data.sha256, notes: data.notes })
+  let legacyWeb
+  if (data.legacyWeb !== undefined) {
+    const web = data.legacyWeb
+    if (!web || web.schema !== 1 || web.asset !== legacyWebAssetName(version) ||
+        !Number.isSafeInteger(web.size) || web.size <= 0 || web.size > maxLegacyWebSize ||
+        typeof web.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(web.sha256)) throw new Error('网页更新清单与版本不匹配')
+    legacyWeb = Object.freeze({ asset: web.asset, size: web.size, sha256: web.sha256 })
+  }
+  return Object.freeze({ version, asset: data.asset, size: data.size, sha256: data.sha256, notes: data.notes, ...(legacyWeb && { legacyWeb }) })
 }
 
 export async function checkPortableUpdate({ fetcher, currentVersion, publicKey }) {
@@ -99,8 +113,18 @@ async function fileMatches(path, update) {
   } catch { return false }
 }
 
-export async function downloadPortableUpdate({ fetcher, update, directory, onProgress = () => {} }) {
-  if (portableAssetName(update.version) !== update.asset) throw new Error('无效的更新文件名')
+export async function downloadPortableUpdate(options) {
+  if (portableAssetName(options.update.version) !== options.update.asset) throw new Error('无效的更新文件名')
+  return downloadVerified(options)
+}
+
+export async function downloadLegacyWebUpdate(options) {
+  const { update } = options
+  if (!update.legacyWeb || legacyWebAssetName(update.version) !== update.legacyWeb.asset) throw new Error('无效的网页更新文件名')
+  return downloadVerified({ ...options, update: { ...update.legacyWeb, version: update.version } })
+}
+
+async function downloadVerified({ fetcher, update, directory, onProgress = () => {} }) {
   await mkdir(directory, { recursive: true })
   const dest = join(directory, update.asset)
   if (await fileMatches(dest, update)) return dest

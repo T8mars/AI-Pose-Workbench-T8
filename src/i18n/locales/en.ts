@@ -1,5 +1,15 @@
 // 英文界面文案：key 为源码中 t() 的中文原文，缺失时自动回退为中文。
 const dict: Record<string, string> = {
+  "已安装新版 v{version}": "Installed v{version}",
+  "仍有提交未确认，请处理后再安装更新。": "A submission is still unconfirmed. Resolve it before installing the update.",
+  "未能确认新版启动，旧版仍可使用。": "The new version did not confirm startup. You can still use the previous version.",
+  "此版本没有浏览器启动器更新包，当前版本未改动。": "This release has no browser launcher update. Your current version has not changed.",
+  "正在校验并准备安装": "Verifying and preparing the update",
+  "更新已校验，尚未安装。安装后将在原地址重启。": "Verified but not installed. Installation restarts the service at the same address.",
+  "正在安装并确认新版启动": "Installing and checking that the new version starts",
+  "稍后安装": "Install later",
+  "查看便携版": "View portable release",
+  "安装并重启": "Install and restart",
   "更新已下载": "Update downloaded",
   "发现新版 v{version}": "Version v{version} is available",
   "新版文件已验证。双击下方文件可启动新版；旧图库与浏览器数据不会被替换。": "The new file has been verified. Double-click it to start the new version. Your existing gallery and browser data will stay intact.",

@@ -30,6 +30,8 @@
 
 **更新**：从 v2.1.0 起，便携版每次启动都会检查本仓库的稳定版。发现新版时先显示更新日志；选择「暂不更新」不会下载。确认后会验签和校验文件，再让你选择重启或稍后启动。新旧 EXE 共存；更新后请使用新版 EXE（有旧快捷方式则改指新版）。v2.0.0 用户可先从发行页手动下载最新版。
 
+使用原浏览器启动器（`AI姿势图库.exe` 打开 `http://127.0.0.1:4173`）时，新流程先「下载更新」，校验完成后显示「尚未安装」，再选「安装并重启」。新构建在原地址启用，浏览器 API 配置、自定义图库和历史不会迁移或重置。未确认的提交会阻止重启。选择「稍后安装」不会重复下载；没有浏览器更新包的发行版不会被当作已安装。旧启动器需先有支持新版更新清单的本地运行时。
+
 <p align="center"><img src="docs/screenshots/first-run.webp" width="750" alt="首次启动可同步原版图库或选择现有图库目录"></p>
 
 ### 2. 配置生图渠道
@@ -113,7 +115,7 @@ pnpm preview --host 127.0.0.1 --port 4173 --strictPort
 
 在 Windows x64 上运行 `pnpm desktop:build` 构建 Electron 便携版，产物位于 `release/`。打包所需的渲染器和本地代理会随应用构建。首次启动时从原项目同步图库，或由用户指定已有图库目录。
 
-维护者发布时，先构建便携版，再为该版本准备 release-notes 文件。用本机受保护的签名私钥路径设置 T8_DESKTOP_SIGNING_KEY_FILE（不可提交或打包），执行 pnpm desktop:sign-release，把版本 EXE、windows-x64-update.json、windows-x64-update.sig 及 SHA-256 校验文件同时上传后再公开 Release。普通开发构建不需要私钥。
+维护者发布时，先构建便携版，再为该版本准备 release-notes 文件。用本机受保护的签名私钥路径设置 T8_DESKTOP_SIGNING_KEY_FILE（不可提交或打包），执行 pnpm desktop:sign-release，把版本 EXE、对应的 `*-legacy-web.tar.gz`、`windows-x64-update.json`、`windows-x64-update.sig` 及 EXE 的 SHA-256 校验文件作为同组附件，核对两个包均匹配签名清单后再公开 Release。普通开发构建不需要私钥。
 
 发行构建可将 `T8_DESKTOP_PACK_PYTHON` 指向已安装 Pillow（含 WebP）的 Python 解释器。优化只改便携包的临时副本，保留资源格式和分辨率；源码图库不变。发布前需确认便携 EXE 不超过现有自动更新器支持的 350 MiB，并核验签名和校验文件。
 

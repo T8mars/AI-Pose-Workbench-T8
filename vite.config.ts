@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import { legacyUpdateControl } from './server/legacyUpdate.mjs'
+import { chooseLegacyPreview, confirmLegacyPreview, type LegacyPreview } from './server/legacyWebUpdate.mjs'
 import { desktopControl } from './server/desktopControl.ts'
 import { desktopRestartFor } from './server/desktopRestart.ts'
 import { serveApiProxy } from './server/proxy.ts'
@@ -26,7 +27,7 @@ const MIME: Record<string, string> = {
 // 开发与预览时：
 // 1. 直接挂载仓库根目录下的 data/、thumbs/、img/，避免拷贝 6.8 GB 素材
 // 2. 提供 /api/proxy 同源转发接口，解决 DashScope (Qwen) / 火山方舟 (Doubao) 官方接口的浏览器 CORS 限制
-function localAssetsAndProxyPlugin(): Plugin {
+function localAssetsAndProxyPlugin(active?: LegacyPreview): Plugin {
   const rootDir = import.meta.dirname
   const prefixes = ['/data/', '/thumbs/', '/img/', '/og-cover.jpg', '/robots.txt', '/sitemap.xml']
 
@@ -64,16 +65,23 @@ function localAssetsAndProxyPlugin(): Plugin {
       server.middlewares.use(serve)
     },
     configurePreviewServer(server) {
+      const restart = desktopRestartFor(rootDir)
       const control = desktopControl(process.env.POSE_GALLERY_DESKTOP_TOKEN, () => {
         process.stdout.write('pose-gallery-shutdown-requested\n')
-      }, desktopRestartFor(rootDir))
-      if (control) server.middlewares.use(control)
+      }, restart)
+      if (control) {
+        server.middlewares.use(control)
+        if (active?.attempt) server.httpServer.once('listening', () => {
+          try { confirmLegacyPreview(rootDir, active) }
+          catch { console.warn('The new build could not be recorded as active') }
+        })
+      }
       if (control) {
         // The legacy launcher runs Vite Preview; the installed UI version belongs to dist.
         try {
-          const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, 'dist', 't8-build.json'), 'utf8'))
+          const { version } = JSON.parse(fs.readFileSync(path.resolve(rootDir, server.config.build.outDir, 't8-build.json'), 'utf8'))
           if (typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
-            const update = legacyUpdateControl({ token: process.env.POSE_GALLERY_DESKTOP_TOKEN, currentVersion: version,
+            const update = legacyUpdateControl({ token: process.env.POSE_GALLERY_DESKTOP_TOKEN, currentVersion: version, root: rootDir, restart,
               directory: path.join(os.homedir(), 'Downloads', 'AI Pose Workbench T8') })
             if (update) server.middlewares.use(update)
           }
@@ -104,10 +112,13 @@ const comfyProxy = {
   },
 }
 
-export default defineConfig({
+export default defineConfig(({ isPreview }) => {
+  const enabled = isPreview && process.platform === 'win32' && /^[a-f0-9]{64}$/.test(process.env.POSE_GALLERY_DESKTOP_TOKEN ?? '')
+  const active = enabled ? chooseLegacyPreview(import.meta.dirname) : undefined
+  return {
   publicDir: 'public',
   plugins: [
-    localAssetsAndProxyPlugin(),
+    localAssetsAndProxyPlugin(active),
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
     react(),
     tailwindcss(),
@@ -116,6 +127,7 @@ export default defineConfig({
     alias: { '@': path.resolve(import.meta.dirname, './src') },
   },
   build: {
+    ...(active && { outDir: active.dir }),
     rolldownOptions: {
       output: {
         codeSplitting: {
@@ -135,4 +147,5 @@ export default defineConfig({
   preview: {
     proxy: comfyProxy,
   },
+  }
 })

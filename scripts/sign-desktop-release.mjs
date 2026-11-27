@@ -4,6 +4,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { UPDATE_MANIFEST, UPDATE_REPO, UPDATE_SIGNATURE, portableAssetName, verifyManifest } from '../electron/update.mjs'
 import { UPDATE_PUBLIC_KEY } from '../electron/update-trust.mjs'
+import { packageLegacyWeb } from './package-legacy-web.mjs'
 
 const keyFile = process.env.T8_DESKTOP_SIGNING_KEY_FILE
 if (!keyFile) throw new Error('Set T8_DESKTOP_SIGNING_KEY_FILE to the private key file (outside the repository).')
@@ -21,11 +22,13 @@ if (!info.isFile()) throw new Error('Expected the portable build from this versi
 const hash = createHash('sha256')
 for await (const chunk of createReadStream(executable)) hash.update(chunk)
 const notes = (await readFile('release-notes/' + version + '.md', 'utf8')).trim()
+const legacyWeb = await packageLegacyWeb({ dist: 'dist', output: dir, version })
 const content = Buffer.from(JSON.stringify({ schema: 1, repository: UPDATE_REPO, version, platform: 'win32', arch: 'x64',
-  asset, size: info.size, sha256: hash.digest('hex'), notes }, null, 2) + '\n')
+  asset, size: info.size, sha256: hash.digest('hex'), notes, legacyWeb }, null, 2) + '\n')
 const signature = Buffer.from(sign(null, content, key).toString('base64') + '\n')
 const verified = verifyManifest(content, signature, UPDATE_PUBLIC_KEY, version)
 await writeFile(join(dir, UPDATE_MANIFEST), content)
 await writeFile(join(dir, UPDATE_SIGNATURE), signature)
 await writeFile(join(dir, asset + '.sha256'), verified.sha256 + '  ' + asset + '\n')
 console.log(version + ' manifest signed; portable SHA-256 ' + verified.sha256)
+console.log('Attach browser update bundle: ' + verified.legacyWeb.asset + ' SHA-256 ' + verified.legacyWeb.sha256)
