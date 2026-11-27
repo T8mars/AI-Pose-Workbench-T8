@@ -4,7 +4,7 @@
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.0/AI-Pose-Workbench-T8-2.2.0-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.1/AI-Pose-Workbench-T8-2.2.1-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
 
 ![Windows 桌面版合成台，左侧为参考图、模型和提示词，右侧为批次结果](docs/screenshots/studio.webp)
 
@@ -24,7 +24,7 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.0-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.1-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 
@@ -114,6 +114,8 @@ pnpm preview --host 127.0.0.1 --port 4173 --strictPort
 在 Windows x64 上运行 `pnpm desktop:build` 构建 Electron 便携版，产物位于 `release/`。打包所需的渲染器和本地代理会随应用构建。首次启动时从原项目同步图库，或由用户指定已有图库目录。
 
 维护者发布时，先构建便携版，再为该版本准备 release-notes 文件。用本机受保护的签名私钥路径设置 T8_DESKTOP_SIGNING_KEY_FILE（不可提交或打包），执行 pnpm desktop:sign-release，把版本 EXE、windows-x64-update.json、windows-x64-update.sig 及 SHA-256 校验文件同时上传后再公开 Release。普通开发构建不需要私钥。
+
+发行构建可将 `T8_DESKTOP_PACK_PYTHON` 指向已安装 Pillow（含 WebP）的 Python 解释器。优化只改便携包的临时副本，保留资源格式和分辨率；源码图库不变。发布前需确认便携 EXE 不超过现有自动更新器支持的 350 MiB，并核验签名和校验文件。
 
 </details>
 

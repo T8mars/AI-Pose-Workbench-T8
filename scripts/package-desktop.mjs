@@ -1,4 +1,6 @@
 import { build as bundle } from 'esbuild'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { build as packageApp } from 'electron-builder'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -46,6 +48,13 @@ async function prepareStage() {
       name, version, lockfileVersion: 3, packages: { '': { name, version } },
     })),
   ])
+  // Optimize only the staged portable copy; the repository and Vite dist stay intact.
+  const packPython = process.env.T8_DESKTOP_PACK_PYTHON
+  if (packPython) {
+    const { stdout } = await promisify(execFile)(packPython, [join(root, 'scripts', 'optimize-portable-catalog.py'), join(stage, 'dist')], { cwd: root, windowsHide: true })
+    process.stdout.write(stdout)
+  }
+
   const index = join(stage, 'dist', 'index.html')
   const html = await readFile(index, 'utf8')
   await writeFile(index, html
