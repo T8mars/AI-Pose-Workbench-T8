@@ -34,12 +34,9 @@ corepack pnpm dev
 ```
 
 打开 http://localhost:5173/studio，接口协议选「本地 ComfyUI」。
-本地运行时 ComfyUI 地址填 `/comfy`（默认值）：Vite 把 `/comfy/*` 同源代理到 `http://127.0.0.1:8000`，
-因此不需要修改 ComfyUI 的 `--enable-cors-header`。ComfyUI 在其他端口时：
+在「API 配置 → 本地 ComfyUI → ComfyUI 监听端口」填入 ComfyUI 地址栏或其控制台显示的端口，按「使用此端口」，再按「检测连接」。工作台会显示实际通过检测的端口，且 HTTP 和 WebSocket 继续走同源代理，不需要改 ComfyUI 的 CORS。
 
-```bash
-COMFYUI_URL=http://127.0.0.1:8188 corepack pnpm dev
-```
+「使用自动识别」使用 `/comfy`：Windows 会读取 ComfyUI 进程实际监听的端口并检查 `/system_stats`，不尝试固定端口。如果同时验证到多个实例，会列出端口，由你选择。非 Windows 环境或无法识别启动进程时，请直接填写监听端口。管理员启动时仍可通过 `COMFYUI_URL` 明确指定上游。
 
 直连（不经代理）时，ComfyUI 启动参数需要 `--enable-cors-header "<网页的来源>"`，该参数只能填一个来源。
 

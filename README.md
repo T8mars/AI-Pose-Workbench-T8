@@ -37,7 +37,7 @@
 ### 2. 配置生图渠道
 
 - **真真 AI**位于协议列表首位，也是初始默认渠道。进入「API 接口配置 → 真真 AI」填写自己的 API Key，返回「合成台」选择模型 ID。新任务连接 `https://www.zzai.app`。[API 注册](https://api.seedance.nz/sign-up?aff=5f4w)
-- **ComfyUI** 要先启动本机服务。Desktop 默认端口为 `8000`，工作台可填写 `/comfy`。使用便携版的 `8188` 端口时，可填写对应服务地址，并按设置页提示允许工作台来源。导入 API 格式的工作流 JSON 后，将人像、服装、姿势槽位绑定到对应的载图节点，再运行工作流检查。[ComfyUI 接入说明](docs/comfyui-local.md)
+- **ComfyUI** 要先启动本机服务。在工作台「API 配置 → 本地 ComfyUI」填入 ComfyUI 实际监听的端口，不需要改跨域设置。Windows 自动识别只验证已经监听的 ComfyUI 进程；有多个可用端口时，请自行选择。导入 API 格式的工作流 JSON 后，将人像、服装、姿势槽位绑定到对应的载图节点，再运行工作流检查。[ComfyUI 接入说明](docs/comfyui-local.md)
 - Google Gemini、OpenAI、DashScope、火山方舟和 PixAI 可在各自设置中填写地址和密钥。参考图数量、尺寸和可调参数随模型变化，以当前模型的界面提示为准。
 
 ### 3. 选图、写提示词、生成

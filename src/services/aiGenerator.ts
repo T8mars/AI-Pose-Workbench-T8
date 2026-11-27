@@ -521,22 +521,14 @@ export function isLocalDevHost(): boolean {
   )
 }
 
-/** ComfyUI Desktop 默认端口 8000；便携版 / 源码版默认 8188 */
-// 注意：PROVIDER_META 在模块初始化时就会调用本函数，这里不能引用后面定义的 const
+// 注意：PROVIDER_META 在模块初始化时就会调用本函数。
 export function defaultComfyBaseUrl(): string {
-  return isLocalDevHost() ? '/comfy' : 'http://127.0.0.1:8000'
+  return isLocalDevHost() ? '/comfy' : ''
 }
 
 export function comfyCandidateUrls(current = ''): string[] {
-  const list = [
-    current.trim(),
-    isLocalDevHost() ? defaultComfyBaseUrl() : '',
-    'http://127.0.0.1:8000',
-    'http://127.0.0.1:8188',
-  ]
-    .map((x) => x.replace(/\/+$/, ''))
-    .filter(Boolean)
-  return Array.from(new Set(list))
+  const configured = (current.trim() || defaultComfyBaseUrl()).replace(/\/+$/, '')
+  return configured ? [configured] : []
 }
 
 function cloneWorkflow<T>(wf: T): T {
@@ -787,11 +779,11 @@ function describeComfyNetworkError(baseUrl: string, timedOut: boolean): string {
     return `[ComfyUI] 请求 ${baseUrl} 超时：ComfyUI 可能正忙或无响应，请查看 ComfyUI 终端日志。`
   }
   if (baseUrl.startsWith('/')) {
-    return `[ComfyUI] 本地代理 ${baseUrl} 无法连通 ComfyUI：请确认 ComfyUI 已在本机 8000 或 8188 启动；如设置了 COMFYUI_URL，请检查指定地址。`
+    return `[ComfyUI] 本地代理 ${baseUrl} 无法连通 ComfyUI：请按 ComfyUI 控制台显示的地址填写「ComfyUI 监听端口」，或检查已配置的 COMFYUI_URL。`
   }
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
   const reasons = [
-    `① ComfyUI 未启动，或地址/端口不对（Desktop 版默认 8000，便携版默认 8188）`,
+    `① ComfyUI 未启动，或地址与实际监听端口不一致`,
     `② 跨域 (CORS) 被拦截：ComfyUI 启动参数需包含 --enable-cors-header "${origin}"（该参数只能填一个来源）`,
   ]
   if (typeof window !== 'undefined' && window.location.protocol === 'https:') {
@@ -810,6 +802,7 @@ export async function comfyFetch(
   apiKey = '',
   timeoutMs = 30000
 ): Promise<Response> {
+  if (!baseUrl) throw new Error('[ComfyUI] 请先填写实际监听地址。')
   const headers = new Headers(init.headers)
   if (apiKey.trim()) headers.set('Authorization', `Bearer ${apiKey.trim()}`)
   const ctrl = new AbortController()

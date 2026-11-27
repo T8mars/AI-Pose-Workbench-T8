@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { detectComfyUi, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
+import { detectComfyUi, isLocalDevHost, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
 import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import { checkRunningHubConfiguration } from '@/services/runningHub'
@@ -24,6 +24,7 @@ import type { ImagePassMode } from '@/types/gallery'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
 import { t } from '@/i18n'
+import { configuredComfyPort, parseComfyPort } from '@/lib/comfyEndpoint'
 
 export const Route = createFileRoute('/settings')({
   staticData: { title: 'API 配置' },
@@ -65,18 +66,25 @@ function SettingsPage() {
   const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection } = useStudio()
   const [showKey, setShowKey] = useState(false)
   const [testingComfy, setTestingComfy] = useState(false)
+  const [comfyPortDraft, setComfyPortDraft] = useState('')
 
   const pid = apiConfig.activeProvider
   const meta = PROVIDER_META[pid]
   const pCfg = apiConfig.providers[pid]
   const runningHub = isRunningHubProvider(pid)
+  const allowComfyPort = pid === 'comfyui' && isLocalDevHost()
+  const parsedComfyPort = parseComfyPort(comfyPortDraft)
+  useEffect(() => {
+    const port = configuredComfyPort(pCfg.baseUrl)
+    setComfyPortDraft(port ? String(port) : '')
+  }, [pCfg.baseUrl, pid])
 
   const handleDetectComfy = async () => {
     setTestingComfy(true)
     try {
       const found = await detectComfyUi(pCfg.baseUrl, pCfg.apiKey)
       if (!found) {
-        toast.error(t('未找到可用的 ComfyUI（已尝试当前地址、127.0.0.1:8000、127.0.0.1:8188），请确认已启动并检查跨域设置'), {
+        toast.error(t('未找到可用的 ComfyUI，请核对实际监听地址或端口。'), {
           duration: 10000,
         })
         return
@@ -177,7 +185,7 @@ function SettingsPage() {
           label={pid === 'comfyui' ? t('ComfyUI 地址 (Base URL)') : 'Base URL'}
           hint={
             pid === 'comfyui'
-              ? t('本地运行时保留 /comfy，会自动识别 ComfyUI 的 8000 或 8188 端口，无需改跨域设置；直连才需要 --enable-cors-header "{origin}"。', { origin: typeof window !== 'undefined' ? window.location.origin : '*' })
+              ? t('本机可使用监听端口配置或 /comfy 自动识别；直连才需要 --enable-cors-header "{origin}"。', { origin: typeof window !== 'undefined' ? window.location.origin : '*' })
               : undefined
           }
         >
@@ -189,6 +197,19 @@ function SettingsPage() {
             placeholder={meta.defaultBaseUrl}
           />
         </Field>
+
+        {allowComfyPort && <Field htmlFor="comfy-listen-port" label={t('ComfyUI 监听端口')}
+          hint={t('按 ComfyUI 地址栏或控制台填入实际端口（1–65535）。填写后仍走本机代理，无需改跨域设置。')}>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input id="comfy-listen-port" className="w-36" inputMode="numeric" autoComplete="off"
+              value={comfyPortDraft} onChange={event => setComfyPortDraft(event.target.value.trim())}
+              aria-invalid={Boolean(comfyPortDraft && !parsedComfyPort)} placeholder={t('输入实际端口')} />
+            <Button type="button" variant="outline" disabled={!parsedComfyPort}
+              onClick={() => parsedComfyPort && updateProviderConfig('comfyui', { baseUrl: '/comfy/port/' + parsedComfyPort })}>{t('使用此端口')}</Button>
+            <Button type="button" variant="ghost"
+              onClick={() => { setComfyPortDraft(''); updateProviderConfig('comfyui', { baseUrl: '/comfy' }) }}>{t('使用自动识别')}</Button>
+          </div>
+        </Field>}
 
         <Field htmlFor="provider-api-key" label={runningHub ? t(meta.name) + ' API Key' : pid === 'comfyui' ? t('API Key（可选，本地留空）') : 'API Key'}>
           <div className="relative">

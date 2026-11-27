@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { comfyFetch, normalizeComfyBase } from '@/services/aiGenerator'
 import { t } from '@/i18n'
+import { confirmedComfyAlternatives, confirmedComfyPort } from '@/lib/comfyEndpoint'
 
 export type ComfyConnectionState = {
   status: 'notconfigured' | 'unchecked' | 'checking' | 'connected' | 'error' | 'offline'
+  port?: number
   checkedAt?: number
   info?: string
   error?: string
@@ -58,8 +60,18 @@ export function useComfyConnection(baseUrl: string, apiKey: string, enabled: boo
       }
     }
     try {
-      const response = await comfyFetch(normalizeComfyBase(baseUrl), '/system_stats', { signal: controller.signal }, apiKey, 8000)
+      const base = normalizeComfyBase(baseUrl)
+      const response = await comfyFetch(base, '/system_stats', { signal: controller.signal }, apiKey, 8000)
       if (!response.ok) {
+        const ports = response.status === 409 ? confirmedComfyAlternatives(response.headers) : []
+        if (ports.length > 1) {
+          publish({ status: 'error', checkedAt: Date.now(), error: t('发现多个 ComfyUI 监听端口：{ports}。请选择要连接的端口。', { ports: ports.join(', ') }) })
+          return
+        }
+        if (response.status === 502 && base.startsWith('/comfy')) {
+          publish({ status: 'error', checkedAt: Date.now(), error: t('未验证到可用的 ComfyUI，请核对实际监听端口。') })
+          return
+        }
         publish({ status: 'error', checkedAt: Date.now(), error: response.status === 401 || response.status === 403 ? t('鉴权失败（HTTP {status}），请检查 API Key / 鉴权设置', { status: response.status }) : t('HTTP {status}，请检查 ComfyUI 服务与代理', { status: response.status }) })
         return
       }
@@ -71,7 +83,7 @@ export function useComfyConnection(baseUrl: string, apiKey: string, enabled: boo
       }
       // 只展示允许的版本字符，避免后端响应或错误文本带出凭据。
       const version = typeof data.system.comfyui_version === 'string' && /^[\d.a-zA-Z_-]{1,40}$/.test(data.system.comfyui_version) && (!apiKey.trim() || !data.system.comfyui_version.includes(apiKey.trim())) ? data.system.comfyui_version : t('未知版本')
-      publish({ status: 'connected', checkedAt: Date.now(), info: `ComfyUI ${version}` })
+      publish({ status: 'connected', checkedAt: Date.now(), info: `ComfyUI ${version}`, port: confirmedComfyPort(base, response.headers) })
     } catch {
       publish({ status: isOffline() ? 'offline' : 'error', checkedAt: Date.now(), error: controller.signal.reason === 'timeout' ? t('连接检测超时（8 秒），请检查 ComfyUI 是否忙碌或无响应') : t('无法读取 ComfyUI 状态，请检查服务、地址、跨域和本地网络访问权限') })
     } finally {

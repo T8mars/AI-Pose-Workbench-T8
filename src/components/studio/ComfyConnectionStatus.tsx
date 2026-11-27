@@ -11,9 +11,10 @@ export function ComfyConnectionStatus({ compact = false }: { compact?: boolean }
     setComfyConnectionVisible(true)
     return () => setComfyConnectionVisible(false)
   }, [setComfyConnectionVisible])
-  const { status, checkedAt, info, error } = comfyConnection
+  const { status, checkedAt, info, error, port } = comfyConnection
   return <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs" role="status">
     <Badge variant={status === 'error' ? 'destructive' : status === 'connected' ? 'default' : 'secondary'}>{`ComfyUI · ${t(COMFY_CONNECTION_LABELS[status])}`}</Badge>
+    {port !== undefined && status === 'connected' && <span>{t('实际连接端口：{port}', { port })}</span>}
     {compact && checkedAt && <span className="text-muted-foreground">{new Date(checkedAt).toLocaleTimeString()}</span>}
     {!compact && <>
       {info && status === 'connected' && <span>{info}</span>}

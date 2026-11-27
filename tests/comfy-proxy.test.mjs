@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { once } from 'node:events'
+import { setTimeout as delay } from 'node:timers/promises'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { createComfyProxy, isComfyProxyPath } from '../server/comfyProxy.mjs'
@@ -80,11 +81,25 @@ test('a non-Comfy service at the preferred address is skipped; HTTP submission a
   assert.ok(second.requests.every(r => r.desktop === undefined && r.origin === undefined))
 })
 
-test('preferred desktop remains default if both respond and an explicit URL skips automatic detection', async t => {
+test('multiple known listeners are reported without guessing; explicit URL remains supported', async t => {
   const desktop = await fixture(t, { name: 'desktop-8000', valid: true })
   const portable = await fixture(t, { name: 'portable-8188', valid: true })
   const auto = await bridge(t, { candidates: [desktop.base, portable.base] })
-  assert.equal((await (await fetch(auto + '/comfy/system_stats')).json()).system.comfyui_version, 'desktop-8000')
+  const ambiguous = await fetch(auto + '/comfy/system_stats')
+  assert.equal(ambiguous.status, 409)
+  assert.deepEqual(ambiguous.headers.get('x-t8-comfy-candidate-ports').split(','), [new URL(desktop.base).port, new URL(portable.base).port])
+  const custom = await fetch(auto + '/comfy/port/' + new URL(portable.base).port + '/system_stats')
+  assert.equal(custom.status, 200)
+  assert.equal(custom.headers.get('x-t8-comfy-port'), new URL(portable.base).port)
+  assert.equal((await custom.json()).system.comfyui_version, 'portable-8188')
+  const channel = new WebSocket(auto.replace('http', 'ws') + '/comfy/port/' + new URL(portable.base).port + '/ws?clientId=explicit')
+  await new Promise((resolve, reject) => {
+    channel.addEventListener('open', resolve, { once: true })
+    channel.addEventListener('error', reject, { once: true })
+  })
+  channel.close()
+  assert.ok(portable.requests.some(req => req.method === 'UPGRADE' && req.path === '/ws?clientId=explicit'))
+  assert.equal((await fetch(auto + '/comfy/port/65536/system_stats')).status, 400)
   const manual = await bridge(t, { target: portable.base, candidates: [desktop.base], fetcher: () => assert.fail('must not probe') })
   const result = await fetch(manual + '/comfy/prompt', { method: 'POST', body: 'once' })
   assert.equal(await result.text(), 'submitted:portable-8188')
@@ -97,8 +112,24 @@ test('no healthy backend does not pin a failure; a later check finds it without 
   const base = await bridge(t, { candidates: [desktop.base], fetcher: (...args) => available ? fetch(...args) : Promise.reject(new Error('not started')) })
   assert.equal((await fetch(base + '/comfy/system_stats')).status, 502)
   available = true
+  await delay(1550)
   assert.equal((await (await fetch(base + '/comfy/system_stats')).json()).system.comfyui_version, 'delayed')
   const wrongOrigin = await fetch(base + '/comfy/prompt', { method: 'POST', headers: { Origin: 'https://example.invalid' } })
   assert.equal(wrongOrigin.status, 403)
   assert.equal(desktop.requests.filter(r => r.path === '/prompt').length, 0)
+})
+
+
+test('automatic candidates must come from the observed listener set; zero observed ports make no HTTP probes', async t => {
+  let browserlessRequests = 0
+  const unknown = await bridge(t, { discover: async () => [], fetcher: () => { browserlessRequests++; throw Error('no observed listeners') } })
+  assert.equal((await fetch(unknown + '/comfy/system_stats')).status, 502)
+  assert.equal(browserlessRequests, 0)
+  const endpoint = await fixture(t, { name: 'listener-on-user-port', valid: true })
+  const port = Number(new URL(endpoint.base).port)
+  const proxy = await bridge(t, { discover: async () => [port] })
+  const response = await fetch(proxy + '/comfy/system_stats')
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('x-t8-comfy-port'), String(port))
+  assert.equal((await response.json()).system.comfyui_version, 'listener-on-user-port')
 })

@@ -1,5 +1,15 @@
 // 英文界面文案：key 为源码中 t() 的中文原文，缺失时自动回退为中文。
 const dict: Record<string, string> = {
+  "本机可使用监听端口配置或 /comfy 自动识别；直连才需要 --enable-cors-header \"{origin}\"。": "Locally, set the listening port or keep /comfy for discovery. Only direct connections need --enable-cors-header \"{origin}\".",
+  "ComfyUI 监听端口": "ComfyUI listening port",
+  "按 ComfyUI 地址栏或控制台填入实际端口（1–65535）。填写后仍走本机代理，无需改跨域设置。": "Use the actual port shown in ComfyUI (1–65535). The local proxy still handles it; no CORS changes are needed.",
+  "输入实际端口": "Enter the actual port",
+  "使用此端口": "Use this port",
+  "使用自动识别": "Use automatic discovery",
+  "实际连接端口：{port}": "Connected port: {port}",
+  "发现多个 ComfyUI 监听端口：{ports}。请选择要连接的端口。": "Multiple ComfyUI listeners verified: {ports}. Select the port to connect to.",
+  "未验证到可用的 ComfyUI，请核对实际监听端口。": "No ComfyUI listener could be verified. Check its actual listening port.",
+  "未找到可用的 ComfyUI，请核对实际监听地址或端口。": "No ComfyUI connection was found. Check its actual listening address or port.",
   "已安装新版 v{version}": "Installed v{version}",
   "仍有提交未确认，请处理后再安装更新。": "A submission is still unconfirmed. Resolve it before installing the update.",
   "未能确认新版启动，旧版仍可使用。": "The new version did not confirm startup. You can still use the previous version.",
