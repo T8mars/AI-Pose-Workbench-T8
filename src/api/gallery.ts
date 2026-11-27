@@ -1,9 +1,20 @@
 import { queryOptions } from '@tanstack/react-query'
 import maintainedAssets from './maintainedAssets.json'
+import poseReviewHold from './poseReviewHold.json'
 import { systemPoses } from './systemPoses'
 import { systemCostumes } from './systemCostumes'
 import { systemPortraits } from './systemPortraits'
 import type { CostumeItem, PortraitItem, PoseGroup, PoseItem } from '@/types/gallery'
+
+// Quarantine is applied to the shared query, not only to one gallery view.
+const heldPoseNumbers = new Set(Object.keys(poseReviewHold))
+const selectableMaintainedPoses = (maintainedAssets.pose as PoseItem[]).filter((item) => !heldPoseNumbers.has(item.姿势编号))
+const t8PoseIds = new Set([...systemPoses, ...selectableMaintainedPoses].map(({ id }) => id))
+const t8PortraitIds = new Set([...systemPortraits, ...maintainedAssets.portrait].map(({ id }) => id))
+export const isT8Pose = ({ id }: PoseItem) => t8PoseIds.has(id)
+const maintainedPortraitIds = new Set(maintainedAssets.portrait.map(({ id }) => id))
+export const isMaintainedPortrait = ({ id }: PortraitItem) => maintainedPortraitIds.has(id)
+export const isT8Portrait = ({ id }: PortraitItem) => t8PortraitIds.has(id)
 
 export const ANGLES = ['正面', '俯视', '仰视', '侧面', '斜侧'] as const
 
@@ -85,7 +96,7 @@ export const posesQuery = queryOptions({
     const res = await fetch('/data/pose-zh.json')
     if (!res.ok) throw new Error(`加载姿势数据失败: HTTP ${res.status}`)
     const data = (await res.json()) as PoseItem[]
-    return buildPoseGroups([...data, ...systemPoses, ...maintainedAssets.pose as PoseItem[]])
+    return buildPoseGroups([...data, ...systemPoses, ...selectableMaintainedPoses])
   },
 })
 

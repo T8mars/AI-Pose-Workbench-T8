@@ -15,6 +15,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { costumesQuery, isNsfwCostume, isNsfwCostumeCategory } from '@/api/gallery'
+import { CatalogOrder } from '@/components/common/CatalogOrder'
+import { sortCatalogByDate } from '@/lib/galleryRecency'
 import { EmptyState } from '@/components/common/EmptyState'
 import { CustomReferenceGrid, CustomReferenceUpload, ReferenceLibrarySwitcher } from '@/components/common/CustomReferenceLibrary'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -89,6 +91,7 @@ function BuiltInCostumes() {
   const [category, setCategory] = useState('')
   const [kind, setKind] = useState('全部')
   const [tag, setTag] = useState('all')
+  const [latest, setLatest] = useState(true)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(60)
   const [viewerIndex, setViewerIndex] = useState<number | null>(null)
@@ -115,13 +118,14 @@ function BuiltInCostumes() {
   const q = query.trim().toLowerCase()
 
   const filtered = useMemo(() => {
-    return baseCostumes.filter((item) => {
+    const hits = baseCostumes.filter((item) => {
       if (activeCategory && item.分类 !== activeCategory) return false
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
-      if (q && !`${item.检索} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
+      if (q && !`${item.检索} ${costumeSourceId(item) === 'system' ? 'T8原创' : ''} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
       return true
     })
-  }, [baseCostumes, activeCategory, activeTag, q])
+    return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
+  }, [baseCostumes, activeCategory, activeTag, q, latest])
 
   const viewedItem = viewerIndex !== null ? filtered[viewerIndex] : null
   const currentItem = viewedItem ? selectCostumeView(viewedItem, view.itemId === viewedItem.id ? view.id : 'front') : null
@@ -148,6 +152,7 @@ function BuiltInCostumes() {
               setKind(value); setCategory(''); setTag('all'); setShown(60); setViewerIndex(null)
             }}>{value === '全部' ? t('全部') : term(value)}</Button>
           ))}
+          <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewerIndex(null); setShown(60) }} />
         </div>
         <Select value={source} onValueChange={(value) => { setSource(value); setCategory(''); setTag('all'); setShown(60); setViewerIndex(null) }}>
           <SelectTrigger aria-label={t('服装来源')} className="w-56"><SelectValue placeholder={t('全部来源')} /></SelectTrigger>
@@ -256,6 +261,7 @@ function BuiltInCostumes() {
             setTag('all')
             setQuery('')
             setKind('全部')
+            setLatest(true)
             setSource('all')
             setShown(60)
           }}
@@ -281,7 +287,7 @@ function BuiltInCostumes() {
                 <div className="flex flex-1 flex-col justify-between px-1.5 pt-2.5 pb-1">
                   <div>
                     <div className="line-clamp-2 text-xs leading-snug font-semibold">{costumeName(item)}</div>
-                    <div className="mt-1 text-[11px] text-muted-foreground">{t(item.来源 || 'ギア · 现实服装')}</div>
+                    <div className="mt-1 text-[11px] text-muted-foreground">{t(costumeSourceId(item) === 'system' ? 'T8原创' : item.来源 || 'ギア · 现实服装')}</div>
                     <div className="mt-1.5 flex flex-wrap gap-1">
                       {(item.标签 || []).slice(0, 5).map((tag) => (
                         <span key={tag} className="rounded bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -341,7 +347,7 @@ function BuiltInCostumes() {
                         <Badge variant="outline">{currentItem.id}</Badge>
                       </div>
                       <DialogTitle className="mt-2 text-base leading-snug">{costumeName(currentItem)}</DialogTitle>
-                      <p className="text-xs text-muted-foreground">{t('来源：')}{t(currentItem.来源 || 'ギア（@giaaibusi）')}</p>
+                      <p className="text-xs text-muted-foreground">{t('来源：')}{t(costumeSourceId(currentItem) === 'system' ? 'T8原创' : currentItem.来源 || 'ギア（@giaaibusi）')}</p>
                       {currentItem.source === 'shisei' && <div className="space-y-2 text-xs text-muted-foreground">
                         <p>{t('Shisei / wquguru · CC0 · AI 生成服装参考，并非专业复原。')}</p>
                         <div className="flex flex-wrap gap-x-3 gap-y-2" aria-label={t('Shisei 来源与许可')}>

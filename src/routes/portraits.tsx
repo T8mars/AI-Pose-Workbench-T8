@@ -17,7 +17,9 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { portraitsQuery } from '@/api/gallery'
+import { isMaintainedPortrait, isT8Portrait, portraitsQuery } from '@/api/gallery'
+import { CatalogOrder } from '@/components/common/CatalogOrder'
+import { sortCatalogByDate } from '@/lib/galleryRecency'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Badge } from '@/components/ui/badge'
@@ -48,16 +50,17 @@ function PortraitsPage() {
   const [uploading, setUploading] = useState(false)
   const [uploadErrors, setUploadErrors] = useState<string[]>([])
 
-  const [section, setSection] = useState<'' | '正脸参考' | '造型氛围' | typeof CUSTOM_FACE_SECTION>('')
+  const [section, setSection] = useState<'' | '正脸参考' | '造型氛围' | 't8' | typeof CUSTOM_FACE_SECTION>('')
   const [hair, setHair] = useState('')
   const [styleName, setStyleName] = useState('all')
   const [onlyHot, setOnlyHot] = useState(false)
+  const [latest, setLatest] = useState(true)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(60)
   const [viewerIndex, setViewerIndex] = useState<number | null>(null)
 
   const styleOptions = useMemo(() => {
-    const sub = portraits.filter((p) => (!section || p.分区 === section) && (!hair || p.发长 === hair))
+    const sub = portraits.filter((p) => (!section || (section === 't8' ? isT8Portrait(p) : p.分区 === section)) && (!hair || p.发长 === hair))
     return [...new Set(sub.map((p) => p.发型名称).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   }, [portraits, section, hair])
 
@@ -65,15 +68,16 @@ function PortraitsPage() {
 
   const filtered = useMemo(() => {
     const source = section === CUSTOM_FACE_SECTION ? customFaces.items : portraits
-    return source.filter((item) => {
-      if (section && item.分区 !== section) return false
+    const hits = source.filter((item) => {
+      if (section === 't8' ? !isT8Portrait(item) : section && item.分区 !== section) return false
       if (hair && item.发长 !== hair) return false
       if (styleName !== 'all' && item.发型名称 !== styleName) return false
       if (onlyHot && !item.热门) return false
-      if (q && !`${item.检索} ${localSearchText([item.分区, item.发长, item.发型名称, item.标题])}`.toLowerCase().includes(q)) return false
+      if (q && !`${item.检索} ${isT8Portrait(item) ? 'T8原创' : ''} ${localSearchText([item.分区, item.发长, item.发型名称, item.标题])}`.toLowerCase().includes(q)) return false
       return true
     })
-  }, [portraits, section, hair, styleName, onlyHot, q, customFaces.items])
+    return latest && section !== CUSTOM_FACE_SECTION ? sortCatalogByDate(hits, (item) => item.catalogAddedOn, (a, b) => Number(isMaintainedPortrait(b)) - Number(isMaintainedPortrait(a))) : hits
+  }, [portraits, section, hair, styleName, onlyHot, q, customFaces.items, latest])
 
   const currentItem = viewerIndex !== null ? filtered[viewerIndex] : null
 
@@ -163,6 +167,12 @@ function PortraitsPage() {
         >
           {t('全部人像')} ({portraits.length})
         </button>
+        <button type="button" aria-pressed={section === 't8'}
+          onClick={() => { setSection(section === 't8' ? '' : 't8'); setStyleName('all'); setOnlyHot(false); setViewerIndex(null); setShown(60) }}
+          className={cn('shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
+            section === 't8' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground')}>
+          {t('T8原创')} ({portraits.filter(isT8Portrait).length})
+        </button>
         {(['正脸参考', '造型氛围'] as const).map((sec) => {
           const cnt = portraits.filter((x) => x.分区 === sec).length
           return (
@@ -213,6 +223,7 @@ function PortraitsPage() {
         })}
       </div>
 
+      {section !== CUSTOM_FACE_SECTION && <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewerIndex(null); setShown(60) }} />}
       {/* 搜索与发型细分 */}
       {customFaces.error && <p role="alert" className="text-sm text-destructive">{t(customFaces.error)}</p>}
       {uploadErrors.length > 0 && <ul role="alert" className="max-h-32 overflow-auto text-sm text-destructive">{uploadErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
@@ -258,6 +269,7 @@ function PortraitsPage() {
             setSection('')
             setHair('')
             setStyleName('all')
+            setLatest(true)
             setOnlyHot(false)
             setQuery('')
             setShown(60)

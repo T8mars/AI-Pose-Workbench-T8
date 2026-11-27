@@ -14,7 +14,9 @@ import {
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { ANGLES, isNsfwPose, isNsfwPoseSystem, posesQuery } from '@/api/gallery'
+import { ANGLES, isNsfwPose, isNsfwPoseSystem, isT8Pose, posesQuery } from '@/api/gallery'
+import { CatalogOrder } from '@/components/common/CatalogOrder'
+import { sortCatalogByDate } from '@/lib/galleryRecency'
 import { EmptyState } from '@/components/common/EmptyState'
 import { CustomReferenceGrid, CustomReferenceUpload, ReferenceLibrarySwitcher } from '@/components/common/CustomReferenceLibrary'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -56,10 +58,12 @@ function BuiltInPoses() {
   const { data } = useSuspenseQuery(posesQuery)
   const { recipe, togglePose, safeMode, requestUnlockNsfw, poseDepthMode, setPoseDepthMode } = useStudio()
 
+  const [t8Only, setT8Only] = useState(false)
   const [line, setLine] = useState('')
   const [category, setCategory] = useState('all')
   const [angle, setAngle] = useState('')
   const [viewMode, setViewMode] = useState<'group' | 'single'>('group')
+  const [latest, setLatest] = useState(true)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(60)
   const [hoverAngles, setHoverAngles] = useState<Record<string, string>>({})
@@ -82,38 +86,44 @@ function BuiltInPoses() {
   const hiddenNsfwCount = data.items.length - baseItems.length
 
   const categories = useMemo(() => {
-    const filtered = baseItems.filter((x) => !activeLine || x.体系 === activeLine)
+    const filtered = baseItems.filter((x) => (!activeLine || x.体系 === activeLine) && (!t8Only || isT8Pose(x)))
     return [...new Set(filtered.map((x) => x.分类).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
-  }, [baseItems, activeLine])
+  }, [baseItems, activeLine, t8Only])
 
   const q = query.trim().toLowerCase()
 
   const filteredGroups = useMemo(() => {
-    return baseGroups.filter((g) => {
+    const hits = baseGroups.filter((g) => {
       if (activeLine && g.system !== activeLine) return false
       if (category !== 'all' && g.category !== category) return false
       return g.items.some((it) => {
+        if (t8Only && !isT8Pose(it)) return false
         if (angle && it.角度 !== angle) return false
-        if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
+        if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
         return true
       })
     })
-  }, [baseGroups, activeLine, category, angle, q])
+    return latest ? sortCatalogByDate(hits, (g) => g.items.map((item) => item.catalogAddedOn ?? '').sort().at(-1)) : hits
+  }, [baseGroups, activeLine, category, angle, q, latest, t8Only])
 
   const filteredSingles = useMemo(() => {
-    return baseItems.filter((it) => {
+    const hits = baseItems.filter((it) => {
+      if (t8Only && !isT8Pose(it)) return false
       if (activeLine && it.体系 !== activeLine) return false
       if (category !== 'all' && it.分类 !== category) return false
       if (angle && it.角度 !== angle) return false
-      if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
+      if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
       return true
     })
-  }, [baseItems, activeLine, category, angle, q])
+    return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
+  }, [baseItems, activeLine, category, angle, q, latest, t8Only])
 
   const resetFilters = () => {
     setLine('')
     setCategory('all')
     setAngle('')
+    setT8Only(false)
+    setLatest(true)
     setQuery('')
     setShown(60)
   }
@@ -206,6 +216,7 @@ function BuiltInPoses() {
                 {t('单张')}
               </Button>
             </div>
+            <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewer(null); setShown(viewMode === 'single' ? 96 : 60) }} />
       </div>
 
       {/* 体系切换药丸 */}
@@ -213,16 +224,23 @@ function BuiltInPoses() {
         <button
           type="button"
           onClick={() => {
+            setT8Only(false)
             setLine('')
             setCategory('all')
             setShown(60)
           }}
           className={cn(
             'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
-            activeLine === '' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground'
+            !t8Only && activeLine === '' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground'
           )}
         >
           {t('全部')} ({baseItems.length})
+        </button>
+        <button type="button" aria-pressed={t8Only}
+          onClick={() => { setT8Only(!t8Only); setLine(''); setCategory('all'); setViewer(null); setShown(60) }}
+          className={cn('shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
+            t8Only ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground')}>
+          {t('T8原创')} ({baseItems.filter(isT8Pose).length})
         </button>
         {visibleLines.map((l) => {
           const cnt = data.items.filter((x) => x.体系 === l).length

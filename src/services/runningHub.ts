@@ -1,5 +1,5 @@
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
-import { GenerationResultUnavailable } from '@/lib/generationFailure'
+import { GenerationResultUnavailable, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import {
   isRunningHubOutput, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME,
@@ -17,7 +17,10 @@ export interface RunningHubTaskHandle {
   submittedAt: number
 }
 
-export class RunningHubRejectedError extends Error {}
+export class RunningHubRejectedError extends Error {
+  readonly diagnostic?: RunningHubSubmitDiagnostic
+  constructor(message: string, diagnostic?: RunningHubSubmitDiagnostic) { super(message); this.diagnostic = diagnostic }
+}
 export class RunningHubTerminalError extends Error {}
 
 type NodeInfo = {
@@ -241,11 +244,14 @@ export async function submitRunningHubGeneration(prepared: PreparedRunningHubGen
     throw new Error(prefix(provider) + '提交结果未知；请先去对应地区核对任务记录，勿直接重复提交。')
   }
   const data = await responseData(res)
-  if ((res.ok && typeof data.code === 'number' && data.code !== 0) || [400, 401, 403, 422].includes(res.status)) {
-    throw new RunningHubRejectedError(prefix(provider) + '提交被拒绝：' + message(res.status, data, key))
-  }
+  const diagnostic = runningHubSubmitDiagnostic(res.status, data.code)
   const taskId = object(data.data).taskId
-  if (!res.ok || data.code !== 0 || !isRunningHubTaskId(taskId)) {
+  // Provider codes for queued/running are not rejections. Without a receipt, reconcile rather than retry.
+  const acceptedState = diagnostic.code === 804 || diagnostic.code === 813
+  if (!acceptedState && ((res.ok && diagnostic.code !== undefined && diagnostic.code !== 0) || [400, 401, 403, 422].includes(res.status))) {
+    throw new RunningHubRejectedError(prefix(provider) + '提交被拒绝：' + message(res.status, data, key), diagnostic)
+  }
+  if (!res.ok || (diagnostic.code !== 0 && !acceptedState) || !isRunningHubTaskId(taskId)) {
     throw new Error(prefix(provider) + '未收到可靠的任务编号；提交结果未知，请先核对任务记录。')
   }
   return { provider, baseUrl: RUNNINGHUB_APPS[provider].origin, taskId, model: RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() }

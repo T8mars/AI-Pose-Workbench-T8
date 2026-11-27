@@ -2,7 +2,7 @@ import { isRunningHubProvider, type RunningHubProvider } from '@/lib/runningHubE
 import type { RunningHubTaskHandle } from '@/services/runningHub'
 import type { SeedanceTaskHandle } from '@/services/seedance'
 import type { GenerationSnapshot } from '@/types/gallery'
-import type { BatchFailureKind } from '@/lib/generationFailure'
+import type { BatchFailureKind, RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
 
 export const BATCH_COUNTS = [1, 2, 4, 8] as const
 // Keep the original IndexedDB key so existing Seedance batches survive the upgrade.
@@ -25,6 +25,7 @@ export interface BatchItem {
   resultId?: string
   error?: string
   failure?: BatchFailureKind
+  runningHubRejection?: RunningHubSubmitDiagnostic
 }
 
 export interface SeedanceBatch {
@@ -82,6 +83,16 @@ export function editBatchItems(queue: SeedanceQueue, update: (item: BatchItem, b
   return changed ? { ...queue, batches } : queue
 }
 
+export function isRunningHubCapacityHold(item: BatchItem) {
+  return item.status === 'failed' && item.failure === 'rejected' && !item.task && item.runningHubRejection?.code === 421
+}
+
+export function requeueRunningHubCapacity(queue: SeedanceQueue, id: string) {
+  return editBatchItems(queue, (item, batch) => item.id === id && isRunningHubProvider(batchProvider(batch)) && isRunningHubCapacityHold(item)
+    ? { ...item, status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
+    : item)
+}
+
 export function authorizeBatchItems(queue: SeedanceQueue, ids: ReadonlySet<string>, confirmation: string) {
   if (queue.submissionPaused) return queue
   return editBatchItems(queue, (item) => ids.has(item.id) && item.status === 'queued' ? { ...item, confirmation } : item)
@@ -101,6 +112,6 @@ export function advanceBatchSubmission(queue: SeedanceQueue, id: string, confirm
   if (queue.submissionPaused) return queue
   const expected = patch.status === 'preparing' ? 'queued' : 'preparing'
   return editBatchItems(queue, (item) => item.id === id && item.status === expected && item.confirmation === confirmation
-    ? { ...item, ...patch, error: undefined, failure: undefined, confirmation: patch.status === 'preparing' ? confirmation : undefined }
+    ? { ...item, ...patch, error: undefined, failure: undefined, runningHubRejection: undefined, confirmation: patch.status === 'preparing' ? confirmation : undefined }
     : item)
 }

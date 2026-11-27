@@ -1,6 +1,6 @@
 import { batchArchiveSelection, buildBatchArchive } from '@/lib/batchArchive'
 import { Link } from '@tanstack/react-router'
-import { batchFailureGuidance } from '@/lib/generationFailure'
+import { batchFailureGuidance, runningHubRejectionHint } from '@/lib/generationFailure'
 import { useEffect, useState } from 'react'
 import { CircleAlertIcon, DownloadIcon, LoaderCircleIcon, RotateCcwIcon, ScanSearchIcon, Trash2Icon } from 'lucide-react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
@@ -12,7 +12,7 @@ import { t } from '@/i18n'
 import { toast } from '@/lib/notifications'
 import type { useSeedanceBatch } from '@/store/useSeedanceBatch'
 import type { GenerationHistoryItem } from '@/types/gallery'
-import { batchProvider, type SeedanceBatch } from '@/lib/seedanceBatch'
+import { batchProvider, isRunningHubCapacityHold, type SeedanceBatch } from '@/lib/seedanceBatch'
 import { requestReferencePlan } from '@/lib/requestReferences'
 import { RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { PROVIDER_META } from '@/services/aiGenerator'
@@ -144,7 +144,10 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
           const result = results[index]
           const live = busy && (item.status === 'running' || item.status === 'preparing' || item.status === 'submitting')
           const actionLabel = item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
+          const capacityHold = isRunningHubCapacityHold(item)
           const guidance = batchFailureGuidance(item)
+          const rejection = item.status === 'failed' && item.failure === 'rejected' ? item.runningHubRejection : undefined
+          const rejectionHint = rejection && runningHubRejectionHint(rejection)
           const needsAttention = item.status === 'unknown' || item.status === 'attention'
           const showDiscard = ['queued', 'attention', 'unknown'].includes(item.status) || (paused && !busy && item.status === 'running')
           return (
@@ -175,6 +178,12 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                   {(needsAttention || item.status === 'failed') && <CircleAlertIcon className="size-4 text-destructive" />}
                   {item.status === 'done' && <span className="text-muted-foreground">{t('历史图片已删除')}</span>}
                   {(guidance || progress[item.id]) && <p className="max-h-24 overflow-auto break-words text-muted-foreground">{t(guidance || progress[item.id].message)}</p>}
+                    {rejection && <p className="break-words text-xs text-muted-foreground">
+                      {rejection.code === undefined
+                        ? t('RunningHub 提交响应：HTTP {http}', { http: rejection.http })
+                        : t('RunningHub 提交响应：HTTP {http} · 错误码 {code}', { http: rejection.http, code: rejection.code })}
+                      {rejectionHint && <> {t(rejectionHint)}</>}
+                    </p>}
                   {item.status === 'unknown' && (
                     <form className="flex min-w-0 flex-col gap-2" onSubmit={(event) => {
                       event.preventDefault()
@@ -192,7 +201,10 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                       <Button variant="outline" size="sm" onClick={() => void drive({ manual: true, resume: item.id })}><ScanSearchIcon />{t('查询原任务')}</Button>
                     )}
                     {item.failure === 'access' && <Button variant="ghost" size="sm" asChild><Link to="/settings">{t('检查渠道设置')}</Link></Button>}
-                    {item.status === 'failed' && !item.error?.startsWith('已放弃') && (
+                    {capacityHold && <Button variant="outline" size="sm" onClick={() => void drive({ requeueLimited: item.id })}>
+                      <RotateCcwIcon />{t('移回本地待提交')}
+                    </Button>}
+                    {!capacityHold && item.status === 'failed' && !item.error?.startsWith('已放弃') && (
                       <Button variant="outline" size="sm" disabled={submissionPaused} onClick={() => void drive({ manual: true, retry: item.id })}><RotateCcwIcon />{t('重试')}</Button>
                     )}
                     {showDiscard && (

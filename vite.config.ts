@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import os from 'node:os'
+import { legacyUpdateControl } from './server/legacyUpdate.mjs'
 import { desktopControl } from './server/desktopControl.ts'
 import { desktopRestartFor } from './server/desktopRestart.ts'
 import { serveApiProxy } from './server/proxy.ts'
@@ -53,6 +55,11 @@ function localAssetsAndProxyPlugin(): Plugin {
 
   return {
     name: 'local-assets-and-proxy-plugin',
+    generateBundle() {
+      // Keep the legacy launcher version check tied to the build it is actually serving.
+      const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'))
+      this.emitFile({ type: 'asset', fileName: 't8-build.json', source: JSON.stringify({ version }) + '\n' })
+    },
     configureServer(server) {
       server.middlewares.use(serve)
     },
@@ -61,6 +68,20 @@ function localAssetsAndProxyPlugin(): Plugin {
         process.stdout.write('pose-gallery-shutdown-requested\n')
       }, desktopRestartFor(rootDir))
       if (control) server.middlewares.use(control)
+      if (control) {
+        // The legacy launcher runs Vite Preview; the installed UI version belongs to dist.
+        try {
+          const { version } = JSON.parse(fs.readFileSync(path.join(rootDir, 'dist', 't8-build.json'), 'utf8'))
+          if (typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) {
+            const update = legacyUpdateControl({ token: process.env.POSE_GALLERY_DESKTOP_TOKEN, currentVersion: version,
+              directory: path.join(os.homedir(), 'Downloads', 'AI Pose Workbench T8') })
+            if (update) server.middlewares.use(update)
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('Legacy startup update unavailable')
+        }
+      }
+
       server.middlewares.use(serve)
     },
   }

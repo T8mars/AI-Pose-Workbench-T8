@@ -1,7 +1,7 @@
 import { beginSubmission } from '@/lib/restartSafety'
 import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, editBatchItems, isBatchProvider, nextBatchJob, pauseBatchSubmissions, restoreBatch, seedanceQueue, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
+import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, editBatchItems, isBatchProvider, nextBatchJob, pauseBatchSubmissions, requeueRunningHubCapacity, restoreBatch, seedanceQueue, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
 import { snapshotGeneration } from '@/lib/generationSnapshot'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
@@ -14,6 +14,7 @@ import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gall
 type BatchCommand = {
   create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
   retry?: string
+  requeueLimited?: string
   resume?: string
   recover?: { itemId: string; taskId: string }
   discard?: string
@@ -192,7 +193,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               provider: result.providerUsed, prompt: batch.snapshot.prompt, recipeSummary: batch.summary, snapshot: batch.snapshot })
             await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined, failure: undefined })
           } catch (failure) {
-            // Persist a known diagnostic code, never raw vendor messages or request data.
+            // Persist bounded numeric diagnostics only, never vendor messages, URLs, keys or request data.
             if (remote) {
               const terminal = failure instanceof SeedanceTerminalError || failure instanceof RunningHubTerminalError
               await patchItem(job.id, {
@@ -206,7 +207,9 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               if (sendingClaimed) await patchItem(job.id, { status: 'queued', referenceBindings: undefined }, 'submitting')
               else if (job.confirmation) await patchItem(job.id, { status: 'queued', confirmation: undefined }, 'preparing', job.confirmation)
             } else {
-              await patchItem(job.id, { status: 'failed', error: undefined, confirmation: undefined, failure: sending ? 'rejected'
+              await patchItem(job.id, { status: 'failed', error: undefined, confirmation: undefined,
+                runningHubRejection: sending && failure instanceof RunningHubRejectedError ? failure.diagnostic : undefined,
+                failure: sending ? 'rejected'
                 : failure instanceof RunningHubAppReadError ? 'access' : 'prepare' }, sendingClaimed ? 'submitting' : 'preparing',
                 sendingClaimed ? undefined : job.confirmation)
             }
@@ -320,6 +323,12 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         })
         const authorized = next.batches.flatMap((batch) => batch.items.filter((item) => item.confirmation === confirmation).map((item) => item.id))
         if (authorized.length) announce({ submit: { ids: authorized, confirmation } })
+        return
+      }
+      if (command.requeueLimited) {
+        const id = command.requeueLimited
+        // Saving locally is not authorization to submit. Do not call announce with a submission.
+        await update((stored) => requeueRunningHubCapacity(stored, id))
         return
       }
       const id = command.retry || command.recover?.itemId || command.discard

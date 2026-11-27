@@ -16,7 +16,7 @@ test('authorization is scoped, preparing is reversible, and pause cannot reset a
   assert.equal(advanceBatchSubmission(authorized, 'B1', 'click', { status: 'preparing' }), authorized)
   const preparing = advanceBatchSubmission(authorized, 'A2', 'click', { status: 'preparing' })
   assert.equal(preparing.batches[0].items[1].status, 'preparing')
-  assert.deepEqual(restoreBatch(preparing.batches[0])!.items[1], { id: 'A2', status: 'queued', confirmation: undefined, error: undefined, failure: undefined })
+  assert.deepEqual(restoreBatch(preparing.batches[0])!.items[1], { id: 'A2', status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined })
   const paused = pauseBatchSubmissions(preparing)
   assert.deepEqual(paused.batches[0].items.map(item => item.status), ['running', 'queued', 'queued', 'unknown'])
   assert.equal(paused.paused, false)

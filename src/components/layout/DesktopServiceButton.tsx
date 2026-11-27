@@ -1,3 +1,4 @@
+import { LauncherStartupUpdate } from './LauncherStartupUpdate'
 import { reserveRestart } from '@/lib/restartSafety'
 import { useEffect, useState } from 'react'
 import { PowerIcon, RotateCwIcon } from 'lucide-react'
@@ -44,7 +45,6 @@ export function DesktopServiceButton() {
   async function execute() {
     if (!status || !action || busy || stopped) return
     const restarting = action === 'restart'
-    const token = status.token
     setBusy(true)
     let release: (() => void) | undefined
     try {
@@ -59,9 +59,24 @@ export function DesktopServiceButton() {
         return
       }
       release = reservation.release
-      const response = await fetch(restarting ? '/__desktop/restart' : '/__desktop/shutdown', {
-        method: 'POST', headers: { 'X-Desktop-Token': token }, cache: 'no-store', signal: AbortSignal.timeout(8000),
+      // An external launcher restart rotates the token while this tab can stay open.
+      let current = await readStatus(AbortSignal.timeout(3500))
+      if (!current || current.stopping || (!restarting && current.restarting) || (restarting && !current.restartAvailable)) throw new Error()
+      setStatus(current)
+      const send = (active: Status) => fetch(restarting ? '/__desktop/restart' : '/__desktop/shutdown', {
+        method: 'POST', headers: { 'X-Desktop-Token': active.token }, cache: 'no-store', signal: AbortSignal.timeout(8000),
       }).catch((error: unknown) => { if (!restarting) throw error; return undefined })
+      let response = restarting && current.restarting ? undefined : await send(current)
+      if (response?.status === 403) {
+        const latest = await readStatus(AbortSignal.timeout(3500))
+        // Retry only an explicitly rejected command, and only after proving a different active instance.
+        if (latest && latest.token !== current.token && !latest.stopping && !latest.restarting &&
+          (!restarting || latest.restartAvailable)) {
+          current = latest
+          setStatus(current)
+          response = await send(current)
+        }
+      }
       if (response && response.status !== 202) throw new Error()
       if (!restarting) {
         if ((await response?.json())?.stopping !== true) throw new Error()
@@ -71,7 +86,7 @@ export function DesktopServiceButton() {
         return
       }
       // The old connection can close before its response is read. A rotated token, not the response, proves the restart.
-      const replacement = await waitForReplacement(token)
+      const replacement = await waitForReplacement(current.token)
       if (!replacement) {
         toast.error(t('未能确认新服务已启动，请重新打开图库启动器。'))
         return
@@ -92,6 +107,7 @@ export function DesktopServiceButton() {
   const restarting = action === 'restart'
   return (
     <>
+      <LauncherStartupUpdate token={status.token} />
       <Button variant="outline" size="sm" aria-label={restartLabel} disabled={busy || stopped || !status.restartAvailable}
         title={status.restartAvailable ? restartLabel : t('请先重新打开图库启动器以启用重启按钮。')}
         onClick={() => setAction('restart')}>
