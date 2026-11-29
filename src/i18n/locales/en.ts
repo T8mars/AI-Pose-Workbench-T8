@@ -230,6 +230,7 @@ const dict: Record<string, string> = {
   "默认顺序": "Default order",
   "清除筛选": "Clear filters",
   "安全模式会隐藏部分素材。可在页头查看当前设置。": "Safe Mode hides some references. See the header for your current setting.",
+  "T8设计款": "T8 Designs",
   "T8原创": "T8 Original",
   "系统原创": "Workbench original",
   "工作台原创的无人物服装参考。": "Original person-free outfit references by this workbench.",

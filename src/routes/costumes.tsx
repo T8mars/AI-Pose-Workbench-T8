@@ -82,6 +82,8 @@ function CostumesPage() {
   )
 }
 
+const T8_DESIGN_CATEGORY = 't8-design'
+
 function BuiltInCostumes() {
   const { data: costumes } = useSuspenseQuery(costumesQuery)
   const { recipe, toggleCostume, safeMode, requestUnlockNsfw } = useStudio()
@@ -103,29 +105,37 @@ function BuiltInCostumes() {
     [costumes, safeMode, kind, source]
   )
   const hiddenNsfwCount = costumes.filter((x) => (source === 'all' || costumeSourceId(x) === source) && (kind === '全部' || (x.一级分类 || '现实') === kind) && isNsfwCostume(x)).length
-  const activeTag = tag === 'all' || baseCostumes.some((x) => (!activeCategory || x.分类 === activeCategory) && x.标签.includes(tag)) ? tag : 'all'
+  const t8DesignCostumes = useMemo(() => baseCostumes.filter((item) => costumeSourceId(item) === 'system'), [baseCostumes])
+  const categoryCostumes = useMemo(() => {
+    if (activeCategory === T8_DESIGN_CATEGORY) return t8DesignCostumes
+    return activeCategory ? baseCostumes.filter((item) => item.分类 === activeCategory) : baseCostumes
+  }, [activeCategory, baseCostumes, t8DesignCostumes])
+  const activeTag = tag === 'all' || categoryCostumes.some((item) => item.标签?.includes(tag)) ? tag : 'all'
+
+  const selectCategory = (value: string) => {
+    setCategory(value)
+    setTag('all')
+    setShown(60)
+    setViewerIndex(null)
+  }
 
   const categories = useMemo(
     () => [...new Set(baseCostumes.map((x) => x.分类))],
     [baseCostumes]
   )
 
-  const allTags = useMemo(() => {
-    const subset = baseCostumes.filter((x) => !activeCategory || x.分类 === activeCategory)
-    return [...new Set(subset.flatMap((x) => x.标签 || []))]
-  }, [baseCostumes, activeCategory])
+  const allTags = useMemo(() => [...new Set(categoryCostumes.flatMap((item) => item.标签 || []))], [categoryCostumes])
 
   const q = query.trim().toLowerCase()
 
   const filtered = useMemo(() => {
-    const hits = baseCostumes.filter((item) => {
-      if (activeCategory && item.分类 !== activeCategory) return false
+    const hits = categoryCostumes.filter((item) => {
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
       if (q && !`${item.检索} ${costumeSourceId(item) === 'system' ? 'T8原创' : ''} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
       return true
     })
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
-  }, [baseCostumes, activeCategory, activeTag, q, latest])
+  }, [categoryCostumes, activeTag, q, latest])
 
   const viewedItem = viewerIndex !== null ? filtered[viewerIndex] : null
   const currentItem = viewedItem ? selectCostumeView(viewedItem, view.itemId === viewedItem.id ? view.id : 'front') : null
@@ -167,11 +177,8 @@ function BuiltInCostumes() {
       <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
         <button
           type="button"
-          onClick={() => {
-            setCategory('')
-            setTag('all')
-            setShown(60)
-          }}
+          aria-pressed={activeCategory === ''}
+          onClick={() => selectCategory('')}
           className={cn(
             'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
             activeCategory === '' ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground'
@@ -179,6 +186,19 @@ function BuiltInCostumes() {
         >
           {t('全部穿搭')} ({baseCostumes.length})
         </button>
+        {t8DesignCostumes.length > 0 && (
+          <button
+            type="button"
+            aria-pressed={activeCategory === T8_DESIGN_CATEGORY}
+            onClick={() => selectCategory(T8_DESIGN_CATEGORY)}
+            className={cn(
+              'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
+              activeCategory === T8_DESIGN_CATEGORY ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {t('T8设计款')} ({t8DesignCostumes.length})
+          </button>
+        )}
         {categories.map((c) => {
           const cnt = baseCostumes.filter((x) => x.分类 === c).length
           const isNsfw = isNsfwCostumeCategory(c)
@@ -186,11 +206,8 @@ function BuiltInCostumes() {
             <button
               key={c}
               type="button"
-              onClick={() => {
-                setCategory(c)
-                setTag('all')
-                setShown(60)
-              }}
+              aria-pressed={activeCategory === c}
+              onClick={() => selectCategory(c)}
               className={cn(
                 'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
                 activeCategory === c ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground'

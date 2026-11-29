@@ -1,7 +1,22 @@
+import maintainedAssets from '@/api/maintainedAssets.json'
 import type { CostumeItem, PortraitItem, PoseItem, RecipeState } from '@/types/gallery'
 
+// Recipe snapshots can outlive a build; use the current catalog format.
+const editorialLinePaths = new Map(
+  maintainedAssets.pose.map(({ 原图 }) => 原图)
+    .filter(path => /^assets\/system-poses\/img\/t8_editorial_[^/]+\.(?:png|webp)$/.test(path))
+    .map(path => [path.slice(0, path.lastIndexOf('.')), path] as const),
+)
+
+function currentEditorialLinePath(src: string): string {
+  if (!/^\/?assets\/system-poses\/img\/t8_editorial_[^/]+\.(?:png|webp)$/.test(src)) return src
+  const path = editorialLinePaths.get(src.replace(/^\//, '').replace(/\.[^.]+$/, ''))
+  return path ? (src.startsWith('/') ? '/' : '') + path : src
+}
+
 export function referenceImageUrl(src: string): string {
-  return /^(data:|blob:|https?:\/\/|\/)/i.test(src) ? src : `/${src}`
+  const path = currentEditorialLinePath(src)
+  return /^(data:|blob:|https?:\/\/|\/)/i.test(path) ? path : '/' + path
 }
 
 // The same depth layout applies to the synced gallery and the shipped first-party gallery.
@@ -20,7 +35,8 @@ export function poseThumbPath(pose: PoseItem, useDepth = Boolean(pose.useDepth))
 
 export function poseImagePath(pose: PoseItem, useDepth = Boolean(pose.useDepth)): string {
   const raw = pose.原图 || pose.缩略图
-  return pose.source === 'upload' || !useDepth ? raw : depthVariant(raw, 'img')
+  if (pose.source === 'upload') return raw
+  return useDepth ? depthVariant(raw, 'img') : currentEditorialLinePath(raw)
 }
 
 export function uploadedReferences(name: string, url: string, width: number, height: number, bytes: number) {

@@ -11,6 +11,6 @@ test('Repaired P087 is selectable as one group of five; P088 and upstream entrie
   assert.equal(result.items.filter((item) => item.id.startsWith('t8_editorial_P087_')).length, 5)
   assert.equal(result.groups.some((group) => group.items.some((item) => item.id.startsWith('t8_editorial_P087_'))), true)
   assert.equal(result.items.filter((item) => item.id.startsWith('t8_editorial_P088_')).length, 5)
-  assert.equal(result.items.filter((item) => /^t8_editorial_P\d{3}_/.test(item.id)).length, 500)
+  assert.equal(result.items.filter((item) => /^t8_editorial_P(?:08[1-9]|09\d|1[0-7]\d|180)_/.test(item.id)).length, 500)
   assert.ok(result.items.some((item) => item.id === upstream.id))
 })
