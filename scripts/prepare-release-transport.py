@@ -18,7 +18,7 @@ import shutil
 from PIL import Image, ImageChops, ImageStat
 
 
-POSE = r't8_editorial_P(?:08[1-9]|09[0-9]|1[0-9]{2}|2[0-7][0-9]|280)_(?:front|side|diag|low|high)'
+POSE = r't8_editorial_P(?:08[1-9]|09[0-9]|1[0-9]{2}|2[0-8][0-9]|29[0-4])_(?:front|side|diag|low|high)'
 FILES = {
     'line': ('assets/system-poses/img', POSE + r'\.png'),
     'depth': ('assets/system-poses/img/depth', POSE + r'\.webp'),
