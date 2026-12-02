@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises'
 import { createComfyProxy, isComfyProxyPath } from '../server/comfyProxy.mjs'
 import { serveApiProxy } from '../server/proxy.ts'
 import { isGalleryAsset, isGalleryIndex } from './gallery.mjs'
+import { isSystemGalleryAsset } from './gallery-storage.mjs'
 
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -36,7 +37,7 @@ async function sendFile(base, pathname, req, res, localGallery = false) {
   res.writeHead(200, {
     'Content-Type': mime[extname(file).toLowerCase()] || 'application/octet-stream',
     'Content-Length': info.size,
-    'Cache-Control': pathname.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': !isSystemGalleryAsset(pathname) && pathname.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
   })
   if (req.method === 'HEAD') return res.end()
   await pipeline(createReadStream(actual), res)
@@ -80,6 +81,12 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
       }
       if (['setup.html', 'setup.css', 'setup.mjs'].includes(pathname)) {
         return await sendFile(join(bundle, 'electron'), pathname, req, res)
+      }
+      if (gallery.systemRoot && isSystemGalleryAsset(pathname)) {
+        const active = await realpath(resolve(gallery.systemRoot, pathname)).catch(() => '')
+        if (active.startsWith(gallery.systemRoot + sep) && (await stat(active).catch(() => null))?.isFile()) {
+          return await sendFile(gallery.systemRoot, pathname, req, res, true)
+        }
       }
       if (pathname.startsWith('assets/')) return await sendFile(join(bundle, 'dist'), pathname, req, res)
       if (pathname.startsWith('api/') || pathname.startsWith('__desktop/')) return res.writeHead(404).end()

@@ -1,6 +1,7 @@
 const starter = document.querySelector('#starter')
 const sync = document.querySelector('#sync')
 const choose = document.querySelector('#choose')
+const restore = document.querySelector('#restore')
 const status = document.querySelector('#status')
 const progress = document.querySelector('progress')
 const gallery = window.desktopGallery
@@ -19,7 +20,7 @@ async function update() {
     return
   }
   const downloading = result.phase === 'downloading'
-  starter.disabled = sync.disabled = choose.disabled = downloading || choosing
+  restore.disabled = starter.disabled = sync.disabled = choose.disabled = downloading || choosing
   progress.hidden = !downloading
   if (result.total > 0) {
     progress.max = result.total
@@ -42,7 +43,7 @@ async function refresh() {
 starter.addEventListener('click', async () => {
   choiceError = ''
   choosing = true
-  starter.disabled = sync.disabled = choose.disabled = true
+  restore.disabled = starter.disabled = sync.disabled = choose.disabled = true
   try { await gallery.starter(); location.replace('/studio') }
   catch { choiceError = '无法启用随包图库，请稍后重试。'; choosing = false; await refresh() }
 })
@@ -55,9 +56,19 @@ sync.addEventListener('click', async () => {
 })
 choose.addEventListener('click', async () => {
   choiceError = ''
-  choosing = sync.disabled = choose.disabled = true
+  choosing = restore.disabled = sync.disabled = choose.disabled = true
   choiceError = await gallery.choose().catch(() => '无法打开目录选择器，请重试。')
   choosing = false
+  await refresh()
+})
+
+restore.addEventListener('click', async () => {
+  choosing = true
+  choiceError = ''
+  await refresh()
+  const result = await gallery.importBackup().catch(() => ({ error: '无法打开备份导入，请重试。' }))
+  choosing = false
+  choiceError = result?.error || ''
   await refresh()
 })
 

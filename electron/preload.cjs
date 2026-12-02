@@ -6,8 +6,15 @@ if (location.pathname === '/setup.html') {
     sync: () => ipcRenderer.invoke('gallery:sync'),
     choose: () => ipcRenderer.invoke('gallery:choose'),
     starter: () => ipcRenderer.invoke('gallery:starter'),
+    importBackup: () => ipcRenderer.invoke('gallery-storage:import'),
   })
 } else {
+  contextBridge.exposeInMainWorld('desktopGalleryStorage', {
+    status: () => ipcRenderer.invoke('gallery-storage:status'),
+    move: () => ipcRenderer.invoke('gallery-storage:move'),
+    exportBackup: () => ipcRenderer.invoke('gallery-storage:export'),
+    importBackup: () => ipcRenderer.invoke('gallery-storage:import'),
+  })
   contextBridge.exposeInMainWorld('desktopRestart', {
     listen(reserve, release) {
       const onRequest = async (_event, id) => {

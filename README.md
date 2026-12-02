@@ -4,7 +4,7 @@
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.6/AI-Pose-Workbench-T8-2.2.6-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.7/AI-Pose-Workbench-T8-2.2.7-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
 
 > 图库含部分 18+ 参考素材，默认由安全模式隐藏。**代码的 MIT 许可不覆盖图库图片及第三方原始数据**。请先阅读[免责声明与素材说明](DISCLAIMER.md)；上游文件原样保留。
 
@@ -26,7 +26,7 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.6-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.7-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 
@@ -35,6 +35,12 @@
 使用原浏览器启动器（`AI姿势图库.exe` 打开 `http://127.0.0.1:4173`）时，新流程先「下载更新」，校验完成后显示「尚未安装」，再选「安装并重启」。新构建在原地址启用，浏览器 API 配置、自定义图库和历史不会迁移或重置。未确认的提交会阻止重启。选择「稍后安装」不会重复下载；没有浏览器更新包的发行版不会被当作已安装。旧启动器需先有支持新版更新清单的本地运行时。
 
 <p align="center"><img src="docs/screenshots/first-run.webp" width="750" alt="首次启动可同步原版图库或选择现有图库目录"></p>
+
+### 更换内置图库磁盘与备份（Windows 桌面版）
+
+- 进入 **API 配置 → 图库存储** 查看实际位置。选择 **更改图库路径** 后，工作台在所选目录创建一个独立的 T8-Gallery 子目录；先复制并逐文件核对 SHA-256，再切换路径，最后清理校验一致的应用自管旧文件。请在完成前保持工作台运行，并为复制预留空间。
+- 手动指定的外部图库可能还被其他程序使用，因此原目录保留。EXE 中随包的只读图片不会被修改；迁移后可从新位置读取独立副本。
+- **导出图库** 保存 .t8gallery.tar.gz 备份，**导入图库** 校验后恢复到新目录，不覆盖旧图库。新机初始化也可以直接导入。备份只包含内置图库的数据和图片，不含自定义图库、生成历史或 API Key，恢复需要一致的内置目录版本。
 
 ### 2. 配置生图渠道
 

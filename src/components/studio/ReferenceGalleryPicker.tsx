@@ -11,6 +11,7 @@ import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { costumeName, portraitStyle, portraitTitle, poseName, t, term, useLang } from '@/i18n'
 import { LATEST_GALLERY_ORDER, newestCatalogEntries } from '@/lib/galleryRecency'
+import { FAN_COSTUME_CLAIM, FAN_COSTUME_LABEL } from '@/lib/fanCostumePack'
 import { selectCostumeView } from '@/lib/costumeSources'
 import { CUSTOM_REFERENCE_SECTIONS, type ReferenceKind, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
@@ -25,7 +26,7 @@ const SLOTS = [
 const PAGE_SIZE = 36
 
 type GalleryFilter = { query: string; category: string; order: 'catalog' | typeof LATEST_GALLERY_ORDER }
-type GallerySource = 'builtin' | 'custom'
+type GallerySource = 'builtin' | 'custom' | 'fan'
 type GalleryFilterKey = `${ReferenceKind}:${GallerySource}`
 const DEFAULT_FILTER: GalleryFilter = { query: '', category: 'all', order: 'catalog' }
 
@@ -35,17 +36,24 @@ type Entry = (
   | { kind: 'pose'; item: PoseItem }
 ) & { title: string; detail: string; category: string; thumbnail: string; search: string }
 
-export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
+export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGenerate, canGenerate, serial }: {
+  disabled?: boolean
+  openSlot: ReferenceKind | null
+  onOpenSlot: (slot: ReferenceKind | null) => void
+  onGenerate?: () => void
+  canGenerate?: boolean
+  serial?: boolean
+}) {
   const { recipe } = useStudio()
-  const [slot, setSlot] = useState<ReferenceKind>('portrait')
+  const slot = openSlot ?? 'portrait'
   const [sources, setSources] = useState<Record<ReferenceKind, GallerySource>>({ portrait: 'builtin', costume: 'builtin', pose: 'builtin' })
   const [filters, setFilters] = useState<Partial<Record<GalleryFilterKey, GalleryFilter>>>({})
   const source = sources[slot]
   const filterKey: GalleryFilterKey = `${slot}:${source}`
   const selected = SLOTS.filter(({ kind }) => recipe[kind]).length
   return (
-    <Dialog onOpenChange={(open) => {
-      if (open) setSlot(SLOTS.find(({ kind }) => !recipe[kind])?.kind ?? 'portrait')
+    <Dialog open={openSlot !== null} onOpenChange={(open) => {
+      onOpenSlot(open ? (SLOTS.find(({ kind }) => !recipe[kind])?.kind ?? 'portrait') : null)
     }}>
       <DialogTrigger asChild>
         <Button type="button" size="sm" className="h-8 gap-1.5 px-2.5 text-xs" disabled={disabled}>
@@ -62,7 +70,7 @@ export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
             <DialogDescription className="mt-1 text-xs">{t('点击图片填入对应的配方槽位。')}</DialogDescription>
           </div>
         </div>
-        <Tabs.Root value={slot} onValueChange={(value) => setSlot(value as ReferenceKind)} className="flex min-h-0 flex-1 flex-col">
+        <Tabs.Root value={slot} onValueChange={(value) => onOpenSlot(value as ReferenceKind)} className="flex min-h-0 flex-1 flex-col">
           <Tabs.List aria-label={t('素材类型')} className="mx-4 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-muted p-1 sm:mx-6">
             {SLOTS.map(({ kind, label, icon: Icon }) => (
               <Tabs.Trigger key={kind} value={kind}
@@ -81,7 +89,12 @@ export function ReferenceGalleryPicker({ disabled }: { disabled?: boolean }) {
         </Tabs.Root>
         <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
           <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{t('已选参考 {n}/3', { n: selected })}</span>
-          <DialogClose asChild><Button size="sm" className="min-w-20">{t('完成')}</Button></DialogClose>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <DialogClose asChild><Button type="button" size="sm" variant="outline" className="min-w-16">{t('完成')}</Button></DialogClose>
+            {onGenerate && <DialogClose asChild><Button type="button" size="sm" disabled={!canGenerate} onClick={onGenerate}>
+              {t(serial ? '完成并开始循环' : '完成并生成')}
+            </Button></DialogClose>}
+          </div>
         </div>
       </DialogContent>
     </Dialog>
@@ -95,14 +108,15 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
   onSource: (source: GallerySource) => void
   onFilter: (patch: Partial<GalleryFilter>) => void
 }) {
-  const { recipe, safeMode, poseDepthMode, customFaces, customCostumes, customPoses, setPortrait, setCostume, setPose } = useStudio()
+  const { recipe, safeMode, poseDepthMode, customFaces, customCostumes, customPoses, fanCostumes, setPortrait, setCostume, setPose } = useStudio()
   const lang = useLang()
   const custom = source === 'custom'
+  const fan = source === 'fan'
   const { query, category: savedCategory, order } = filter
   const [shown, setShown] = useState(PAGE_SIZE)
   const scroll = useRef<HTMLDivElement>(null)
   const portraits = useQuery({ ...portraitsQuery, enabled: slot === 'portrait' && !custom })
-  const costumes = useQuery({ ...costumesQuery, enabled: slot === 'costume' && !custom })
+  const costumes = useQuery({ ...costumesQuery, enabled: slot === 'costume' && !custom && !fan })
   const poses = useQuery({ ...posesQuery, enabled: slot === 'pose' && !custom })
   const remote = { portrait: portraits, costume: costumes, pose: poses }[slot]
   const local = { portrait: customFaces, costume: customCostumes, pose: customPoses }[slot]
@@ -111,7 +125,7 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       kind: 'portrait', item, title: portraitTitle(item), detail: item.发长 ? term(item.发长) : '',
       category: item.发长, thumbnail: item.缩略图, search: item.检索 + ' ' + portraitStyle(item),
     }))
-    if (slot === 'costume') return (custom ? customCostumes.items : costumes.data ?? []).filter((item) => !safeMode || !isNsfwCostume(item)).map((item) => ({
+    if (slot === 'costume') return (custom ? customCostumes.items : fan ? fanCostumes.items : costumes.data ?? []).filter((item) => !safeMode || !isNsfwCostume(item)).map((item) => ({
       kind: 'costume', item, title: costumeName(item), detail: custom ? '' : term(item.分类),
       category: item.分类, thumbnail: item.缩略图, search: [item.关键词, item.来源, ...(item.标签 || []).map(term)].filter(Boolean).join(' '),
     }))
@@ -119,7 +133,7 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       kind: 'pose', item, title: poseName(item), detail: [item.姿势编号, item.角度 && term(item.角度)].filter(Boolean).join(' · '),
       category: item.分类, thumbnail: poseThumbPath(item, poseDepthMode), search: [item.检索, item.体系, term(item.体系)].join(' '),
     }))
-  }, [slot, custom, customFaces.items, customCostumes.items, customPoses.items, portraits.data, costumes.data, poses.data, safeMode, poseDepthMode])
+  }, [slot, custom, fan, fanCostumes.items, customFaces.items, customCostumes.items, customPoses.items, portraits.data, costumes.data, poses.data, safeMode, poseDepthMode])
 
   const categories = useMemo(() => custom ? [] : [...new Set(entries.map((entry) => entry.category).filter(Boolean))], [entries, custom])
   // A saved class may be hidden by Safe Mode or no longer exist. Never echo it in the selector.
@@ -131,8 +145,8 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized)))
     return !custom && order === LATEST_GALLERY_ORDER ? newestCatalogEntries(filtered) : filtered
   }, [entries, category, lang, normalized, custom, order])
-  const pending = custom ? !local.ready && !local.error : remote.isPending
-  const failed = custom ? local.error : remote.isError ? t('图库加载失败') : ''
+  const pending = fan ? !fanCostumes.ready : custom ? !local.ready && !local.error : remote.isPending
+  const failed = fan ? '' : custom ? local.error : remote.isError ? t('图库加载失败') : ''
 
   function resetScroll() {
     setShown(PAGE_SIZE)
@@ -155,7 +169,9 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       <ReferenceLibrarySwitcher custom={custom} count={local.items.length} label={t(CUSTOM_REFERENCE_SECTIONS[slot])} onChange={(value) => {
         onSource(value ? 'custom' : 'builtin')
         resetScroll()
-      }} />
+      }} extra={slot === 'costume' ? { label: t(FAN_COSTUME_LABEL), count: fanCostumes.items.length, active: fan, onClick: () => {
+        onSource('fan'); resetScroll()
+      } } : undefined} />
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <div className="relative min-w-0 flex-1">
           <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -196,6 +212,8 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       </div> : matches.length === 0 ? (
         <div className="space-y-2">
           <EmptyState icon={ImagesIcon} title={custom && !query.trim() ? t('暂无自定义素材') : t('没有找到匹配的素材')} />
+          {fan && fanCostumes.ready && !fanCostumes.failed && !fanCostumes.items.length &&
+            <p className="text-center text-sm font-medium">{FAN_COSTUME_CLAIM}</p>}
           {!custom && safeMode && slot !== 'portrait' && <p className="text-center text-xs text-muted-foreground">{t('安全模式会隐藏部分素材。可在页头查看当前设置。')}</p>}
         </div>
       ) : <>

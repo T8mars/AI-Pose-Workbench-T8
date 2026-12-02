@@ -8,6 +8,7 @@ import {
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  PackageOpenIcon,
   PlusIcon,
   RotateCcwIcon,
   SearchIcon,
@@ -32,6 +33,7 @@ import { COSTUME_SOURCES, SHISEI_SOURCE_URLS, costumeSourceId, selectCostumeView
 import { CHARADB_NOTICE_URL } from '@/lib/charadb'
 import { useStudio } from '@/store/studioStore'
 import type { CostumeItem } from '@/types/gallery'
+import { FAN_COSTUME_CLAIM, FAN_COSTUME_LABEL } from '@/lib/fanCostumePack'
 import { costumeName, localSearchText, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/costumes')({
@@ -67,25 +69,66 @@ function CostumeThumbnail({ item, onOpen, picked, onToggle }: { item: CostumeIte
 }
 
 function CostumesPage() {
-  const [custom, setCustom] = useState(false)
-  const { recipe, customCostumes, toggleCostume, setCostume } = useStudio()
+  const [library, setLibrary] = useState<'builtin' | 'custom' | 'fan'>('builtin')
+  const { recipe, customCostumes, fanCostumes, toggleCostume, setCostume } = useStudio()
   const label = t(CUSTOM_REFERENCE_SECTIONS.costume)
+  const zip = useRef<HTMLInputElement>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null)
+  const inFlight = useRef(false)
+
+  async function importPack(file: File | undefined) {
+    if (!file || inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    setMessage(null)
+    try {
+      const count = await fanCostumes.importZip(file)
+      setLibrary('fan')
+      setMessage({ error: false, text: count ? t('已导入 {n} 套粉丝套装', { n: count }) : t('此套装包已导入，不会重复添加。') })
+    } catch {
+      setMessage({ error: true, text: t('导入失败：请检查是否为有效的 T8 套装 ZIP，原图库未改动。') })
+    } finally { setBusy(false); inFlight.current = false }
+  }
 
   return (
     <>
       <PageHeader title={t('服装穿搭库')}
-        actions={<CustomReferenceUpload label={t('上传服装')} ready={customCostumes.ready} upload={customCostumes.upload} onOpen={() => setCustom(true)} />} />
-      <ReferenceLibrarySwitcher custom={custom} count={customCostumes.items.length} label={label} onChange={setCustom} />
-      {custom ? <CustomReferenceGrid title={label} {...customCostumes} selectedId={recipe.costume?.id}
-        itemName={costumeName} toggle={toggleCostume} onRemoved={(id) => { if (recipe.costume?.id === id) setCostume(null) }} /> : <BuiltInCostumes />}
+        actions={<div className="flex flex-wrap gap-2">
+          <CustomReferenceUpload label={t('上传服装')} ready={customCostumes.ready} upload={customCostumes.upload} onOpen={() => setLibrary('custom')} />
+          <input data-testid="fan-zip-input" hidden ref={zip} type="file" accept=".zip,application/zip" onChange={event => {
+            const file = event.target.files?.[0]
+            event.target.value = ''
+            void importPack(file)
+          }} />
+          <Button variant="outline" size="sm" disabled={!fanCostumes.ready || busy} onClick={() => zip.current?.click()}>
+            <PackageOpenIcon />{busy ? t('正在校验套装包…') : t('导入套装 ZIP')}
+          </Button>
+        </div>} />
+      <ReferenceLibrarySwitcher custom={library === 'custom'} count={customCostumes.items.length} label={label}
+        onChange={custom => setLibrary(custom ? 'custom' : 'builtin')}
+        extra={{ label: t(FAN_COSTUME_LABEL), count: fanCostumes.items.length, active: library === 'fan', onClick: () => setLibrary('fan') }} />
+      {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{message.text}</p>}
+      {library === 'fan' && <div className="text-sm text-muted-foreground">
+        <p>{t('粉丝套装只保存在当前设备的浏览器或客户端中，不写入内置图库。')}</p>
+        {fanCostumes.failed && !fanCostumes.items.length && <p role="alert">{t('未能读取本地套装，可用 ZIP 重新导入。')}</p>}
+        {fanCostumes.ready && !fanCostumes.failed && !fanCostumes.items.length && <div className="mt-2 space-y-1">
+          <p className="font-medium text-foreground">{FAN_COSTUME_CLAIM}</p>
+          <p>{t('选择「导入套装 ZIP」，选中压缩包即可导入，无需解压。')}</p>
+        </div>}
+      </div>}
+      {library === 'custom' ? <CustomReferenceGrid title={label} {...customCostumes} selectedId={recipe.costume?.id}
+        itemName={costumeName} toggle={toggleCostume} onRemoved={(id) => { if (recipe.costume?.id === id) setCostume(null) }} />
+        : <CostumeCatalog key={library} fanItems={library === 'fan' ? fanCostumes.items : undefined} />}
     </>
   )
 }
 
 const T8_DESIGN_CATEGORY = 't8-design'
 
-function BuiltInCostumes() {
-  const { data: costumes } = useSuspenseQuery(costumesQuery)
+function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
+  const { data: builtinCostumes } = useSuspenseQuery(costumesQuery)
+  const costumes = fanItems ?? builtinCostumes
   const { recipe, toggleCostume, safeMode, requestUnlockNsfw } = useStudio()
 
   const [source, setSource] = useState('all')
@@ -164,15 +207,15 @@ function BuiltInCostumes() {
           ))}
           <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewerIndex(null); setShown(60) }} />
         </div>
-        <Select value={source} onValueChange={(value) => { setSource(value); setCategory(''); setTag('all'); setShown(60); setViewerIndex(null) }}>
+        {!fanItems && <Select value={source} onValueChange={(value) => { setSource(value); setCategory(''); setTag('all'); setShown(60); setViewerIndex(null) }}>
           <SelectTrigger aria-label={t('服装来源')} className="w-56"><SelectValue placeholder={t('全部来源')} /></SelectTrigger>
           <SelectContent><SelectItem value="all">{t('全部来源')}</SelectItem>{COSTUME_SOURCES.map((entry) => <SelectItem key={entry.id} value={entry.id}>{t(entry.label)}</SelectItem>)}</SelectContent>
-        </Select>
+        </Select>}
       </div>
 
-      <div className="space-y-1 text-xs text-muted-foreground">
+      {!fanItems && <div className="space-y-1 text-xs text-muted-foreground">
         {COSTUME_SOURCES.filter((entry) => (source === 'all' || source === entry.id) && (kind === '全部' || (['gia-anime', 'charadb'].includes(entry.id) ? '二次元' : '现实') === kind)).map((entry) => <p key={entry.id}>{entry.url ? <a href={entry.url} target="_blank" rel="noopener noreferrer" className="underline">{t(entry.label)}</a> : t(entry.label)}{t('：')}{t(entry.notice)}</p>)}
-      </div>
+      </div>}
       {/* 分类筛选药丸 */}
       <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
         <button

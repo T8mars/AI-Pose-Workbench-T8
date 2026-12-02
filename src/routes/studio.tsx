@@ -33,6 +33,7 @@ import {
   LoaderCircleIcon,
   PersonStandingIcon,
   ScanSearchIcon,
+  SearchIcon,
   RotateCcwIcon,
   ShirtIcon,
   SlidersHorizontalIcon,
@@ -42,7 +43,7 @@ import {
 } from 'lucide-react'
 import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
-import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
+import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { Field, Section } from '@/components/common/FormSection'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { WorkflowParameters } from '@/components/studio/WorkflowParameters'
@@ -75,7 +76,7 @@ import {
 import { poseImagePath, poseThumbPath, referenceImageUrl, uploadedReferences } from '@/lib/recipeImages'
 import { useStudio } from '@/store/studioStore'
 import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
-import type { RandomScope, ReferenceSlot } from '@/lib/randomRecipe'
+import { planSerialRecipes, REFERENCE_SLOTS, SERIAL_ROUNDS, SerialPoolTooSmall, type RandomScope, type ReferenceSlot } from '@/lib/randomRecipe'
 import { selectCostumeView } from '@/lib/costumeSources'
 import type {
   ComfyUiParams,
@@ -102,7 +103,7 @@ export const Route = createFileRoute('/studio')({
 function StudioPage() {
   const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
-    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch,
+    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, safeMode, poseDepthMode,
     recipe,
     apiConfig,
     history,
@@ -136,6 +137,13 @@ function StudioPage() {
   } = useStudio()
   const [comparisonResult, setComparisonResult] = useState<GenerationHistoryItem | null>(null)
   const [batchCount, setBatchCount] = useState<number>(1)
+  const [openGallerySlot, setOpenGallerySlot] = useState<ReferenceSlot | null>(null)
+  const [serialMode, setSerialMode] = useState(false)
+  const [serialRounds, setSerialRounds] = useState<number>(3)
+  const [serialSlots, setSerialSlots] = useState<Record<ReferenceSlot, boolean>>({ portrait: false, costume: false, pose: true })
+  const [serialPlanning, setSerialPlanning] = useState(false)
+  const serialPlanningRef = useRef(false)
+  const slotLabels: Record<ReferenceSlot, string> = { portrait: '人像', costume: '服装', pose: '姿势' }
   const previewResult = history.find((item) => item.imageUrl === previewUrl)
   const qc = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -151,6 +159,10 @@ function StudioPage() {
 
   const activeProvider = apiConfig.activeProvider
   const useBatch = isBatchProvider(activeProvider)
+  const canSerial = isRunningHubProvider(activeProvider)
+  const serial = canSerial && serialMode
+  const serialReady = !serial || (!activeTask && REFERENCE_SLOTS.some(slot => serialSlots[slot]) &&
+    REFERENCE_SLOTS.every(slot => !serialSlots[slot] || Boolean(recipe[slot])))
   const legacyRunningHub = isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)
   const hasQueuedBatch = seedanceBatch.batches.some(batchHasPending)
   const showBatch = (!activeTask || legacyRunningHub) && (useBatch || hasQueuedBatch) && (seedanceBatch.batches.length > 0 || seedanceBatch.error)
@@ -328,7 +340,7 @@ function StudioPage() {
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
   const cp = apiConfig.comfyuiParams
-  const preflight = generationPreflight(apiConfig, recipe, prompt, batchCount, activeProvider === 'comfyui' ? {
+  const preflight = generationPreflight(apiConfig, recipe, prompt, serial ? 1 : batchCount, activeProvider === 'comfyui' ? {
     invalid: !parsedComfyNodes.valid,
     count: [recipe.portrait && cp.portraitNodeId, recipe.costume && cp.costumeNodeId, recipe.pose && cp.poseNodeId,
       hasStitchRefs && cp.stitchedNodeId].filter((id) => id && id !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === id)).length +
@@ -340,7 +352,7 @@ function StudioPage() {
     ? { provider: activeProvider, refs: requestReferencePlan(recipe, activeProvider === 'seedance' && apiConfig.sendStitchedSheet) } : undefined
   const validAnchor = customPrompt !== null && promptAnchor?.text === customPrompt ? promptAnchor : undefined
   const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null ||
-    (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating)
+    (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating) || serialPlanning
 
 
   const processFiles = async (files: File[]) => {
@@ -413,6 +425,10 @@ function StudioPage() {
     <Button type="button" variant="outline" className="min-h-11" disabled={uploadingSlot !== null || randomizingSlot !== null} onClick={() => void handleRandomSlot(slot)} aria-label={t('{label}换一个', { label: t(label) })}>
       {randomizingSlot === slot ? <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" /> : <DicesIcon className="size-4" />}{t('换一个')}
     </Button>
+    <Button type="button" variant="outline" className="min-h-11" disabled={uploadingSlot !== null || randomizingSlot !== null}
+      onClick={() => setOpenGallerySlot(slot)} aria-label={t('浏览{label}图库', { label: t(label) })}>
+      <SearchIcon className="size-4" />{t('浏览图库')}
+    </Button>
   </div>
 
   const handleUploadFiles = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -449,6 +465,33 @@ function StudioPage() {
     }
   }
 
+  const startSerial = async () => {
+    if (!serialReady || serialPlanningRef.current) return
+    serialPlanningRef.current = true
+    setSerialPlanning(true)
+    try {
+      const [poses, costumes, portraits] = await Promise.all([
+        serialSlots.pose ? qc.ensureQueryData(posesQuery).then(data => data.items) : [],
+        serialSlots.costume ? qc.ensureQueryData(costumesQuery) : [],
+        serialSlots.portrait ? qc.ensureQueryData(portraitsQuery) : [],
+      ])
+      const scopes = Object.fromEntries(REFERENCE_SLOTS.filter(slot => serialSlots[slot]).map(slot => [slot, randomScopes[slot]]))
+      const recipes = planSerialRecipes(recipe, serialRounds, scopes, {
+        portraits, costumes: costumes.filter(item => !safeMode || !isNsfwCostume(item)),
+        poses: poses.filter(item => !safeMode || !isNsfwPose(item)),
+      }, recipe.pose?.useDepth ?? poseDepthMode)
+      await seedanceBatch.drive({ serial: recipes.map(next => ({
+        recipe: next, prompt: customPrompt ?? buildRecipePrompt(next, apiConfig.stylePreset),
+      })) })
+    } catch (failure) {
+      if (failure instanceof SerialPoolTooSmall) toast.error(t('{label}只有 {n} 个可替换项，请减少轮数或扩大换样范围。', { label: t(slotLabels[failure.slot]), n: failure.count }))
+      else toast.error(t('无法准备循环生成'))
+    } finally {
+      serialPlanningRef.current = false
+      setSerialPlanning(false)
+    }
+  }
+
   const handleGenerate = (hold = false) => {
     if (activeProvider === 'comfyui') {
       const cp = apiConfig.comfyuiParams
@@ -465,6 +508,7 @@ function StudioPage() {
     const issue = hold ? generationPreflight(apiConfig, recipe, prompt, batchCount, undefined, { requireKey: false }).issue : preflight.issue
     if (issue) { toast.error(t(issue)); return }
     if (!useBatch) { void startGeneration(prompt); return }
+    if (serial && !hold) { void startSerial(); return }
     void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt, hold } })
   }
 
@@ -517,7 +561,10 @@ function StudioPage() {
                   className="hidden"
                   onChange={handleUploadFiles}
                 />
-                <ReferenceGalleryPicker disabled={uploadingSlot !== null || randomizingSlot !== null} />
+                <ReferenceGalleryPicker disabled={uploadingSlot !== null || randomizingSlot !== null}
+                  openSlot={openGallerySlot} onOpenSlot={setOpenGallerySlot}
+                  canGenerate={!batchControlsDisabled && serialReady && !missingReferences.length && !preflight.issue && (!useBatch || !seedanceBatch.submissionPaused)}
+                  onGenerate={() => handleGenerate()} serial={serial} />
                 <Button
                   variant="outline"
                   size="sm"
@@ -1543,7 +1590,31 @@ function StudioPage() {
               className="bg-background font-mono text-xs leading-relaxed"
             />
 
-            {useBatch && <Field label={t('出图数量')}>
+            {canSerial && <div className="space-y-3 rounded-lg border bg-background px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="rh-serial-mode" className="text-sm font-medium">{t('循环生成（单并发）')}</label>
+                <Switch id="rh-serial-mode" checked={serial} onCheckedChange={setSerialMode} disabled={serialPlanning} />
+              </div>
+              {serial && <>
+                <p className="text-xs text-muted-foreground">{t('第 1 轮用当前配方；每张出图并保存后再提交下一张。换样沿用各槽的同类／全部设置。')}</p>
+                {customPrompt !== null && <p className="text-xs text-muted-foreground">{t('自定义提示词原样保留，若写死了人物、服装或动作，请先检查。')}</p>}
+                <Field label={t('循环轮数')}>
+                  <Select value={String(serialRounds)} onValueChange={value => setSerialRounds(Number(value))}>
+                    <SelectTrigger aria-label={t('循环轮数')} className="w-24"><SelectValue /></SelectTrigger>
+                    <SelectContent>{SERIAL_ROUNDS.map(n => <SelectItem key={n} value={String(n)}>{n}</SelectItem>)}</SelectContent>
+                  </Select>
+                </Field>
+                <div role="group" aria-label={t('每轮换样')} className="flex flex-wrap gap-3 text-xs">
+                  {REFERENCE_SLOTS.map(slot => <label key={slot} className="inline-flex items-center gap-1.5">
+                    <input type="checkbox" checked={serialSlots[slot]} disabled={!recipe[slot] && !serialSlots[slot]}
+                      onChange={event => { const checked = event.target.checked; setSerialSlots(current => ({ ...current, [slot]: checked })) }} />
+                    {t(slotLabels[slot])} · {t(randomScopes[slot] === 'similar' ? '同类' : '全部')}
+                  </label>)}
+                </div>
+                {!serialReady && <p className="text-xs text-destructive">{t('请先选好要换样的参考，并确认没有旧任务正在跟踪。')}</p>}
+              </>}
+            </div>}
+            {useBatch && !serial && <Field label={t('出图数量')}>
               <div role="group" aria-label={t('出图数量')} className="grid grid-cols-4 gap-1">
                 {BATCH_COUNTS.map((count) => <Button key={count} type="button" size="sm"
                   variant={batchCount === count ? 'default' : 'outline'} aria-pressed={batchCount === count}
@@ -1552,9 +1623,10 @@ function StudioPage() {
             </Field>}
             <div role="region" aria-label={t('生成前检查')} className="space-y-1 rounded-lg border bg-background px-3 py-2 text-xs">
               <p className="break-words font-medium">{t('生成前检查')} · {t(providerMeta.name)} · {preflightModel}</p>
-              <p className="text-muted-foreground">{t('本次提交 {tasks} 个任务 · 每个任务 {refs} 张参考图 · 输出 {size}', {
-                tasks: preflight.submissions, refs: preflight.references, size: t(preflight.size),
-              })}</p>
+              <p className="text-muted-foreground">{serial ? t('共 {n} 轮，每次只提交 1 个任务', { n: serialRounds })
+                : t('本次提交 {tasks} 个任务 · 每个任务 {refs} 张参考图 · 输出 {size}', {
+                  tasks: preflight.submissions, refs: preflight.references, size: t(preflight.size),
+                })}</p>
               {preflight.issue && <p className="text-destructive">{t(preflight.issue)}</p>}
               {missingReferences.length > 0 && <p className="text-destructive">{t('待补参考图：{list}', { list: missingReferences.map((label) => t(label)).join(t('、')) })}</p>}
               {currentReferenceAnchor && <RequestReferenceList refs={currentReferenceAnchor.refs}
@@ -1566,23 +1638,24 @@ function StudioPage() {
             <div className={useBatch ? 'grid gap-2 sm:grid-cols-[1fr_auto]' : ''}>
             <Button
               onClick={() => handleGenerate()}
-              disabled={batchControlsDisabled || (useBatch && seedanceBatch.submissionPaused)}
+              disabled={batchControlsDisabled || !serialReady || (useBatch && seedanceBatch.submissionPaused)}
               className="h-11 w-full text-sm font-semibold"
             >
-              {(useBatch ? savingBatch : isGenerating) ? (
+              {(useBatch ? savingBatch || serialPlanning : isGenerating) ? (
                 <>
                   <LoaderCircleIcon className="size-4 animate-spin" />
-                  {savingBatch ? t('正在添加批次…') : t('生成中…')}
+                  {savingBatch || serialPlanning ? t('正在添加批次…') : t('生成中…')}
                 </>
               ) : (
                 <>
                   <SparklesIcon className="size-4" />
-                  {useBatch && hasQueuedBatch ? t('追加生成 · {n} 张', { n: batchCount })
+                  {serial ? t('开始循环 · {n} 轮', { n: serialRounds })
+                    : useBatch && hasQueuedBatch ? t('追加生成 · {n} 张', { n: batchCount })
                     : useBatch && batchCount > 1 ? t('生成 {n} 张', { n: batchCount }) : t('生成角色图')}
                 </>
               )}
             </Button>
-            {useBatch && <Button type="button" variant="outline" className="h-11" disabled={batchControlsDisabled} onClick={() => handleGenerate(true)}>
+            {useBatch && !serial && <Button type="button" variant="outline" className="h-11" disabled={batchControlsDisabled} onClick={() => handleGenerate(true)}>
               {t('保存为待提交')}
             </Button>}
             </div>

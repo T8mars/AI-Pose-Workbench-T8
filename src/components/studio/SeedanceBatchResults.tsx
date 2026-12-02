@@ -12,7 +12,7 @@ import { t } from '@/i18n'
 import { toast } from '@/lib/notifications'
 import type { useSeedanceBatch } from '@/store/useSeedanceBatch'
 import type { GenerationHistoryItem } from '@/types/gallery'
-import { batchProvider, isRunningHubCapacityHold, type SeedanceBatch } from '@/lib/seedanceBatch'
+import { batchProvider, isRunningHubCapacityHold, serialHead, type SeedanceBatch } from '@/lib/seedanceBatch'
 import { requestReferencePlan } from '@/lib/requestReferences'
 import { RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { PROVIDER_META } from '@/services/aiGenerator'
@@ -100,7 +100,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
   const results = batch.items.map((item) => history.find((entry) => entry.id === item.resultId))
   const resultCount = results.filter(Boolean).length
   const retainedCount = batchArchiveSelection(results, true).length
-  const refs = requestReferencePlan(batch.snapshot.recipe, provider === 'seedance' && batch.snapshot.settings.sendStitchedSheet)
+  const head = batch.serial ? serialHead(batch) : undefined
+  const hasQueuedRounds = batch.serial && batch.items.some(item => item.status === 'queued' || item.status === 'preparing')
   useEffect(() => {
     if (targetItem) document.getElementById('studio-task-' + targetItem)?.scrollIntoView({ block: 'nearest' })
   }, [targetItem, batch.id])
@@ -139,9 +140,23 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
         <span className="max-w-full truncate font-mono text-xs text-muted-foreground" title={model || modelLabel}>{modelLabel}</span>
         <time className="text-xs text-muted-foreground tabular-nums" dateTime={new Date(batch.createdAt).toISOString()}>{new Date(batch.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       </div>
+      {batch.serial && <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 p-2 text-xs">
+        <span className="font-medium">{t('循环生成（单并发）')}</span>
+        <span className="text-muted-foreground">{t(head && ['failed', 'unknown', 'attention'].includes(head.status)
+          ? '循环已暂停；先处理当前轮，不会自动重试或跳过。'
+          : '上一张出图并保存后，才发送下一轮。')}</span>
+        {head?.status === 'queued' && !busy && <Button type="button" size="sm" variant="outline" disabled={submissionPaused}
+          onClick={() => void drive({ resumeSerial: batch.id })}>{t('继续循环')}</Button>}
+        {hasQueuedRounds && <Button type="button" size="sm" variant="outline"
+          onClick={() => { if (window.confirm(t('结束循环只取消未提交的轮次，已提交的任务继续跟踪。'))) void drive({ stopSerial: batch.id }) }}>
+          {t('结束循环')}
+        </Button>}
+      </div>}
       <ol className={batch.items.length === 1 ? 'grid gap-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2'}>
         {batch.items.map((item, index) => {
           const result = results[index]
+          const snapshot = item.variant?.snapshot ?? batch.snapshot
+          const refs = requestReferencePlan(snapshot.recipe, provider === 'seedance' && snapshot.settings.sendStitchedSheet)
           const live = busy && (item.status === 'running' || item.status === 'preparing' || item.status === 'submitting')
           const actionLabel = item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
           const capacityHold = isRunningHubCapacityHold(item)
@@ -159,6 +174,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                 </label> : <span className="font-medium tabular-nums">#{index + 1}</span>}
                 <span className={needsAttention || item.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{t(actionLabel)}</span>
               </div>
+              {batch.serial && <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">{item.variant?.summary ?? batch.summary}</p>}
               {result ? <>
                 <button type="button" aria-label={t('放大生成结果')} className="block aspect-[4/5] w-full cursor-zoom-in bg-muted" onClick={() => zoom(result.imageUrl)}>
                   <img src={result.imageUrl} alt={t('生成结果') + ' ' + (index + 1)} className="size-full object-contain" />

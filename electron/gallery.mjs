@@ -1,9 +1,13 @@
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join } from 'node:path'
 import { Readable, Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { x as extractTar } from 'tar'
 import { GALLERY_REVISION } from '../scripts/gallery-source.mjs'
+
+import {
+  discardStage, extractArchive, inspectSnapshot, makeStage, removeVerifiedSource, saveArchive, snapshot,
+} from './gallery-storage.mjs'
 
 const archive = 'https://codeload.github.com/anhao/ai-pose-gallery-zh/tar.gz/' + GALLERY_REVISION
 const indexes = [
@@ -38,11 +42,13 @@ async function validateGallery(dir) {
   return root
 }
 
-export function createGallery(profile, fetchArchive) {
+export function createGallery(profile, fetchArchive, { bundled, catalog = GALLERY_REVISION } = {}) {
   const builtIn = join(profile, 'gallery-' + GALLERY_REVISION.slice(0, 12))
   const pointer = join(profile, 'gallery-directory.json')
   const starterFlag = join(profile, 'gallery-starter.json')
   let root
+  let managed
+  let systemRoot
   let starter = false
   let state = { phase: 'missing', received: 0, total: 0 }
   const exists = (name) => stat(name).then(() => true, e => {
@@ -58,6 +64,24 @@ export function createGallery(profile, fetchArchive) {
       return undefined
     })
     if (saved !== undefined) priorProblem = true
+    if (saved?.format === 1 && typeof saved.path === 'string' && isAbsolute(saved.path) &&
+        /^T8-Gallery-[A-Za-z0-9]+$/.test(basename(saved.path)) && ['starter', 'full'].includes(saved.mode)) {
+      const found = await realpath(saved.path).then(async actual =>
+        actual === saved.path && (await lstat(join(actual, 't8-gallery-manifest.json'))).isFile() ? actual : undefined
+      ).catch(() => undefined)
+      if (found) {
+        root = saved.mode === 'full' ? await validateGallery(found).catch(() => undefined) : undefined
+        if (root || saved.mode === 'starter') {
+          managed = saved
+          if (saved.catalog === catalog) systemRoot = found
+          starter = !root
+          state.phase = 'ready'
+          return
+        }
+      }
+      // A disconnected drive must never be treated as a deletion request.
+      if (saved.mode === 'starter') starter = true
+    }
     for (const candidate of [typeof saved === 'string' && saved, builtIn].filter(Boolean)) {
       root = await validateGallery(candidate).catch(() => undefined)
       if (root) {
@@ -67,7 +91,7 @@ export function createGallery(profile, fetchArchive) {
       if (await exists(candidate).catch(() => true)) priorProblem = true
     }
     state.phase = priorProblem ? 'corrupt' : 'missing'
-    starter = await readFile(starterFlag, 'utf8').then(value => value === 'true').catch(() => false)
+    starter ||= await readFile(starterFlag, 'utf8').then(value => value === 'true').catch(() => false)
   }
 
   async function useStarter() {
@@ -83,6 +107,7 @@ export function createGallery(profile, fetchArchive) {
     const selected = await validateGallery(directory)
     await writeFile(pointer, JSON.stringify(selected), 'utf8')
     root = selected
+    managed = systemRoot = undefined
     state.phase = 'ready'
   }
 
@@ -139,8 +164,89 @@ export function createGallery(profile, fetchArchive) {
     }).finally(() => { operation = undefined })
   }
 
+  function runStorage(task) {
+    if (operation) throw new Error('已有图库操作正在进行，请稍候')
+    operation = Promise.resolve().then(task).finally(() => { operation = undefined })
+    return operation
+  }
+
+  function storageStatus() {
+    const legacyOwned = root && dirname(root).toLowerCase() === profile.toLowerCase()
+      && (basename(root) === basename(builtIn) || /^gallery-download-[A-Za-z0-9]+$/.test(basename(root)))
+    return {
+      path: root || systemRoot || null, mode: root ? 'full' : starter ? 'starter' : 'setup',
+      bundled: !systemRoot, canCleanSource: Boolean(legacyOwned || managed && (systemRoot || root)),
+    }
+  }
+
+  async function activate(stage, mode) {
+    const nextRoot = mode === 'full' ? await validateGallery(stage) : undefined
+    const record = { format: 1, path: stage, mode, catalog }
+    await mkdir(profile, { recursive: true })
+    const scratch = await mkdtemp(join(profile, 'gallery-pointer-'))
+    const pending = join(scratch, 'pointer.json')
+    try {
+      await writeFile(pending, JSON.stringify(record), { flag: 'wx', flush: true })
+      await rename(pending, pointer)
+    } finally {
+      await rm(pending, { force: true }).catch(() => {})
+      await rmdir(scratch).catch(() => {})
+    }
+    managed = record
+    systemRoot = stage
+    root = nextRoot
+    starter = !root
+    state.phase = 'ready'
+  }
+
+  function move(parent) {
+    return runStorage(async () => {
+      if (!root && !starter) throw new Error('请先启用图库，或从备份导入')
+      const before = storageStatus()
+      const old = root || systemRoot
+      const copiedSystem = Boolean(systemRoot)
+      const stage = await makeStage(parent, [root, systemRoot, managed?.path, bundled])
+      try {
+        const manifest = await snapshot(stage, root, systemRoot || bundled, catalog)
+        await activate(stage, manifest.mode)
+        const cleanup = old && before.canCleanSource ? await removeVerifiedSource(old, manifest, copiedSystem) : undefined
+        return { ...storageStatus(), oldPath: old || null, oldRemoved: !!cleanup?.removed, oldRetained: Boolean(old && !cleanup?.removed) }
+      } finally {
+        if (systemRoot !== stage) await discardStage(stage).catch(() => {})
+      }
+    })
+  }
+
+  function exportBackup(destination) {
+    return runStorage(async () => {
+      if (!root && !starter) throw new Error('请先启用图库')
+      const stage = await makeStage(dirname(destination), [root, systemRoot, managed?.path, bundled])
+      try {
+        const manifest = await snapshot(stage, root, systemRoot || bundled, catalog)
+        await saveArchive(stage, destination, manifest)
+        return { path: destination, count: manifest.files.length }
+      } finally { await discardStage(stage).catch(() => {}) }
+    })
+  }
+
+  function importBackup(source, parent) {
+    return runStorage(async () => {
+      const stage = await makeStage(parent, [root, systemRoot, managed?.path, bundled])
+      try {
+        await extractArchive(source, stage)
+        const manifest = await inspectSnapshot(stage, catalog)
+        await activate(stage, manifest.mode)
+        return { ...storageStatus(), count: manifest.files.length }
+      } finally {
+        if (systemRoot !== stage) await discardStage(stage).catch(() => {})
+      }
+    })
+  }
+
   return {
     initialize, useDirectory, useStarter, sync,
+    move, exportBackup, importBackup, storageStatus,
+    get systemRoot() { return systemRoot },
     get root() { return root },
     get mode() { return root ? 'full' : starter ? 'starter' : 'setup' },
     get status() { return { ...state, starter: starter && !root } },

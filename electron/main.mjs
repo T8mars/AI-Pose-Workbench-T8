@@ -1,11 +1,13 @@
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
 import { runStartupUpdate } from './update.mjs'
 import { createRestartReservation, restartMessage } from './restart.mjs'
 import { UPDATE_PUBLIC_KEY } from './update-trust.mjs'
+import maintained from '../src/api/maintainedAssets.json' with { type: 'json' }
+import { GALLERY_REVISION } from '../scripts/gallery-source.mjs'
 
 const profileOverride = app.commandLine.getSwitchValue('user-data-dir')
 if (isAbsolute(profileOverride)) app.setPath('userData', profileOverride)
@@ -33,7 +35,10 @@ else {
 }
 
 async function openWorkbench() {
-  const gallery = createGallery(app.getPath('userData'), (url, options) => net.fetch(url, options))
+  const catalog = createHash('sha256').update(GALLERY_REVISION).update(JSON.stringify(maintained)).digest('hex')
+  const gallery = createGallery(app.getPath('userData'), (url, options) => net.fetch(url, options), {
+    catalog, bundled: join(app.getAppPath(), 'dist'),
+  })
   await gallery.initialize()
   server = createWorkbenchServer({ bundle: app.getAppPath(), gallery, token, port })
   await new Promise((done, fail) => {
@@ -95,6 +100,63 @@ async function openWorkbench() {
       }
     }
   })
+  let storageDialog = false
+  function storage(channel, operation, allowSetup = false) {
+    ipcMain.handle('gallery-storage:' + channel, async event => {
+      if (event.sender !== contents || event.senderFrame !== contents.mainFrame ||
+          !isLocal(event.senderFrame?.url)) throw new Error('此操作只可在本地图库设置中使用')
+      const page = new URL(event.senderFrame.url).pathname
+      if (page !== '/settings' && !(allowSetup && page === '/setup.html')) {
+        throw new Error('此操作只可在本地图库设置中使用')
+      }
+      if (channel === 'status') return operation()
+      if (storageDialog) return { error: '已有图库操作正在进行，请稍候。' }
+      storageDialog = true
+      try { return await operation() }
+      catch (error) {
+        const simple = {
+          ENOSPC: '目标磁盘空间不足',
+          EEXIST: '目标文件已存在，请另存为一个新文件',
+          EACCES: '没有读取或写入权限',
+          EPERM: '没有读取或写入权限，或文件正被占用',
+          ENOENT: '找不到图库目录或备份文件',
+        }
+        return { error: simple[error.code] || error.message || '操作未完成' }
+      } finally { storageDialog = false }
+    })
+  }
+  const filters = [{ name: 'T8 图库备份 (*.t8gallery.tar.gz)', extensions: ['gz'] }]
+  const chooseParent = title => dialog.showOpenDialog(window, { title, properties: ['openDirectory', 'createDirectory'] })
+  storage('status', () => gallery.storageStatus())
+  storage('move', async () => {
+    const picked = await chooseParent('选择新图库目录（会创建独立的 T8-Gallery 子目录）')
+    if (picked.canceled || !picked.filePaths[0]) return null
+    const from = gallery.storageStatus()
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'question', buttons: ['迁移图库', '取消'], defaultId: 1, cancelId: 1,
+      message: '把内置图库迁移到所选磁盘？',
+      detail: '当前：' + (from.path || '应用随包图库') + '\n目标：' + picked.filePaths[0] +
+        '\n\n先复制并逐文件校验，再切换。' +
+        (from.canCleanSource ? '切换后只清理校验通过的应用自管旧图库文件。' : '随包资源或手动导入的源目录会保留。'),
+    })
+    return response === 0 ? gallery.move(picked.filePaths[0]) : null
+  })
+  storage('export', async () => {
+    const picked = await dialog.showSaveDialog(window, {
+      title: '导出内置图库备份', defaultPath: 'AI-Pose-Workbench-T8.t8gallery.tar.gz', filters,
+    })
+    if (picked.canceled || !picked.filePath) return null
+    const path = picked.filePath.toLowerCase().endsWith('.t8gallery.tar.gz') ? picked.filePath
+      : picked.filePath.replace(/\.gz$/i, '') + '.t8gallery.tar.gz'
+    return await gallery.exportBackup(path)
+  })
+  storage('import', async () => {
+    const picked = await dialog.showOpenDialog(window, { title: '选择 T8 图库备份', filters, properties: ['openFile'] })
+    if (picked.canceled || !picked.filePaths[0]) return null
+    const parent = await chooseParent('选择备份恢复位置（不会覆盖已有图库）')
+    if (parent.canceled || !parent.filePaths[0]) return null
+    return await gallery.importBackup(picked.filePaths[0], parent.filePaths[0])
+  }, true)
   window.once('ready-to-show', () => window.show())
   await window.loadURL(origin + (gallery.mode === 'setup' ? '/setup.html' : '/studio'))
   if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64') void checkAtStartup(window, createRestartReservation({

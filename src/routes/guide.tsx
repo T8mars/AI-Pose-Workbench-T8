@@ -1,8 +1,9 @@
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
 import { ProjectResources } from '@/components/common/ProjectResources'
 import { Badge } from '@/components/ui/badge'
+import { FAN_COSTUME_CLAIM } from '@/lib/fanCostumePack'
 import { t, tn } from '@/i18n'
 
 export const Route = createFileRoute('/guide')({
@@ -40,6 +41,21 @@ function GuidePage() {
           <p className="mt-1 text-xs text-muted-foreground">
             {t('挑选 5 视角 3D 素体白模或深度图（Depth），结合云端 API 或本地 ComfyUI 一键生成角色立绘。')}
           </p>
+        </div>
+      </Section>
+
+      <Section title={t('T8粉丝套装：如何导入')} className="@lg/section:grid-cols-1">
+        <div className="space-y-3 rounded-2xl bg-background p-4 text-sm">
+          <p className="font-medium">{FAN_COSTUME_CLAIM}</p>
+          <ol className="list-decimal space-y-1.5 pl-5 text-muted-foreground">
+            <li>{t('领取的是套装 ZIP，不用解压；如果还收到客户端 ZIP，只解压客户端。')}</li>
+            <li>{t('打开服装穿搭库，点右上角「导入套装 ZIP」，选择领取的压缩包。')}</li>
+            <li>{t('导入完成后在「T8粉丝套装」查看，也可从合成台的服装选择器加入配方。')}</li>
+          </ol>
+          <p className="text-xs text-muted-foreground">
+            {t('安全模式可能隐藏部分已导入的套装；这不代表导入失败。重复导入同一包不会添加两次。')}
+          </p>
+          <Link className="text-sm underline underline-offset-4" to="/costumes">{t('前往服装穿搭库')}</Link>
         </div>
       </Section>
 

@@ -40,7 +40,7 @@ export interface CostumeView {
 }
 
 export interface CostumeItem extends CatalogEntry {
-  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'system'
+  source?: 'upload' | 'charadb' | 'gia-anime' | 'shisei' | 'system' | 'fan'
   views?: CostumeView[]
   selectedView?: string
   一级分类?: '现实' | '二次元'

@@ -23,6 +23,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { useComfyConnection, type ComfyConnectionState } from './useComfyConnection'
 import { useSeedanceBatch } from './useSeedanceBatch'
+import { useFanCostumes } from '@/store/useFanCostumes'
 import { useCustomReferences } from './useCustomReferences'
 import { idbRead, idbUpdate, idbWrite, idbWriteMany } from '@/lib/idbStorage'
 import { DRAFT_OPTIONS_KEY, DRAFT_PROMPT_KEY, DRAFT_UNDO_KEY, editorOptions, historyDraft, validateDraftImages, withEditorOptions, type DraftOptions, type StudioDraft } from '@/lib/studioDraft'
@@ -81,6 +82,7 @@ interface StudioContextValue {
   hydrated: boolean
   seedanceBatch: ReturnType<typeof useSeedanceBatch>
   customFaces: ReturnType<typeof useCustomReferences<'portrait'>>
+  fanCostumes: ReturnType<typeof useFanCostumes>
   customCostumes: ReturnType<typeof useCustomReferences<'costume'>>
   customPoses: ReturnType<typeof useCustomReferences<'pose'>>
   activeTask: ActiveTask | null
@@ -596,11 +598,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const clearHistory = () => {
     void persistHistory((current) => current.filter(item => item.retained)).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success(t('已清空未保留记录')) }).catch(() => toast.error(t('清空记录失败')))
   }
+  const legacyProvider = activeTask?.task?.provider ?? activeTask?.provider
   const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated &&
-    ((!activeTask && !isGenerating) || isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)),
-    (item) => persistHistory((previous) => addHistoryRecord(previous, item)))
+    ((!activeTask && !isGenerating) || isRunningHubProvider(legacyProvider)),
+    (item) => persistHistory((previous) => addHistoryRecord(previous, item)),
+    { safeMode, legacyProvider: isRunningHubProvider(legacyProvider) ? legacyProvider : undefined })
   const customFaces = useCustomReferences('portrait')
   const customCostumes = useCustomReferences('costume')
+  const fanCostumes = useFanCostumes()
   const customPoses = useCustomReferences('pose')
 
   const refreshStitchPreview = async () => {
@@ -762,7 +767,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       value={{
         comfyConnection, checkComfyConnection, setComfyConnectionVisible,
         hydrated: idbHydrated,
-        seedanceBatch, customFaces, customCostumes, customPoses,
+        seedanceBatch, customFaces, customCostumes, fanCostumes, customPoses,
         activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask,
         recipe,
         apiConfig,

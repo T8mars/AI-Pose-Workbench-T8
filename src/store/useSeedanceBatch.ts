@@ -1,18 +1,23 @@
 import { beginSubmission } from '@/lib/restartSafety'
+import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
+import { SERIAL_ROUNDS } from '@/lib/randomRecipe'
 import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, editBatchItems, isBatchProvider, nextBatchJob, pauseBatchSubmissions, requeueRunningHubCapacity, restoreBatch, seedanceQueue, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
+import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, canDispatchBatchSubmission, editBatchItems, holdSerialAfter, isBatchProvider, nextBatchJob, pauseBatchSubmissions, requeueRunningHubCapacity, restoreBatch, seedanceQueue, serialHead, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
 import { snapshotGeneration } from '@/lib/generationSnapshot'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { stitchRecipeCanvas, type GenerationProgress } from '@/services/aiGenerator'
-import { isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
+import { isRunningHubProvider, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import { prepareRunningHubGeneration, resumeRunningHubTask, RunningHubAppReadError, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type PreparedRunningHubGeneration } from '@/services/runningHub'
 import { isSeedanceTaskId, prepareSeedanceGeneration, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError, submitSeedanceGeneration, type PreparedSeedanceGeneration } from '@/services/seedance'
 import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gallery'
 
 type BatchCommand = {
   create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
+  serial?: Array<{ recipe: RecipeState; prompt: string }>
+  resumeSerial?: string
+  stopSerial?: string
   retry?: string
   requeueLimited?: string
   resume?: string
@@ -24,7 +29,8 @@ type BatchCommand = {
 type Notice = { submit?: { ids: string[]; confirmation: string }; resume?: string[] }
 type Preparation = { provider: 'seedance'; job: PreparedSeedanceGeneration } | PreparedRunningHubGeneration
 
-export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult: (result: GenerationHistoryItem) => Promise<void>) {
+export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult: (result: GenerationHistoryItem) => Promise<void>,
+  policy: { safeMode: boolean; legacyProvider?: RunningHubProvider }) {
   const [queue, setQueue] = useState<SeedanceQueue>(() => seedanceQueue())
   const [busy, setBusy] = useState(false)
   const [enqueueing, setEnqueueing] = useState(false)
@@ -40,6 +46,8 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   const recoverable = useRef(new Set<string>())
   const revision = useRef(0)
   const wake = useRef<(() => void) | null>(null)
+  const policyRef = useRef(policy)
+  useEffect(() => { policyRef.current = policy }, [policy])
   const providerConfigs = useRef(config.providers)
   useEffect(() => { providerConfigs.current = config.providers }, [config.providers])
   const seedanceKey = config.providers.seedance.apiKey
@@ -63,11 +71,14 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
 
   async function patchItem(id: string, patch: Partial<BatchItem>, expected?: BatchItem['status'], confirmation?: string) {
     let updated = false
-    await update((previous) => editBatchItems(previous, (item) => {
-      if (item.id !== id || (expected && item.status !== expected) || (confirmation && item.confirmation !== confirmation)) return item
-      updated = true
-      return { ...item, ...patch }
-    }))
+    await update((previous) => {
+      const next = editBatchItems(previous, (item) => {
+        if (item.id !== id || (expected && item.status !== expected) || (confirmation && item.confirmation !== confirmation)) return item
+        updated = true
+        return { ...item, ...patch }
+      })
+      return updated && (patch.status === 'failed' || patch.status === 'unknown' || patch.status === 'attention') ? holdSerialAfter(next, id) : next
+    })
     return updated
   }
 
@@ -111,14 +122,15 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         }
         const attempted = new Set<string>()
 
-        const prepare = (batch: SeedanceBatch, apiKey: string) => {
-          const cached = preparations.get(batch.id)
+        const prepare = (batch: SeedanceBatch, item: BatchItem, apiKey: string) => {
+          const cacheKey = batch.serial ? item.id : batch.id
+          const cached = preparations.get(cacheKey)
           if (cached?.apiKey === apiKey) return cached.work
           {
             cached?.controller.abort()
             const preparation = new AbortController()
             const uploadSignal = AbortSignal.any([signal, preparation.signal])
-            const { snapshot } = batch
+            const snapshot = item.variant?.snapshot ?? batch.snapshot
             const { recipe, prompt } = snapshot
             const provider = batchProvider(batch)
             const providers = providerConfigs.current
@@ -133,10 +145,10 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               }).then((job) => ({ provider: 'seedance', job }))
               : prepareRunningHubGeneration({ provider, recipe, prompt, apiKey, signal: uploadSignal })
             const work = pending.catch((failure) => {
-              if (preparations.get(batch.id)?.controller === preparation) preparations.delete(batch.id)
+              if (preparations.get(cacheKey)?.controller === preparation) preparations.delete(cacheKey)
               throw failure
             })
-            preparations.set(batch.id, { apiKey, controller: preparation, work })
+            preparations.set(cacheKey, { apiKey, controller: preparation, work })
             return work
           }
         }
@@ -144,6 +156,17 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         const execute = async (batch: SeedanceBatch, job: BatchItem) => {
           let remote = job.task
           const provider = batchProvider(batch)
+          const snapshot = job.variant?.snapshot ?? batch.snapshot
+          const summary = job.variant?.summary ?? batch.summary
+          function ensureSafeSerialRecipe() {
+            if (!batch.serial || !policyRef.current.safeMode) return
+            const { pose, costume } = snapshot.recipe
+            if ((pose && isNsfwPose(pose)) || (costume && isNsfwCostume(costume))) {
+              const message = '当前安全模式不允许本轮参考图，循环已暂停。'
+              setError(message)
+              throw new Error(message)
+            }
+          }
           const apiKey = providerConfigs.current[provider].apiKey.trim()
           if (!apiKey) return
           let sendingClaimed = false
@@ -162,8 +185,10 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
                 return next
               })
               if (!advanced) return
-              const prepared = await prepare(batch, apiKey)
+              ensureSafeSerialRecipe()
+              const prepared = await prepare(batch, job, apiKey)
               signal.throwIfAborted()
+              ensureSafeSerialRecipe()
               await update((stored) => {
                 const next = advanceBatchSubmission(stored, job.id, confirmation, {
                   status: 'submitting',
@@ -174,6 +199,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               })
               if (!sendingClaimed) return
               signal.throwIfAborted()
+              ensureSafeSerialRecipe()
               sending = true
               remote = prepared.provider === 'seedance'
                 ? await submitSeedanceGeneration(prepared.job, apiKey, signal)
@@ -190,7 +216,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             signal.throwIfAborted()
             savingResult = true
             await saveResult({ id: job.id, batchId: batch.id, createdAt: Date.now(), imageUrl: result.imageUrl, sourceImageUrl: result.sourceImageUrl, model: result.modelUsed,
-              provider: result.providerUsed, prompt: batch.snapshot.prompt, recipeSummary: batch.summary, snapshot: batch.snapshot })
+              provider: result.providerUsed, prompt: snapshot.prompt, recipeSummary: summary, snapshot })
             await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined, failure: undefined })
           } catch (failure) {
             // Persist bounded numeric diagnostics only, never vendor messages, URLs, keys or request data.
@@ -214,6 +240,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
                 sendingClaimed ? undefined : job.confirmation)
             }
           } finally {
+            if (batch.serial) preparations.delete(job.id)
             releaseSubmission?.()
             setProgress((previous) => {
               if (!(job.id in previous)) return previous
@@ -233,9 +260,15 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             const items = disk.batches
               .filter((batch) => providerConfigs.current[batchProvider(batch)].apiKey.trim())
               .flatMap((batch) => batch.items)
-            const job = nextBatchJob(items, active, attempted, { has: (id) => {
-              const token = items.find((item) => item.id === id)?.confirmation
+            const pairs = new Map(disk.batches.flatMap(batch => batch.items.map(item => [item.id, { batch, item }] as const)))
+            const authorized = (id: string) => {
+              const token = pairs.get(id)?.item.confirmation
               return !disk.submissionPaused && !!token && !!eligible.current.get(id)?.has(token)
+            }
+            const job = nextBatchJob(items, active, attempted, { has: (id) => {
+              const pair = pairs.get(id)
+              return !!pair && authorized(id) &&
+                canDispatchBatchSubmission(disk, pair.batch, pair.item, active, authorized, policyRef.current.legacyProvider)
             } }, recoverable.current)
             if (job) {
               const batch = disk.batches.find((entry) => entry.items.includes(job))!
@@ -274,6 +307,63 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     if (!enabled || !ready) return
     setError('')
     try {
+      if (command.stopSerial) {
+        await update(stored => editBatchItems(stored, (item, batch) => batch.serial &&
+          batch.id === command.stopSerial && (item.status === 'queued' || item.status === 'preparing')
+          ? { ...item, status: 'failed', confirmation: undefined, error: '已放弃本地跟踪' } : item))
+        requestWork()
+        return
+      }
+      if (command.resumeSerial) {
+        const fresh = await read()
+        const batch = fresh.batches.find(entry => entry.serial && entry.id === command.resumeSerial)
+        if (batch && serialHead(batch)?.status === 'queued') {
+          await drive({ submit: batch.items.filter(item => item.status === 'queued').map(item => item.id) })
+        }
+        return
+      }
+      if (command.serial) {
+        const provider = config.activeProvider
+        if (!isRunningHubProvider(provider) || savingDraft.current) return
+        if (!config.providers[provider].apiKey.trim()) throw new Error('请先配置对应地区的 RunningHub API Key')
+        if (policyRef.current.legacyProvider === provider) throw new Error('请先处理当前 RunningHub 任务，再开始循环。')
+        const entries = command.serial
+        if (!SERIAL_ROUNDS.some(n => n === entries.length)) throw new Error('无效的循环生成设置')
+        savingDraft.current = true
+        setEnqueueing(true)
+        let release: (() => void) | undefined
+        try {
+          release = await beginSubmission()
+          if (!release) throw new Error('正在安全重启，暂不提交新任务。')
+          const variants = await Promise.all(entries.map(async ({ recipe, prompt }) => ({
+            snapshot: await snapshotGeneration({ ...recipe, workflowImages: {}, workflowImagesIdentity: undefined }, config, prompt),
+            summary: [recipe.portrait?.标题, recipe.costume?.服装名称, recipe.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成',
+          })))
+          const [first] = variants
+          const confirmation = crypto.randomUUID()
+          const batch: SeedanceBatch = {
+            id: crypto.randomUUID(), createdAt: Date.now(), serial: true, paused: false,
+            ...first, items: variants.map((variant, i) => ({
+              id: crypto.randomUUID(), status: 'queued', confirmation, ...(i > 0 ? { variant } : {}),
+            })),
+          }
+          await update(stored => {
+            if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
+            if (stored.batches.some(entry => batchProvider(entry) === provider &&
+              (entry.serial ? batchHasPending(entry) : entry.items.some(job => ['attention', 'unknown'].includes(job.status))))) {
+              throw new Error('请先处理当前 RunningHub 任务，再开始循环。')
+            }
+            const finished = stored.batches.filter(entry => !batchHasPending(entry)).slice(-19)
+            return { ...stored, paused: false, batches: [...stored.batches.filter(entry => batchHasPending(entry) || finished.includes(entry)), batch] }
+          })
+          announce({ submit: { ids: batch.items.map(item => item.id), confirmation } })
+        } finally {
+          release?.()
+          savingDraft.current = false
+          setEnqueueing(false)
+        }
+        return
+      }
       if (command.create) {
         const provider = config.activeProvider
         if (!isBatchProvider(provider) || savingDraft.current) return
@@ -413,7 +503,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     window.addEventListener('online', resume)
     document.addEventListener('visibilitychange', resume)
     return () => { window.removeEventListener('online', resume); document.removeEventListener('visibilitychange', resume) }
-  }, [ready, enabled, seedanceKey, domesticKey, overseasKey])
+  }, [ready, enabled, seedanceKey, domesticKey, overseasKey, policy.legacyProvider])
   useEffect(() => () => { tracking.current?.abort(); wake.current?.() }, [])
 
   return { batches: queue.batches, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, drive, setSubmissionPaused }

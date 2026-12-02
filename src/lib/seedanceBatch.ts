@@ -26,6 +26,7 @@ export interface BatchItem {
   error?: string
   failure?: BatchFailureKind
   runningHubRejection?: RunningHubSubmitDiagnostic
+  variant?: { snapshot: GenerationSnapshot; summary: string }
 }
 
 export interface SeedanceBatch {
@@ -34,6 +35,7 @@ export interface SeedanceBatch {
   snapshot: GenerationSnapshot
   summary: string
   paused: boolean
+  serial?: true
   items: BatchItem[]
 }
 
@@ -81,6 +83,41 @@ export function editBatchItems(queue: SeedanceQueue, update: (item: BatchItem, b
     return { ...batch, items }
   })
   return changed ? { ...queue, batches } : queue
+}
+
+export function serialHead(batch: SeedanceBatch) {
+  return batch.items.find(item => item.status !== 'done')
+}
+
+function occupiesRunningHub(item: BatchItem, active: Pick<ReadonlySet<string>, 'has'>) {
+  return active.has(item.id) || ['preparing', 'submitting', 'running', 'attention', 'unknown'].includes(item.status)
+}
+
+/** Only a successfully saved result advances the serial batch. Same-region manual work must not overlap it. */
+export function canDispatchBatchSubmission(queue: SeedanceQueue, batch: SeedanceBatch, job: BatchItem,
+  active: Pick<ReadonlySet<string>, 'has'>, authorized: (id: string) => boolean, legacyProvider?: RunningHubProvider) {
+  const provider = batchProvider(batch)
+  if (!isRunningHubProvider(provider)) return true
+  const sameRegion = queue.batches.filter(entry => batchProvider(entry) === provider)
+  if (batch.serial) {
+    return provider !== legacyProvider && serialHead(batch)?.id === job.id &&
+      !sameRegion.some(entry => entry.items.some(item => item.id !== job.id && occupiesRunningHub(item, active)))
+  }
+  return !sameRegion.some(entry => {
+    if (!entry.serial) return false
+    const next = serialHead(entry)
+    return entry.items.some(item => occupiesRunningHub(item, active)) ||
+      (provider !== legacyProvider && next?.status === 'queued' && authorized(next.id))
+  })
+}
+
+/** A failure or uncertain receipt revokes the remaining live authorization, but doesn't discard recipes. */
+export function holdSerialAfter(queue: SeedanceQueue, id: string) {
+  const owner = queue.batches.find(batch => batch.serial && batch.items.some(item => item.id === id))
+  if (!owner) return queue
+  const idx = owner.items.findIndex(item => item.id === id)
+  return editBatchItems(queue, (item, batch) => batch.id === owner.id && batch.items.indexOf(item) > idx &&
+    item.status === 'queued' && item.confirmation ? { ...item, confirmation: undefined } : item)
 }
 
 export function isRunningHubCapacityHold(item: BatchItem) {

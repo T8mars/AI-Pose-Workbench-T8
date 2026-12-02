@@ -26,7 +26,7 @@ export const PREFERRED_POSE_LINE_ORDER = [
 ] as const
 
 export const NSFW_POSE_SYSTEMS = new Set(['全身单人・性感系', '双人缠绵'])
-export const NSFW_COSTUME_CATEGORIES = new Set(['内衣・睡衣', '性感穿搭'])
+export const NSFW_COSTUME_CATEGORIES = new Set(['内衣・睡衣', '性感穿搭', '性感汉服'])
 
 export function isNsfwPoseSystem(system: string): boolean {
   return NSFW_POSE_SYSTEMS.has(system)

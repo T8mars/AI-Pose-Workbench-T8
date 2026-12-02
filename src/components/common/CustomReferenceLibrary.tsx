@@ -57,16 +57,18 @@ export function CustomReferenceUpload({ label, ready, upload, onOpen }: {
   )
 }
 
-export function ReferenceLibrarySwitcher({ custom, count, label, onChange }: {
+export function ReferenceLibrarySwitcher({ custom, count, label, onChange, extra }: {
   custom: boolean
   count: number
   label: string
   onChange: (custom: boolean) => void
+  extra?: { label: string; count: number; active: boolean; onClick: () => void }
 }) {
   return (
     <div role="group" aria-label={t('素材来源')} className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant={custom ? 'outline' : 'default'} aria-pressed={!custom} onClick={() => onChange(false)}>{t('内置图库')}</Button>
+      <Button size="sm" variant={custom || extra?.active ? 'outline' : 'default'} aria-pressed={!custom && !extra?.active} onClick={() => onChange(false)}>{t('内置图库')}</Button>
       <Button size="sm" variant={custom ? 'default' : 'outline'} aria-pressed={custom} onClick={() => onChange(true)}>{label} ({count})</Button>
+      {extra && <Button size="sm" variant={extra.active ? 'default' : 'outline'} aria-pressed={extra.active} onClick={extra.onClick}>{extra.label} ({extra.count})</Button>}
     </div>
   )
 }
