@@ -1,3 +1,4 @@
+import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
@@ -46,10 +47,10 @@ function PosesPage() {
   return (
     <>
       <PageHeader title={t('动作姿势库')}
-        actions={<CustomReferenceUpload label={t('上传姿势')} ready={customPoses.ready} upload={customPoses.upload} onOpen={() => setCustom(true)} />} />
+        actions={<><Pose3DEntry /><CustomReferenceUpload label={t('上传姿势')} ready={customPoses.ready} upload={customPoses.upload} onOpen={() => setCustom(true)} /></>} />
       <ReferenceLibrarySwitcher custom={custom} count={customPoses.items.length} label={label} onChange={setCustom} />
       {custom ? <CustomReferenceGrid title={label} {...customPoses} selectedId={recipe.pose?.id}
-        itemName={poseName} toggle={togglePose} onRemoved={(id) => { if (recipe.pose?.id === id) setPose(null) }} /> : <BuiltInPoses />}
+        itemName={poseName} renderAction={item => item.pose3dSceneId ? <Pose3DEntry initial={item} label={t('编辑此姿势')} /> : null} toggle={togglePose} onRemoved={(id) => { if (recipe.pose?.id === id) setPose(null) }} /> : <BuiltInPoses />}
     </>
   )
 }

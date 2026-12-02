@@ -1,3 +1,4 @@
+import { frozenLabel } from '@/lib/frozenPose'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useLocation } from '@tanstack/react-router'
 import { CopyIcon, DicesIcon, LoaderCircleIcon, PersonStandingIcon, ShirtIcon, SparklesIcon, Trash2Icon, UserRoundIcon, XIcon } from 'lucide-react'
@@ -119,6 +120,7 @@ export function RecipeDock() {
                 />
                 <div className="min-w-0 max-w-full flex-1">
                   <div className="truncate text-[11px] font-medium sm:text-xs" title={poseName(recipe.pose)}>{poseName(recipe.pose)}</div>
+                  {recipe.pose.pose3dOutput && <span className="text-[10px] text-muted-foreground">{t(frozenLabel(recipe.pose))}</span>}
                   {recipe.pose.source !== 'upload' && (
                     <button
                       type="button"

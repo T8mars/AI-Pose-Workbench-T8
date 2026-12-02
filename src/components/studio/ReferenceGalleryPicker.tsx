@@ -36,13 +36,14 @@ type Entry = (
   | { kind: 'pose'; item: PoseItem }
 ) & { title: string; detail: string; category: string; thumbnail: string; search: string }
 
-export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGenerate, canGenerate, serial }: {
+export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGenerate, canGenerate, serial, sequence }: {
   disabled?: boolean
   openSlot: ReferenceKind | null
   onOpenSlot: (slot: ReferenceKind | null) => void
   onGenerate?: () => void
   canGenerate?: boolean
   serial?: boolean
+  sequence?: { count: number; add: (pose: PoseItem) => void }
 }) {
   const { recipe } = useStudio()
   const slot = openSlot ?? 'portrait'
@@ -66,13 +67,13 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
             <ImagesIcon className="size-5" />
           </div>
           <div className="min-w-0">
-            <DialogTitle className="text-base">{t('从图库选择')}</DialogTitle>
-            <DialogDescription className="mt-1 text-xs">{t('点击图片填入对应的配方槽位。')}</DialogDescription>
+            <DialogTitle className="text-base">{t(sequence ? '从图库加入姿势' : '从图库选择')}</DialogTitle>
+            <DialogDescription className="mt-1 text-xs">{t(sequence ? '点击姿势会加入队列，不会替换当前配方。' : '点击图片填入对应的配方槽位。')}</DialogDescription>
           </div>
         </div>
         <Tabs.Root value={slot} onValueChange={(value) => onOpenSlot(value as ReferenceKind)} className="flex min-h-0 flex-1 flex-col">
           <Tabs.List aria-label={t('素材类型')} className="mx-4 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-muted p-1 sm:mx-6">
-            {SLOTS.map(({ kind, label, icon: Icon }) => (
+            {SLOTS.filter(entry => !sequence || entry.kind === 'pose').map(({ kind, label, icon: Icon }) => (
               <Tabs.Trigger key={kind} value={kind}
                 className="flex min-h-9 min-w-0 items-center justify-center gap-1.5 rounded-lg px-1 text-xs font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-xs sm:text-sm">
                 <Icon className="size-4 shrink-0" />
@@ -82,16 +83,16 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
             ))}
           </Tabs.List>
           <Tabs.Content key={slot} value={slot} className="flex min-h-0 flex-1 flex-col outline-none">
-            <GalleryPanel slot={slot} source={source} filter={filters[filterKey] ?? DEFAULT_FILTER}
+            <GalleryPanel slot={slot} source={source} filter={filters[filterKey] ?? DEFAULT_FILTER} addPose={sequence?.add}
               onSource={next => setSources(previous => ({ ...previous, [slot]: next }))}
               onFilter={patch => setFilters(previous => ({ ...previous, [filterKey]: { ...(previous[filterKey] ?? DEFAULT_FILTER), ...patch } }))} />
           </Tabs.Content>
         </Tabs.Root>
         <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
-          <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{t('已选参考 {n}/3', { n: selected })}</span>
+          <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{sequence ? t('已加入 {n} 个姿势', { n: sequence.count }) : t('已选参考 {n}/3', { n: selected })}</span>
           <div className="flex flex-wrap items-center justify-end gap-2">
             <DialogClose asChild><Button type="button" size="sm" variant="outline" className="min-w-16">{t('完成')}</Button></DialogClose>
-            {onGenerate && <DialogClose asChild><Button type="button" size="sm" disabled={!canGenerate} onClick={onGenerate}>
+            {onGenerate && !sequence && <DialogClose asChild><Button type="button" size="sm" disabled={!canGenerate} onClick={onGenerate}>
               {t(serial ? '完成并开始循环' : '完成并生成')}
             </Button></DialogClose>}
           </div>
@@ -101,7 +102,8 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
   )
 }
 
-function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
+function GalleryPanel({ slot, source, filter, onSource, onFilter, addPose }: {
+  addPose?: (pose: PoseItem) => void
   slot: ReferenceKind
   source: GallerySource
   filter: GalleryFilter
@@ -160,7 +162,8 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       if (recipe.costume?.id !== entry.item.id) setCostume(selectCostumeView(entry.item))
     } else {
       const useDepth = entry.item.source !== 'upload' && (recipe.pose?.useDepth ?? poseDepthMode)
-      setPose({ ...entry.item, useDepth })
+      if (addPose) addPose({ ...entry.item, useDepth })
+      else setPose({ ...entry.item, useDepth })
     }
   }
 
@@ -219,7 +222,7 @@ function GalleryPanel({ slot, source, filter, onSource, onFilter }: {
       ) : <>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {matches.slice(0, shown).map((entry) => <GalleryCard key={entry.item.id} entry={entry}
-            selected={recipe[slot]?.id === entry.item.id} onPick={() => pick(entry)} />)}
+            selected={!addPose && recipe[slot]?.id === entry.item.id} onPick={() => pick(entry)} />)}
         </div>
         {shown < matches.length && <div className="mt-4 flex justify-center">
           <Button size="sm" variant="outline" onClick={() => setShown((previous) => previous + PAGE_SIZE)}>{t('加载更多')}</Button>

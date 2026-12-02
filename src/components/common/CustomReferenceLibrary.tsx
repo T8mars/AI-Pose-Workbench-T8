@@ -75,12 +75,13 @@ export function ReferenceLibrarySwitcher({ custom, count, label, onChange, extra
 
 type LocalReference = { id: string; 原图: string; 缩略图: string }
 
-export function CustomReferenceGrid<T extends LocalReference>({ items, title, selectedId, ready, error, itemName, toggle, remove, onRemoved }: {
+export function CustomReferenceGrid<T extends LocalReference>({ items, title, selectedId, ready, error, itemName, toggle, remove, onRemoved, renderAction }: {
   items: T[]
   title: string
   selectedId?: string
   ready: boolean
   error: string
+  renderAction?: (item:T) => import('react').ReactNode
   itemName: (item: T) => string
   toggle: (item: T) => void
   remove: (id: string) => Promise<void>
@@ -131,6 +132,7 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
                   <Button size="sm" variant={picked ? 'secondary' : 'outline'} className="w-full" aria-pressed={picked} onClick={() => toggle(item)}>
                     {picked ? <CheckIcon /> : <PlusIcon />}{picked ? t('已选') : t('加入配方')}
                   </Button>
+                  {renderAction?.(item)}
                 </div>
               </li>
             )

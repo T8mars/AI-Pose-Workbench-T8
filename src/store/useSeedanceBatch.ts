@@ -1,6 +1,7 @@
 import { beginSubmission } from '@/lib/restartSafety'
-import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
+import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { SERIAL_ROUNDS } from '@/lib/randomRecipe'
+import { validPoseSequenceLength } from '@/lib/poseSequence'
 import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, canDispatchBatchSubmission, editBatchItems, holdSerialAfter, isBatchProvider, nextBatchJob, pauseBatchSubmissions, requeueRunningHubCapacity, restoreBatch, seedanceQueue, serialHead, type BatchItem, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
@@ -16,6 +17,7 @@ import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gall
 type BatchCommand = {
   create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
   serial?: Array<{ recipe: RecipeState; prompt: string }>
+  fixedPoseSequence?: boolean
   resumeSerial?: string
   stopSerial?: string
   retry?: string
@@ -37,6 +39,17 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState<Record<string, GenerationProgress>>({})
+  // Already fetched raster data only. Do not depend on the same storage that failed,
+  // and do not save vendor URLs or credentials in this rescue view.
+  const [rescueImages, setRescueImages] = useState<Record<string, string>>({})
+  function clearRescue(id: string) {
+    setRescueImages(previous => {
+      if (!(id in previous)) return previous
+      const next = { ...previous }
+      delete next[id]
+      return next
+    })
+  }
   const savingDraft = useRef(false)
   const mounted = useRef(false)
   const channel = useRef<BroadcastChannel | null>(null)
@@ -159,10 +172,9 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           const snapshot = job.variant?.snapshot ?? batch.snapshot
           const summary = job.variant?.summary ?? batch.summary
           function ensureSafeSerialRecipe() {
-            if (!batch.serial || !policyRef.current.safeMode) return
-            const { pose, costume } = snapshot.recipe
-            if ((pose && isNsfwPose(pose)) || (costume && isNsfwCostume(costume))) {
-              const message = '当前安全模式不允许本轮参考图，循环已暂停。'
+            if (!policyRef.current.safeMode) return
+            if (recipeHasRestrictedReference(snapshot.recipe)) {
+              const message = '当前安全模式限制了队列中的参考图；没有提交。'
               setError(message)
               throw new Error(message)
             }
@@ -171,7 +183,8 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           if (!apiKey) return
           let sendingClaimed = false
           let sending = false
-          let savingResult = false
+          let unsavedImage: string | undefined
+          let imageSaved = false
           let releaseSubmission: (() => void) | undefined
           try {
             if (!remote) {
@@ -214,18 +227,32 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               ? await resumeSeedanceTask({ task: remote, apiKey, signal, onProgress })
               : await resumeRunningHubTask({ task: remote, apiKey, signal, onProgress })
             signal.throwIfAborted()
-            savingResult = true
+            unsavedImage = result.imageUrl
             await saveResult({ id: job.id, batchId: batch.id, createdAt: Date.now(), imageUrl: result.imageUrl, sourceImageUrl: result.sourceImageUrl, model: result.modelUsed,
               provider: result.providerUsed, prompt: snapshot.prompt, recipeSummary: summary, snapshot })
+            imageSaved = true
+            clearRescue(job.id)
             await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined, failure: undefined })
           } catch (failure) {
             // Persist bounded numeric diagnostics only, never vendor messages, URLs, keys or request data.
             if (remote) {
+              if (unsavedImage && !imageSaved) {
+                const raster = unsavedImage
+                if (/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/.test(raster)) {
+                  setRescueImages(previous => ({ ...previous, [job.id]: raster }))
+                }
+                // Even when the queue's small status update also fails, revoke this
+                // window's authorizations for all later rows of this serial batch.
+                if (batch.serial) {
+                  const index = batch.items.findIndex(item => item.id === job.id)
+                  for (const item of batch.items.slice(index + 1)) eligible.current.delete(item.id)
+                }
+              }
               const terminal = failure instanceof SeedanceTerminalError || failure instanceof RunningHubTerminalError
               await patchItem(job.id, {
                 task: remote, status: terminal ? 'failed' : signal.aborted ? 'running' : 'attention',
                 error: undefined, failure: terminal ? 'remote' : signal.aborted ? undefined
-                  : savingResult ? 'save' : failure instanceof GenerationResultUnavailable ? 'download' : 'query',
+                  : unsavedImage && !imageSaved ? 'save' : failure instanceof GenerationResultUnavailable ? 'download' : 'query',
               })
             } else if (sending && !(failure instanceof SeedanceRejectedError || failure instanceof RunningHubRejectedError)) {
               await patchItem(job.id, { status: 'unknown', error: undefined, failure: undefined })
@@ -328,7 +355,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         if (!config.providers[provider].apiKey.trim()) throw new Error('请先配置对应地区的 RunningHub API Key')
         if (policyRef.current.legacyProvider === provider) throw new Error('请先处理当前 RunningHub 任务，再开始循环。')
         const entries = command.serial
-        if (!SERIAL_ROUNDS.some(n => n === entries.length)) throw new Error('无效的循环生成设置')
+        if (!(command.fixedPoseSequence ? validPoseSequenceLength(entries.length) : SERIAL_ROUNDS.some(n => n === entries.length))) throw new Error('无效的循环生成设置')
         savingDraft.current = true
         setEnqueueing(true)
         let release: (() => void) | undefined
@@ -456,6 +483,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         })),
       }))
       const items = next.batches.flatMap((batch) => batch.items)
+      if (command.discard && items.some(item => item.id === command.discard && item.error === '已放弃本地跟踪')) clearRescue(command.discard)
       announce({
         submit: command.retry && edited && confirmation ? { ids: [command.retry], confirmation } : undefined,
         resume: command.manual && !id ? items.filter((item) => item.status === 'attention' && (!command.resume || command.resume === item.id)).map((item) => item.id) : [],
@@ -506,5 +534,5 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   }, [ready, enabled, seedanceKey, domesticKey, overseasKey, policy.legacyProvider])
   useEffect(() => () => { tracking.current?.abort(); wake.current?.() }, [])
 
-  return { batches: queue.batches, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, drive, setSubmissionPaused }
+  return { batches: queue.batches, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, rescueImages, drive, setSubmissionPaused }
 }

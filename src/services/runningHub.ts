@@ -157,7 +157,12 @@ export async function resumeRunningHubTask(params: { task: RunningHubTaskHandle;
       const url = outputs.map(imageURL).find(Boolean)
       try {
         if (!url) throw new GenerationResultUnavailable()
-        return { imageUrl: await download(url, signal), sourceImageUrl: url.href, modelUsed: task.model, providerUsed: provider }
+        try {
+          return { imageUrl: await download(url, signal), sourceImageUrl: url.href, modelUsed: task.model, providerUsed: provider }
+        } catch (error) {
+          signal?.throwIfAborted()
+          throw new GenerationResultUnavailable('原任务已完成，但暂时无法取回图片。', { cause: error })
+        }
       } catch {
         signal?.throwIfAborted()
         throw new GenerationResultUnavailable('原任务未能下载有效图片。请按原编号重新查询结果，不要重发。')

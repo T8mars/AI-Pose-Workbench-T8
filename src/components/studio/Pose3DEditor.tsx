@@ -1,0 +1,202 @@
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKey } from 'react'
+import { Box } from 'lucide-react'
+import { useBlocker } from '@tanstack/react-router'
+import { Button } from '@/components/ui/button'
+import { useStudio } from '@/store/studioStore'
+import { persistScene, reopenScene, type Output, type ScenePose, type Rig, type PoseCapabilities } from '@/lib/pose3dSession'
+import type { PoseItem } from '@/types/gallery'
+import { toast } from '@/lib/notifications'
+import './pose3d.css'
+
+const moduleUrl='/assets/pose3d/rig.mjs'
+const views=['正面','俯视','仰视','侧面','斜侧']
+type Engine={createRig:(c:HTMLCanvasElement,fn:(k:string,v:string)=>void)=>Promise<Rig>;label:(name:string)=>string}
+type Pending={type:'close'|'builtin'}|{type:'import';file:File}
+const why=(e:unknown)=>e instanceof Error?e.message:String(e)
+const common=['Root','pelvis','spine_03','head','lowerarm_l','lowerarm_r','hand_l','hand_r','calf_l','calf_r','foot_l','foot_r']
+const fingerNames=/^(thumb|index|middle|ring|pinky)_/
+const handNames=/^(hand|thumb|index|middle|ring|pinky)_/
+const groups=['常用','躯干','左臂','右臂','左手','右手','左腿','右腿','全部']
+function inGroup(n:string,g:string){
+ if(g==='全部')return true
+ if(g==='常用')return common.includes(n)
+ if(g==='躯干')return /^(Root|pelvis|spine_\d+|neck_\d+|head)$/.test(n)
+ if(!n.endsWith(g.startsWith('左')?'_l':'_r'))return false
+ return g.endsWith('臂')?/^(clavicle|upperarm|lowerarm|hand)_/.test(n):g.endsWith('腿')?/^(thigh|calf|foot|ball)_/.test(n):handNames.test(n)
+}
+const NO_CAPS:PoseCapabilities={calibrated:false,hand:{l:false,r:false}}
+
+export function Pose3DEntry({initial,label}:{initial?:PoseItem|null;label?:string}={}){
+ const [open,setOpen]=useState(false),trigger=useRef<HTMLButtonElement>(null)
+ const {recipe,setPose}=useStudio()
+ const item=initial===undefined?recipe.pose:initial
+ const leave=()=>{setOpen(false);requestAnimationFrame(()=>trigger.current?.focus({preventScroll:true}))}
+ return <><Button ref={trigger} type="button" variant="outline" onClick={()=>setOpen(true)}><Box/>{label||(item?.pose3dSceneId?'编辑 3D 姿势':'3D 摆姿')}</Button>
+ {open&&<Editor initial={item} leave={leave} use={setPose}/>}</>
+}
+
+function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>void;use:(x:PoseItem)=>void}){
+ const dialog=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null),file=useRef<HTMLInputElement>(null)
+ const safeButton=useRef<HTMLButtonElement>(null),priorFocus=useRef<HTMLElement|null>(null)
+ const rig=useRef<Rig|null>(null),engine=useRef<Engine|null>(null),model=useRef<Blob|null>(null)
+ const history=useRef<{back:ScenePose[];forward:ScenePose[]}>({back:[],forward:[]})
+ const [version,refresh]=useState(0),[source,setSource]=useState('正在打开 3D 场景…'),[keys,setKeys]=useState<string[]>([])
+ const [caps,setCaps]=useState(NO_CAPS),[detail,setDetail]=useState('')
+ const [part,setPart]=useState('hand_r'),[canPose,setCanPose]=useState(false),[mode,setMode]=useState<'pose'|'camera'>('pose')
+ const [output,setOutput]=useState<Output>(initial?.pose3dOutput||'model'),[name,setName]=useState(initial?.pose3dSceneId?initial.姿势名称:'我的 3D 姿势')
+ const [msg,say]=useState(''),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[small,setSmall]=useState(false)
+ const [xray,setXray]=useState(false),[group,setGroup]=useState('常用'),[pending,setPending]=useState<Pending|null>(null),[preview,setPreview]=useState('')
+ const dirty=useRef(false),active=useRef(true),lost=useRef(false)
+ useBlocker({shouldBlockFn:()=>{if(!dirty.current)return false;say('有尚未保存的修改。请先保存，或关闭摆姿台并选择放弃修改。');return true},enableBeforeUnload:false})
+ const bump=()=>{refresh(i=>i+1);setPreview('')}
+ const record=(s:ScenePose)=>{const h=history.current;h.back.push(s);if(h.back.length>36)h.back.shift();h.forward=[];dirty.current=true;bump()}
+ function hist(redo=false){
+  const r=rig.current;if(!r||!ready||busy||pending)return
+  const h=history.current,from=redo?h.forward:h.back,to=redo?h.back:h.forward
+  const s=from.at(-1);if(!s)return
+  const prev=r.pose()
+  try{r.restore(s);from.pop();to.push(prev);dirty.current=true;bump()}catch(e){say('无法恢复这一步：'+why(e))}
+ }
+ function edit(f:(r:Rig)=>void){
+  const r=rig.current;if(!r||!ready||busy||pending)return
+  const before=r.pose()
+  try{f(r);if(JSON.stringify(before)!==JSON.stringify(r.pose()))record(before)}catch(e){say('操作未完成：'+why(e))}
+ }
+ async function loadModel(r:Rig,blob:Blob|null,id='builtin',s?:ScenePose,obsolete=()=>!active.current){
+  const result=await r.load(blob?await blob.arrayBuffer():null,id)
+  if(obsolete())return
+  if(lost.current)throw Error('图形环境不可用，请关闭后重开。')
+  if(s)r.restore(s)
+  const ks=result.bones,sel=ks.includes('hand_r')?'hand_r':ks[0]||''
+  model.current=blob;history.current={back:[],forward:[]};setKeys(ks);setPart(sel);setGroup(common.includes(sel)?'常用':'全部')
+  setMode(result.supported?'pose':'camera');setXray(false);setSource(result.kind);setCanPose(result.supported)
+  setCaps(result.capabilities??(blob?NO_CAPS:{calibrated:true,hand:{l:true,r:true}}));setDetail(result.detail||'')
+  setReady(true);if(!result.supported)setOutput(o=>o==='skeleton'?'model':o);setPreview('');dirty.current=false
+ }
+ const first=useRef(initial)
+ useEffect(()=>{let stale=false;active.current=true;lost.current=false;const dlg=dialog.current!;dlg.showModal()
+  const unload=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}}
+  window.addEventListener('beforeunload',unload)
+  void (async()=>{try{const lib:Engine=await import(/* @vite-ignore */ moduleUrl);if(stale)return;engine.current=lib
+   const r=await lib.createRig(canvas.current!,(k,v)=>{
+    if(stale)return
+    if(k==='begin'&&rig.current)record(rig.current.pose())
+    if(k==='select'){setPart(v);setGroup(g=>inGroup(v,g)?g:'全部')}
+    if(k==='status'||k==='lost')say(v)
+    if(k==='lost'){lost.current=true;setReady(false);setSource('图形环境已中断');setPreview('')}
+   })
+   if(stale){r.dispose();return}rig.current=r
+   const item=first.current,id=item?.pose3dSceneId
+   if(id){
+    // An existing picture is never silently replaced by the default mannequin on a failed read.
+    const {scene,blob}=await reopenScene(id);if(stale)return
+    await loadModel(r,blob||null,scene.source,scene,()=>stale)
+    if(!stale&&views.includes(item.角度)){r.view(item.角度);r.adopt()}
+   }else await loadModel(r,null,'builtin',undefined,()=>stale)
+  }catch(e){if(!stale){setReady(false);setSource('场景未打开');say('无法打开场景：'+why(e))}}finally{if(!stale)setBusy(false)}})()
+  return ()=>{stale=true;active.current=false;window.removeEventListener('beforeunload',unload);rig.current?.dispose();rig.current=null;dlg.close()}
+ },[])
+ useEffect(()=>{if(pending)safeButton.current?.focus()},[pending])
+ function continueEditing(){setPending(null);requestAnimationFrame(()=>{const el=priorFocus.current;if(el?.isConnected&&!el.hidden&&el.getBoundingClientRect().width)el.focus();else canvas.current?.focus()})}
+ function requestAction(action:Pending){
+  if(pending||busy&&ready)return
+  if(dirty.current){priorFocus.current=document.activeElement as HTMLElement;setPending(action)}else void perform(action)
+ }
+ async function perform(action:Pending){
+  setPending(null)
+  if(action.type==='close'){leave();return}
+  const r=rig.current;if(!r||busy||lost.current)return
+  setBusy(true)
+  try{
+   if(action.type==='import'){
+    const f=action.file
+    const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await f.arrayBuffer())),v=>v.toString(16).padStart(2,'0')).join('')
+    if(!active.current)return
+    await loadModel(r,f,hash);if(!active.current)return
+    setName(f.name.replace(/\.(?:glb|vrm)$/i,'')||'导入的 3D 姿势');say('模型已在本机打开，尚未保存；未上传。')
+   }else{
+    await loadModel(r,null);if(!active.current)return
+    setName('我的 3D 姿势');setOutput('model');say('已新建内置人体场景；原参考图未改动。')
+   }
+   dirty.current=true
+  }catch(e){if(active.current)say(why(e))}
+  finally{if(active.current)setBusy(false)}
+ }
+ function chooseFile(f?:File){
+  if(file.current)file.current.value=''
+  if(!f||busy||pending)return
+  if(f.size>48*1024*1024||!(/\.(glb|vrm)$/i.test(f.name))){say('请选择 48 MiB 以内的单文件 .glb 或 .vrm');return}
+  requestAction({type:'import',file:f})
+ }
+ async function finish(action:'use'|'save'|'five'|'preview'){
+  const r=rig.current;if(!r||!ready||busy||pending||lost.current)return;setBusy(true)
+  try{const angles=action==='five'?views:['当前机位'];const shots=[]
+   for(const angle of angles){const url=await r.capture(output==='skeleton'?'skeleton':output==='depth',angle);if(!active.current||lost.current)return;shots.push({angle,url})}
+   if(action==='preview'){setPreview(shots[0].url);return}
+   const rows=await persistScene(r.pose(),model.current,name.trim().slice(0,70)||'我的 3D 姿势',output,shots,action!=='use')
+   if(!active.current)return
+   if(action==='use')use(rows[0])
+   dirty.current=false
+   toast.success(action==='use'?'已替换姿势参考，未提交生成':action==='five'?'五张参考已保存到自定义姿势':'已保存到自定义姿势');leave()
+  }catch(e){if(active.current)say('未保存：'+why(e))}finally{if(active.current)setBusy(false)}
+ }
+ const r=rig.current,st=ready&&r?r.pose():null,side=part.endsWith('_l')?'l':'r'
+ const select=(n:string)=>{r?.select(n);setPart(n)}
+ const setGrouping=(g:string)=>{setGroup(g);if(!inGroup(part,g)){const wrist=g==='左手'?'hand_l':g==='右手'?'hand_r':'';const n=keys.includes(wrist)?wrist:keys.find(k=>inGroup(k,g));if(n)select(n)}}
+ const selOutput=(o:Output)=>{if(o!==output){setOutput(o);setPreview('');dirty.current=true}}
+ const label=(n:string)=>n==='Root'?'整体根（Root）':engine.current?.label(n)||n
+ const btn=(title:string,f:()=>void,selected?:boolean)=><button key={title} type="button" onClick={f} aria-pressed={selected} className={selected?'on':''}>{title}</button>
+ const nudge=(i:number,fine=small)=>edit(x=>{const a=(fine ? .005 : .03)*([1,3,5].includes(i)?-1:1);x.move(part,i<2?a:0,i===2||i===3?a:0,i>=4?a:0)})
+ function onKeys(e:ReactKey<HTMLDialogElement>){
+  if(e.nativeEvent.isComposing||e.key==='Process')return
+  if(e.key==='Escape'){
+   e.preventDefault();e.stopPropagation()
+   if(pending){continueEditing();return}
+   if(preview){setPreview('');canvas.current?.focus();return}
+   if(r?.cancel()){hist();return}
+   requestAction({type:'close'});return
+  }
+  if(!ready||busy||pending)return
+  if(e.target instanceof HTMLElement&&e.target.closest('input,textarea,select,[contenteditable=true]'))return
+  if(!e.altKey&&(e.ctrlKey||e.metaKey)){
+   const k=e.key.toLowerCase();if(k==='z'||k==='y'){e.preventDefault();e.stopPropagation();hist(k==='y'||e.shiftKey)}return
+  }
+  if(e.target!==canvas.current||!canPose||mode!=='pose'||preview||e.altKey)return
+  const i=['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','PageUp','PageDown'].indexOf(e.key)
+  if(i>=0){e.preventDefault();e.stopPropagation();nudge(i,small||e.shiftKey)}
+ }
+ const activeGroups=groups.filter(g=>keys.some(n=>inGroup(n,g)))
+ return <dialog ref={dialog} aria-labelledby="p3d-title" className="p3d" onCancel={e=>{e.preventDefault();if(pending)continueEditing();else if(preview)setPreview('');else if(r?.cancel())hist();else requestAction({type:'close'})}} onKeyDown={onKeys}>
+ <header><div><h2 id="p3d-title">3D 摆姿台</h2><small>{source}</small></div><button type="button" aria-label="关闭摆姿台" disabled={!!pending||busy&&ready} onClick={()=>requestAction({type:'close'})}>关闭</button></header>
+ <div className="p3d-main" inert={!!pending}><div className="p3d-stage"><canvas ref={canvas} tabIndex={ready?0:-1} aria-label="3D 人体编辑视口" aria-describedby="p3d-hint" style={{pointerEvents:ready&&!busy?'auto':'none'}}/>{preview&&<div className="p3d-preview"><img src={preview} alt="实际输出参考图"/><button type="button" onClick={()=>setPreview('')}>返回编辑</button></div>}
+ {!preview&&<span id="p3d-hint" className="p3d-hint">{!ready?'场景未就绪':mode==='pose'?'拖彩点摆姿；也可在关节列表选择。视口内方向键移动，PgUp / PgDn 前后，Shift 精调。':'拖动旋转，滚轮缩放；采用视角才改变输出'}</span>}</div>
+ <aside><label>姿势名称<input value={name} maxLength={70} disabled={busy||!ready} onChange={e=>{setName(e.target.value);dirty.current=true}}/></label>
+ <div className="p3d-row"><input hidden type="file" accept=".glb,.vrm,model/gltf-binary" ref={file} onChange={e=>chooseFile(e.target.files?.[0])}/>
+ <button type="button" disabled={busy||!r||lost.current} onClick={()=>file.current?.click()}>导入 GLB</button>
+ <button type="button" disabled={busy||!r||lost.current||(ready&&!model.current&&!initial?.pose3dSceneId)} onClick={()=>requestAction({type:'builtin'})}>{!ready&&!busy?'新建内置场景':'使用内置人体'}</button></div>
+ <small>支持自包含 GLB / VRM，最大 48 MiB。只有已识别且具有有效蒙皮的人形骨架可摆姿；不会给静态网格自动绑骨。</small>
+ {detail&&<p className="p3d-detail">{detail}</p>}
+ {initial?.pose3dSceneId&&<p className="p3d-detail">原图保留。存为我的姿势会新增副本；只有“使用此姿势”才替换合成台姿势槽。</p>}
+ <fieldset disabled={busy||!ready}><legend>视角</legend><div className="p3d-row">
+ {canPose&&btn('摆姿',()=>{r?.mode('pose');setMode('pose');setPreview('')},mode==='pose')}
+ {btn('观察镜头',()=>{r?.mode('camera');setMode('camera');setPreview('')},mode==='camera')}</div>
+ <div className="p3d-row">{views.map(v=>btn(v,()=>{r?.view(v);setPreview('')}))}</div>{btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
+ {canPose&&<fieldset disabled={!ready||busy}><legend>人物</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
+ <div className="p3d-row"><select aria-label="关节分组" value={group} onChange={e=>setGrouping(e.target.value)}>{activeGroups.map(n=><option key={n}>{n}</option>)}</select>
+ <select aria-label="选择关节" value={part} onChange={e=>select(e.target.value)}>{keys.filter(n=>inGroup(n,group)).map(n=><option key={n} value={n}>{label(n)}</option>)}</select></div>
+ <label><input type="checkbox" checked={xray} onChange={e=>{setXray(e.target.checked);r?.xray(e.target.checked)}}/> 透视所选关节</label>
+ <label><input type="checkbox" checked={small} onChange={e=>setSmall(e.target.checked)}/> 精调（{small?'0.5 cm / 1°':'3 cm / 5°'}）</label>
+ <small>{part==='Root'?'移动整个人物；XYZ 围绕整体根旋转。':part==='pelvis'?'移动骨盆带动子骨链；已锁的手脚尽量停留在锁点。':part.startsWith('hand_')||part.startsWith('foot_')?'移动手脚目标，带动整条肢体。':/^(lowerarm|calf)_/.test(part)?'移动改变肘膝弯向；XYZ 调整所选关节自身的旋转。':'移动会带动上级骨骼，使所选点换位；XYZ 调整所选关节自身的旋转。'}</small>
+ <div className="p3d-row">{['左','右','上','下','前','后'].map((n,i)=>btn(n,()=>nudge(i)))}</div>
+ <div className="p3d-row">{['X−','X+','Y−','Y+','Z−','Z+'].map((n,i)=>btn(n,()=>edit(x=>x.rotate(part,n[0].toLowerCase(),(i%2?1:-1)*(small?1:5)))))}</div>
+ {caps.calibrated&&caps.hand[side]&&handNames.test(part)&&<div className="p3d-row">{['放松','张开','握拳','食指指向'].map(n=>btn(n,()=>edit(x=>x.hand(part,n))))}{caps.hand[side==='l'?'r':'l']&&btn('复制到另一手',()=>edit(x=>x.mirror(part,false)))}</div>}
+ {caps.calibrated&&caps.hand[side]&&fingerNames.test(part)&&<div className="p3d-row">{btn('整指弯曲',()=>edit(x=>x.finger(part,1)))}{btn('整指舒展',()=>edit(x=>x.finger(part,-1)))}</div>}
+ {/^hand_[lr]$/.test(part)&&<div className="p3d-row">{btn('锁定手腕',()=>edit(x=>x.lock(part,'wrist')),st?.locks?.[part]?.kind==='wrist')}{btn('解锁手腕',()=>edit(x=>x.lock(part,'off')),!st?.locks?.[part])}</div>}
+ {/^(lowerarm|calf)_/.test(part)&&<div className="p3d-row">{['向内弯','向外弯'].map((n,i)=>btn(n,()=>edit(x=>x.move(part,(part.endsWith('_l')?1:-1)*(i?1:-1)*.08,0,0))))}</div>}
+ {part.startsWith('foot_')&&<div className="p3d-row">{btn('落到地面',()=>edit(x=>x.place(part,false)))}{Boolean(st?.stage)&&btn('踩到踏台',()=>edit(x=>x.place(part,true)))}{['off','sole','heel','forefoot'].map((n,i)=>(n!=='forefoot'||keys.includes('ball_'+side))&&btn(['解锁','锁定脚底','锁定脚跟','锁定前掌'][i],()=>edit(x=>x.lock(part,n)),(st?.locks?.[part]?.kind||'off')===n))}</div>}
+ <div className="p3d-row">{caps.calibrated&&btn('全身镜像',()=>edit(x=>x.mirror(part,true)))}{btn(st?.stage?'移除踏台':'添加踏台',()=>edit(x=>x.stageSet(st?.stage?0:.3)))}</div></fieldset>}
+ <div className="p3d-row" data-version={version}><button disabled={busy||!ready||!history.current.back.length} onClick={()=>hist()}>撤销</button><button disabled={busy||!ready||!history.current.forward.length} onClick={()=>hist(true)}>重做</button></div>
+ <fieldset disabled={busy||!ready}><legend>输出参考</legend><div className="p3d-row">{btn('灰模',()=>selOutput('model'),output==='model')}{btn('深度图',()=>selOutput('depth'),output==='depth')}{canPose&&btn('骨架图',()=>selOutput('skeleton'),output==='skeleton')}{btn('预览输出',()=>void finish('preview'))}</div><small>灰模不是线稿；深度图以近亮远暗表示相对距离。</small></fieldset>
+ </aside></div><p className="p3d-status" role="status">{msg||'模型仅存本机。左右以人物自身为准；送入合成前，建议用侧面复查手脚是否穿插。'}</p>
+ <footer>{pending?<><strong>{pending.type==='close'?'放弃尚未保存的修改？':'切换模型会放弃本次尚未保存的修改。'}</strong><button type="button" ref={safeButton} onClick={continueEditing}>继续编辑</button>{btn(pending.type==='close'?'放弃修改':'放弃并切换',()=>void perform(pending))}</>:<><button disabled={busy||!ready} onClick={()=>void finish('five')}>保存五视图</button><button disabled={busy||!ready} onClick={()=>void finish('save')}>存为我的姿势</button><button className="primary" disabled={busy||!ready} onClick={()=>void finish('use')}>使用此姿势</button></>}</footer></dialog>
+}

@@ -1,3 +1,5 @@
+import { frozenLabel } from '@/lib/frozenPose'
+import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
 import { NamedDraftShelf } from '@/components/studio/NamedDraftShelf'
 import { PIXAI_FLASH_MODEL } from '@/services/pixai'
 import { isRunningHubProvider } from '@/lib/runningHubEndpoints'
@@ -78,6 +80,10 @@ import { useStudio } from '@/store/studioStore'
 import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
 import { planSerialRecipes, REFERENCE_SLOTS, SERIAL_ROUNDS, SerialPoolTooSmall, type RandomScope, type ReferenceSlot } from '@/lib/randomRecipe'
 import { selectCostumeView } from '@/lib/costumeSources'
+import { historyMediaStatus } from '@/lib/generationPrivacy'
+import { PoseSequenceEditor } from '@/components/studio/PoseSequenceEditor'
+import { MAX_POSE_SEQUENCE, planExplicitPoseSequence, PoseSequenceError, poseSequenceKey, validPoseSequenceLength, type PoseSequenceRow } from '@/lib/poseSequence'
+import type { PoseItem } from '@/types/gallery'
 import type {
   ComfyUiParams,
   DoubaoParams,
@@ -103,7 +109,7 @@ export const Route = createFileRoute('/studio')({
 function StudioPage() {
   const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
-    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, safeMode, poseDepthMode,
+    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, customPoses, safeMode, poseDepthMode,
     recipe,
     apiConfig,
     history,
@@ -139,12 +145,18 @@ function StudioPage() {
   const [batchCount, setBatchCount] = useState<number>(1)
   const [openGallerySlot, setOpenGallerySlot] = useState<ReferenceSlot | null>(null)
   const [serialMode, setSerialMode] = useState(false)
+  const [serialKind, setSerialKind] = useState<'random' | 'fixed'>('random')
+  const [poseSequence, setPoseSequence] = useState<PoseSequenceRow[]>([])
+  const [sequencePicker, setSequencePicker] = useState(false)
   const [serialRounds, setSerialRounds] = useState<number>(3)
   const [serialSlots, setSerialSlots] = useState<Record<ReferenceSlot, boolean>>({ portrait: false, costume: false, pose: true })
   const [serialPlanning, setSerialPlanning] = useState(false)
   const serialPlanningRef = useRef(false)
   const slotLabels: Record<ReferenceSlot, string> = { portrait: '人像', costume: '服装', pose: '姿势' }
-  const previewResult = history.find((item) => item.imageUrl === previewUrl)
+  const rawPreview = history.find((item) => item.imageUrl === previewUrl)
+  const previewHidden = Boolean(safeMode && rawPreview && historyMediaStatus(rawPreview) === 'restricted')
+  const displayPreviewUrl = previewHidden ? null : previewUrl
+  const previewResult = previewHidden ? undefined : rawPreview
   const qc = useQueryClient()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const comfyFileInputRef = useRef<HTMLInputElement | null>(null)
@@ -161,8 +173,12 @@ function StudioPage() {
   const useBatch = isBatchProvider(activeProvider)
   const canSerial = isRunningHubProvider(activeProvider)
   const serial = canSerial && serialMode
-  const serialReady = !serial || (!activeTask && REFERENCE_SLOTS.some(slot => serialSlots[slot]) &&
-    REFERENCE_SLOTS.every(slot => !serialSlots[slot] || Boolean(recipe[slot])))
+  const fixedSerial = serial && serialKind === 'fixed'
+  const previewRecipe = fixedSerial && poseSequence[0] ? { ...recipe, pose: poseSequence[0].pose } : recipe
+  const effectiveRounds = fixedSerial ? poseSequence.length : serialRounds
+  const serialReady = !serial || (!activeTask && (fixedSerial
+    ? !!recipe.portrait && !!recipe.costume && validPoseSequenceLength(poseSequence.length)
+    : REFERENCE_SLOTS.some(slot => serialSlots[slot]) && REFERENCE_SLOTS.every(slot => !serialSlots[slot] || Boolean(recipe[slot]))))
   const legacyRunningHub = isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)
   const hasQueuedBatch = seedanceBatch.batches.some(batchHasPending)
   const showBatch = (!activeTask || legacyRunningHub) && (useBatch || hasQueuedBatch) && (seedanceBatch.batches.length > 0 || seedanceBatch.error)
@@ -340,7 +356,7 @@ function StudioPage() {
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
   const cp = apiConfig.comfyuiParams
-  const preflight = generationPreflight(apiConfig, recipe, prompt, serial ? 1 : batchCount, activeProvider === 'comfyui' ? {
+  const preflight = generationPreflight(apiConfig, previewRecipe, prompt, serial ? 1 : batchCount, activeProvider === 'comfyui' ? {
     invalid: !parsedComfyNodes.valid,
     count: [recipe.portrait && cp.portraitNodeId, recipe.costume && cp.costumeNodeId, recipe.pose && cp.poseNodeId,
       hasStitchRefs && cp.stitchedNodeId].filter((id) => id && id !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === id)).length +
@@ -349,7 +365,7 @@ function StudioPage() {
   const preflightModel = activeProvider === 'comfyui' ? t('由工作流决定')
     : t(providerMeta.models.find((entry) => entry.value === preflight.model)?.label ?? (preflight.model || '—'))
   const currentReferenceAnchor: ReferenceAnchor | undefined = isBatchProvider(activeProvider)
-    ? { provider: activeProvider, refs: requestReferencePlan(recipe, activeProvider === 'seedance' && apiConfig.sendStitchedSheet) } : undefined
+    ? { provider: activeProvider, refs: requestReferencePlan(previewRecipe, activeProvider === 'seedance' && apiConfig.sendStitchedSheet) } : undefined
   const validAnchor = customPrompt !== null && promptAnchor?.text === customPrompt ? promptAnchor : undefined
   const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null ||
     (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating) || serialPlanning
@@ -465,11 +481,38 @@ function StudioPage() {
     }
   }
 
+  function addSequencePose(pose: PoseItem) {
+    if (poseSequence.length >= MAX_POSE_SEQUENCE) { toast.error(t('队列最多 10 项。')); return }
+    if (poseSequence.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))) {
+      toast.info(t('这个姿势和视图已加入队列。'))
+      return
+    }
+    setPoseSequence(current => current.length >= MAX_POSE_SEQUENCE || current.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))
+      ? current : [...current, { id: crypto.randomUUID(), pose }])
+  }
+
   const startSerial = async () => {
     if (!serialReady || serialPlanningRef.current) return
     serialPlanningRef.current = true
     setSerialPlanning(true)
     try {
+      if (fixedSerial) {
+        const needsBuiltin = poseSequence.some(row => row.pose.source !== 'upload')
+        const builtin = needsBuiltin ? (await qc.ensureQueryData(posesQuery)).items : []
+        const ordered = planExplicitPoseSequence(recipe, poseSequence, [...builtin, ...customPoses.items], safeMode)
+        const rows = ordered.map(next => ({ recipe: next, prompt: customPrompt ?? buildRecipePrompt(next, apiConfig.stylePreset) }))
+        for (const row of rows) {
+          const issue = generationPreflight(apiConfig, row.recipe, row.prompt, 1).issue
+          if (issue) { toast.error(t(issue)); return }
+          const pose = row.recipe.pose
+          const image = new Image()
+          image.src = referenceImageUrl(poseImagePath(pose))
+          try { await image.decode() }
+          catch { throw new PoseSequenceError('missing', pose.姿势编号 || pose.id) }
+        }
+        await seedanceBatch.drive({ serial: rows, fixedPoseSequence: true })
+        return
+      }
       const [poses, costumes, portraits] = await Promise.all([
         serialSlots.pose ? qc.ensureQueryData(posesQuery).then(data => data.items) : [],
         serialSlots.costume ? qc.ensureQueryData(costumesQuery) : [],
@@ -485,7 +528,12 @@ function StudioPage() {
       })) })
     } catch (failure) {
       if (failure instanceof SerialPoolTooSmall) toast.error(t('{label}只有 {n} 个可替换项，请减少轮数或扩大换样范围。', { label: t(slotLabels[failure.slot]), n: failure.count }))
-      else toast.error(t('无法准备循环生成'))
+      else if (failure instanceof PoseSequenceError) {
+        const label = failure.reason === 'missing' ? '姿势 {id} 已无法读取；没有提交。'
+          : failure.reason === 'restricted' ? '当前安全模式限制了队列中的参考图；没有提交。'
+          : failure.reason === 'duplicate' ? '存在重复的姿势和视图；请先移除重复项。' : '请先选好人像、服装，并加入至少 3 个姿势。'
+        toast.error(t(label, { id: failure.item ?? '' }))
+      } else toast.error(t('无法准备循环生成'))
     } finally {
       serialPlanningRef.current = false
       setSerialPlanning(false)
@@ -562,7 +610,11 @@ function StudioPage() {
                   onChange={handleUploadFiles}
                 />
                 <ReferenceGalleryPicker disabled={uploadingSlot !== null || randomizingSlot !== null}
-                  openSlot={openGallerySlot} onOpenSlot={setOpenGallerySlot}
+                  openSlot={openGallerySlot} onOpenSlot={slot => {
+                    setOpenGallerySlot(slot)
+                    if (!slot) setSequencePicker(false)
+                  }}
+                  sequence={sequencePicker ? { count: poseSequence.length, add: addSequencePose } : undefined}
                   canGenerate={!batchControlsDisabled && serialReady && !missingReferences.length && !preflight.issue && (!useBatch || !seedanceBatch.submissionPaused)}
                   onGenerate={() => handleGenerate()} serial={serial} />
                 <Button
@@ -727,6 +779,7 @@ function StudioPage() {
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <span className="shrink-0 text-[11px] text-muted-foreground">{t('姿势')}</span>
+                          {recipe.pose.pose3dOutput && <span className="text-[10px] text-muted-foreground">{t(frozenLabel(recipe.pose))}</span>}
                           {recipe.pose.source !== 'upload' && (
                             <div
                               role="group"
@@ -798,7 +851,7 @@ function StudioPage() {
                     </Button>
                   </>
                 )}
-                {randomControls('pose', '姿势')}
+                {randomControls('pose', '姿势')}<Pose3DEntry />
               </div>
             </div>
 
@@ -1596,6 +1649,15 @@ function StudioPage() {
                 <Switch id="rh-serial-mode" checked={serial} onCheckedChange={setSerialMode} disabled={serialPlanning} />
               </div>
               {serial && <>
+                <div className="flex flex-wrap gap-2" role="group" aria-label={t('换样方式')}>
+                  <Button type="button" size="sm" variant={serialKind === 'random' ? 'default' : 'outline'}
+                    onClick={() => setSerialKind('random')} aria-pressed={serialKind === 'random'} disabled={serialPlanning}>{t('随机换样')}</Button>
+                  <Button type="button" size="sm" variant={fixedSerial ? 'default' : 'outline'}
+                    onClick={() => setSerialKind('fixed')} aria-pressed={fixedSerial} disabled={serialPlanning}>{t('指定姿势')}</Button>
+                </div>
+                {fixedSerial ? <PoseSequenceEditor rows={poseSequence} onChange={setPoseSequence} safeMode={safeMode}
+                  locked={serialPlanning || savingBatch} onPick={() => { setSequencePicker(true); setOpenGallerySlot('pose') }} />
+                  : <>
                 <p className="text-xs text-muted-foreground">{t('第 1 轮用当前配方；每张出图并保存后再提交下一张。换样沿用各槽的同类／全部设置。')}</p>
                 {customPrompt !== null && <p className="text-xs text-muted-foreground">{t('自定义提示词原样保留，若写死了人物、服装或动作，请先检查。')}</p>}
                 <Field label={t('循环轮数')}>
@@ -1611,7 +1673,8 @@ function StudioPage() {
                     {t(slotLabels[slot])} · {t(randomScopes[slot] === 'similar' ? '同类' : '全部')}
                   </label>)}
                 </div>
-                {!serialReady && <p className="text-xs text-destructive">{t('请先选好要换样的参考，并确认没有旧任务正在跟踪。')}</p>}
+                </>}
+                {!serialReady && !fixedSerial && <p className="text-xs text-destructive">{t('请先选好要换样的参考，并确认没有旧任务正在跟踪。')}</p>}
               </>}
             </div>}
             {useBatch && !serial && <Field label={t('出图数量')}>
@@ -1623,7 +1686,7 @@ function StudioPage() {
             </Field>}
             <div role="region" aria-label={t('生成前检查')} className="space-y-1 rounded-lg border bg-background px-3 py-2 text-xs">
               <p className="break-words font-medium">{t('生成前检查')} · {t(providerMeta.name)} · {preflightModel}</p>
-              <p className="text-muted-foreground">{serial ? t('共 {n} 轮，每次只提交 1 个任务', { n: serialRounds })
+              <p className="text-muted-foreground">{serial ? t('共 {n} 轮，每次只提交 1 个任务', { n: effectiveRounds })
                 : t('本次提交 {tasks} 个任务 · 每个任务 {refs} 张参考图 · 输出 {size}', {
                   tasks: preflight.submissions, refs: preflight.references, size: t(preflight.size),
                 })}</p>
@@ -1649,7 +1712,7 @@ function StudioPage() {
               ) : (
                 <>
                   <SparklesIcon className="size-4" />
-                  {serial ? t('开始循环 · {n} 轮', { n: serialRounds })
+                  {serial ? t('开始循环 · {n} 轮', { n: effectiveRounds })
                     : useBatch && hasQueuedBatch ? t('追加生成 · {n} 张', { n: batchCount })
                     : useBatch && batchCount > 1 ? t('生成 {n} 张', { n: batchCount }) : t('生成角色图')}
                 </>
@@ -1668,9 +1731,9 @@ function StudioPage() {
             title={t('生成结果')}
             className="@lg/section:grid-cols-1"
             actions={
-              previewUrl && !isGenerating ? (
+              displayPreviewUrl && !isGenerating ? (
                 <Button variant="outline" size="sm" asChild>
-                  <a href={previewUrl} download="image.png">
+                  <a href={displayPreviewUrl} download="image.png">
                     <DownloadIcon className="size-3.5" />
                     {t('下载图片')}
                   </a>
@@ -1721,14 +1784,16 @@ function StudioPage() {
                   <p className="whitespace-pre-wrap break-all text-left text-xs leading-relaxed text-muted-foreground">
                     {t(generationError)}
                   </p>
-                  {previewUrl && (
-                    <Button variant="ghost" size="sm" onClick={() => setZoomImageUrl(previewUrl)}>
+                  {displayPreviewUrl && (
+                    <Button variant="ghost" size="sm" onClick={() => setZoomImageUrl(displayPreviewUrl)}>
                       {t('查看上一张结果')}
                     </Button>
                   )}
                 </div>
-              ) : previewUrl ? (
-                <button type="button" aria-label={t('放大生成结果')} onClick={() => setZoomImageUrl(previewUrl)} className="cursor-zoom-in rounded-xl focus-visible:outline-2 focus-visible:outline-ring"><img src={previewUrl} alt={t('生成结果')} className="max-h-[480px] w-auto rounded-xl object-contain transition hover:opacity-95" /></button>
+              ) : previewHidden ? (
+                <p>{t('此轮素材在安全模式下隐藏。')}</p>
+              ) : displayPreviewUrl ? (
+                <button type="button" aria-label={t('放大生成结果')} onClick={() => setZoomImageUrl(displayPreviewUrl)} className="cursor-zoom-in rounded-xl focus-visible:outline-2 focus-visible:outline-ring"><img src={displayPreviewUrl} alt={t('生成结果')} className="max-h-[480px] w-auto rounded-xl object-contain transition hover:opacity-95" /></button>
               ) : (
                 <div className="flex flex-col items-center gap-2 text-center text-muted-foreground">
                   <SparklesIcon className="size-7 opacity-35" />
@@ -1757,7 +1822,7 @@ function StudioPage() {
 
       <ReferenceComparisonDialog result={comparisonResult} open={comparisonResult !== null} onOpenChange={(open) => !open && setComparisonResult(null)} />
       {/* 生成结果全屏放大灯箱 */}
-      <ImageViewer imageUrl={zoomImageUrl || ''} open={Boolean(zoomImageUrl)} onOpenChange={(open) => !open && setZoomImageUrl(null)} />
+      <ImageViewer imageUrl={zoomImageUrl || ''} open={Boolean(zoomImageUrl) && !(safeMode && history.some(row => row.imageUrl === zoomImageUrl && historyMediaStatus(row) === 'restricted'))} onOpenChange={(open) => !open && setZoomImageUrl(null)} />
 
       {/* 参考拼图独立弹窗（不占用主画布） */}
       <Dialog open={Boolean(stitchModalUrl)} onOpenChange={(o) => !o && setStitchModalUrl(null)}>

@@ -37,7 +37,7 @@ async function sendFile(base, pathname, req, res, localGallery = false) {
   res.writeHead(200, {
     'Content-Type': mime[extname(file).toLowerCase()] || 'application/octet-stream',
     'Content-Length': info.size,
-    'Cache-Control': !isSystemGalleryAsset(pathname) && pathname.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+    'Cache-Control': !pathname.startsWith('assets/pose3d/') && !isSystemGalleryAsset(pathname) && pathname.startsWith('assets/') ? 'public, max-age=31536000, immutable' : 'no-cache',
   })
   if (req.method === 'HEAD') return res.end()
   await pipeline(createReadStream(actual), res)

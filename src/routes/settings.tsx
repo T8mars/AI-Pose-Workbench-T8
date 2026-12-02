@@ -13,6 +13,7 @@ import { toast } from '@/lib/notifications'
 import { Field, Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
 import { GalleryStoragePanel } from '@/components/gallery/GalleryStoragePanel'
+import { PersonalBackupPanel } from '@/components/gallery/PersonalBackupPanel'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -112,6 +113,7 @@ function SettingsPage() {
       />
 
       <GalleryStoragePanel />
+      <PersonalBackupPanel />
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
         {PROVIDER_ORDER.map((id) => {

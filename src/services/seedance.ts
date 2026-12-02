@@ -235,8 +235,13 @@ export async function resumeSeedanceTask({ task, apiKey, signal, onProgress }: {
       try {
         if (!url) throw new GenerationResultUnavailable()
         onProgress?.({ stage: 'download', message: '真真 AI 正在下载生成结果…' })
-        const imageUrl = await downloadResult(url, signal)
-        return { imageUrl, sourceImageUrl: url, modelUsed: task.model, providerUsed: 'seedance' as const }
+        try {
+          const imageUrl = await downloadResult(url, signal)
+          return { imageUrl, sourceImageUrl: url, modelUsed: task.model, providerUsed: 'seedance' as const }
+        } catch (error) {
+          signal?.throwIfAborted()
+          throw new GenerationResultUnavailable('原任务已完成，但暂时无法取回图片。', { cause: error })
+        }
       } catch {
         signal?.throwIfAborted()
         throw new GenerationResultUnavailable('原任务未能下载有效图片。请按原编号重新查询结果，不要重发。')

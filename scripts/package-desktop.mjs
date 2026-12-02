@@ -3,12 +3,15 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { build as packageApp } from 'electron-builder'
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const scratch = join(root, '.desktop-build')
 const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const dist = resolve(root, process.env.T8_RELEASE_DIST || 'dist')
+const buildInfo = JSON.parse(await readFile(join(dist, 't8-build.json'), 'utf8'))
+if (buildInfo.version !== manifest.version) throw new Error('The desktop bundle must contain the current app version')
 await mkdir(scratch, { recursive: true })
 const stage = await mkdtemp(join(scratch, 'app-'))
 const runtime = join(stage, 'electron')
@@ -40,7 +43,7 @@ async function prepareStage() {
     cp(join(root, 'LICENSE'), join(stage, 'LICENSE')),
     cp(join(root, 'DISCLAIMER.md'), join(stage, 'DISCLAIMER.md')),
     cp(join(root, 'UPSTREAM_README.md'), join(stage, 'UPSTREAM_README.md')),
-    cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true }),
+    cp(dist, join(stage, 'dist'), { recursive: true }),
     writeFile(join(stage, 'package.json'), JSON.stringify({
       name, version, description: 'AI Pose Workbench · T8', author: 'T8mars', main: 'electron/main.cjs',
     })),
@@ -71,6 +74,9 @@ async function createPortableApp() {
       appId: 'com.t8mars.ai-pose-workbench',
       productName: 'AI Pose Workbench T8',
       electronVersion: manifest.devDependencies.electron,
+      // Keep app-supported desktop languages and both English/Chinese locale fallbacks.
+      // This does not alter or remove any gallery assets.
+      electronLanguages: ['en-US', 'en-GB', 'zh-CN', 'zh-TW', 'th'],
       directories: { output: join(root, 'release') },
       npmRebuild: false,
       files: ['package.json', 'electron/**/*', 'dist/**/*', 'LICENSE', 'DISCLAIMER.md', 'UPSTREAM_README.md'],

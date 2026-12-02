@@ -101,8 +101,10 @@ export async function idbUpdate<T>(key: string, change: (value: T | undefined) =
       let failure: unknown
       request.onsuccess = () => {
         try {
-          next = change(request.result as T | undefined)
-          store.put(next, key)
+          const previous = request.result as T | undefined
+          next = change(previous)
+          // A no-op must not try to grow a full store (for example, querying an existing task).
+          if (!Object.is(next, previous)) store.put(next, key)
         } catch (error) {
           failure = error
           tx.abort()
@@ -110,6 +112,40 @@ export async function idbUpdate<T>(key: string, change: (value: T | undefined) =
       }
       tx.oncomplete = () => resolve(next)
       tx.onerror = tx.onabort = () => reject(failure ?? tx.error ?? new Error('浏览器存储写入失败'))
+    })
+  } finally { db.close() }
+}
+
+
+/** Read dependencies and write changes in one transaction; a partial personal import is never visible. */
+export async function idbUpdateMany<T>(keys: readonly string[],
+  change: (values: readonly unknown[]) => { writes: readonly (readonly [string, unknown])[]; result: T }): Promise<T> {
+  if (!keys.length || new Set(keys).size !== keys.length) throw new Error('Invalid storage transaction keys')
+  const db = await openDb()
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite')
+      const store = tx.objectStore(STORE_NAME)
+      let result: T
+      let failure: unknown
+      let reads = keys.length
+      const requests = keys.map(key => store.get(key))
+      for (const request of requests) request.onsuccess = () => {
+        if (--reads !== 0) return
+        try {
+          const planned = change(requests.map(item => item.result))
+          result = planned.result
+          for (const [key, value] of planned.writes) {
+            if (!keys.includes(key)) throw new Error('Undeclared storage key')
+            store.put(value, key)
+          }
+        } catch (error) {
+          failure = error
+          tx.abort()
+        }
+      }
+      tx.oncomplete = () => resolve(result)
+      tx.onabort = tx.onerror = () => reject(failure ?? tx.error ?? new Error('Local storage transaction failed'))
     })
   } finally { db.close() }
 }

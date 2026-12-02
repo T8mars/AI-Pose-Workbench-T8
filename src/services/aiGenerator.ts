@@ -1,3 +1,4 @@
+import { frozenLabel } from '@/lib/frozenPose'
 import { generateWithPixAi, PIXAI_MODELS, type PixAiTaskHandle, type PreparedPixAiGeneration } from './pixai'
 import { generateWithSeedance, type PreparedSeedanceGeneration, type SeedanceTaskHandle } from './seedance'
 import { generateWithRunningHub, type RunningHubTaskHandle } from './runningHub'
@@ -317,7 +318,7 @@ export async function stitchRecipeCanvas(recipe: RecipeState): Promise<string> {
   if (recipe.pose) {
     list.push({
       tag: `图${idx++} · 姿势`,
-      sub: `${recipe.pose.姿势名称}（${recipe.pose.角度}${recipe.pose.useDepth ? ' · 深度图' : ''}）`,
+      sub: `${recipe.pose.姿势名称}（${recipe.pose.角度}${frozenLabel(recipe.pose) ? ' · '+frozenLabel(recipe.pose) : recipe.pose.useDepth ? ' · 深度图' : ''}）`,
       src: poseImagePath(recipe.pose),
     })
   }

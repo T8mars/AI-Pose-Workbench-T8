@@ -6,6 +6,8 @@ interface CatalogEntry {
 }
 
 export interface PoseItem extends CatalogEntry {
+  pose3dSceneId?: string
+  pose3dOutput?: 'model' | 'depth' | 'skeleton'
   source?: 'upload'
   /** 是否使用灰阶深度图（Depth Map）代替素体白模 */
   useDepth?: boolean

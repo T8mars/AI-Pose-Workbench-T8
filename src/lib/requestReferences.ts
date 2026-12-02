@@ -1,3 +1,4 @@
+import { frozenLabel } from '@/lib/frozenPose'
 import { poseImagePath } from '@/lib/recipeImages'
 import type { BatchProvider } from '@/lib/seedanceBatch'
 import type { RecipeState } from '@/types/gallery'
@@ -25,7 +26,7 @@ export function independentReferences(recipe: RecipeState): SingleReference[] {
     variants: [costume.views?.find((view) => view.id === costume.selectedView)?.label || costume.selectedView || ''].filter(Boolean),
     source: costume.预览图 || costume.原图 || costume.缩略图 })
   if (pose) add({ kind: 'pose', id: pose.id, label: '姿势', name: pose.姿势名称,
-    variants: [pose.角度, pose.source === 'upload' ? '上传图' : pose.useDepth ? '深度图' : '白模'].filter(Boolean),
+    variants: [pose.角度, frozenLabel(pose) || (pose.source === 'upload' ? '上传图' : pose.useDepth ? '深度图' : '白模')].filter(Boolean),
     source: poseImagePath(pose) })
   for (const extra of recipe.extraImages ?? []) {
     add({ kind: 'extra', id: extra.id, label: '附加图', name: extra.name, variants: [], source: extra.url })

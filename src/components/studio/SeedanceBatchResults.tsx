@@ -15,6 +15,8 @@ import type { GenerationHistoryItem } from '@/types/gallery'
 import { batchProvider, isRunningHubCapacityHold, serialHead, type SeedanceBatch } from '@/lib/seedanceBatch'
 import { requestReferencePlan } from '@/lib/requestReferences'
 import { RequestReferenceList } from '@/components/studio/RequestReferenceList'
+import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
+import { useStudio } from '@/store/studioStore'
 import { PROVIDER_META } from '@/services/aiGenerator'
 
 const STATUS = {
@@ -90,6 +92,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
 function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, checked, toggle }: Parameters<typeof SeedanceBatchResults>[0] & {
   batch: SeedanceBatch; checked: ReadonlySet<string>; toggle: (id: string) => void
 }) {
+  const { safeMode } = useStudio()
   const [recovery, setRecovery] = useState<{ itemId: string; taskId: string } | null>(null)
   const [packing, setPacking] = useState<'all' | 'retained' | null>(null)
   const { busy, paused, drive, progress, submissionPaused } = state
@@ -97,7 +100,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
   const model = batch.snapshot.models[provider]?.model
   const modelLabel = PROVIDER_META[provider].models.find(entry => entry.value === model)?.label || model || '—'
   const complete = batch.items.filter((item) => item.status === 'done').length
-  const results = batch.items.map((item) => history.find((entry) => entry.id === item.resultId))
+  const results = batch.items.map(item => safeMode && recipeHasRestrictedReference((item.variant?.snapshot ?? batch.snapshot).recipe)
+    ? undefined : history.find(entry => entry.id === item.resultId))
   const resultCount = results.filter(Boolean).length
   const retainedCount = batchArchiveSelection(results, true).length
   const head = batch.serial ? serialHead(batch) : undefined
@@ -154,11 +158,15 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
       </div>}
       <ol className={batch.items.length === 1 ? 'grid gap-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2'}>
         {batch.items.map((item, index) => {
-          const result = results[index]
           const snapshot = item.variant?.snapshot ?? batch.snapshot
+          const restricted = safeMode && recipeHasRestrictedReference(snapshot.recipe)
+          const result = restricted ? undefined : results[index]
+          const rescue = !restricted && !result ? state.rescueImages[item.id] : undefined
           const refs = requestReferencePlan(snapshot.recipe, provider === 'seedance' && snapshot.settings.sendStitchedSheet)
           const live = busy && (item.status === 'running' || item.status === 'preparing' || item.status === 'submitting')
-          const actionLabel = item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
+          const savedFailed = item.failure === 'save' || Boolean(rescue)
+          const actionLabel = savedFailed ? '已出图 · 本机未保存' : item.failure === 'download'
+            ? '已出图 · 未取回图片' : item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
           const capacityHold = isRunningHubCapacityHold(item)
           const guidance = batchFailureGuidance(item)
           const rejection = item.status === 'failed' && item.failure === 'rejected' ? item.runningHubRejection : undefined
@@ -174,8 +182,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                 </label> : <span className="font-medium tabular-nums">#{index + 1}</span>}
                 <span className={needsAttention || item.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{t(actionLabel)}</span>
               </div>
-              {batch.serial && <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">{item.variant?.summary ?? batch.summary}</p>}
-              {result ? <>
+              {restricted ? <p className="p-3 text-xs text-muted-foreground">{t('此轮素材在安全模式下隐藏。')}</p> : batch.serial && <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">{item.variant?.summary ?? batch.summary}</p>}
+              {restricted && item.status === 'done' ? null : result ? <>
                 <button type="button" aria-label={t('放大生成结果')} className="block aspect-[4/5] w-full cursor-zoom-in bg-muted" onClick={() => zoom(result.imageUrl)}>
                   <img src={result.imageUrl} alt={t('生成结果') + ' ' + (index + 1)} className="size-full object-contain" />
                 </button>
@@ -193,6 +201,13 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                   {item.status === 'preparing' && <span className="text-muted-foreground">{t('可能已上传参考图，尚未提交生成。')}</span>}
                   {(needsAttention || item.status === 'failed') && <CircleAlertIcon className="size-4 text-destructive" />}
                   {item.status === 'done' && <span className="text-muted-foreground">{t('历史图片已删除')}</span>}
+                  {rescue && <>
+                    <img src={rescue} alt={t('已取回的成片')} className="max-h-36 w-full rounded-lg object-contain" />
+                    <p className="text-muted-foreground">{t('成片暂存在本窗口。请先另存，关闭页面后只能按原任务查询。')}</p>
+                    <Button size="sm" type="button" asChild>
+                      <a href={rescue} download={`t8-recovered-${index + 1}.${extension(rescue).replace('jpeg','jpg')}`}><DownloadIcon />{t('另存这张成片')}</a>
+                    </Button>
+                  </>}
                   {(guidance || progress[item.id]) && <p className="max-h-24 overflow-auto break-words text-muted-foreground">{t(guidance || progress[item.id].message)}</p>}
                     {rejection && <p className="break-words text-xs text-muted-foreground">
                       {rejection.code === undefined
@@ -213,7 +228,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                     </form>
                   )}
                   <div className="mt-auto flex min-w-0 flex-wrap gap-1">
-                    {item.status === 'attention' && item.task && (
+                    {(item.status === 'attention' || rescue) && item.task && (
                       <Button variant="outline" size="sm" onClick={() => void drive({ manual: true, resume: item.id })}><ScanSearchIcon />{t('查询原任务')}</Button>
                     )}
                     {item.failure === 'access' && <Button variant="ghost" size="sm" asChild><Link to="/settings">{t('检查渠道设置')}</Link></Button>}
@@ -233,7 +248,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                 </div>
               )}
               {!result && <div className="min-h-12" aria-hidden="true" />}
-              {item.referenceBindings && <div className="border-t p-2 text-xs">
+              {!restricted && item.referenceBindings && <div className="border-t p-2 text-xs">
                 <RequestReferenceList refs={refs} runningHub bindings={item.referenceBindings} />
               </div>}
             </li>

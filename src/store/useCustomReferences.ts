@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { idbRead, idbWrite } from '@/lib/idbStorage'
+import { idbRead, idbUpdate } from '@/lib/idbStorage'
+import { PERSONAL_CHANGED } from '@/lib/personalArchive'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
 import { customReference, CUSTOM_REFERENCE_SECTIONS, type ReferenceKind, type ReferenceItems } from '@/lib/recipeImages'
 import { t } from '@/i18n'
@@ -32,19 +33,23 @@ export function useCustomReferences<K extends ReferenceKind>(kind: K) {
 
   useEffect(() => {
     let active = true
-    idbRead<ReferenceItems[K][]>(storageKey).then((stored) => {
-      if (active) { setItems(stored ?? []); setReady(true) }
-    }).catch(() => { if (active) setError(t('无法读取自定义素材，请恢复浏览器存储后刷新。')) })
-    return () => { active = false }
+    const refresh = () => {
+      void idbRead<ReferenceItems[K][]>(storageKey).then((stored) => {
+        if (active) { setItems(stored ?? []); setReady(true) }
+      }).catch(() => { if (active) setError(t('无法读取自定义素材，请恢复浏览器存储后刷新。')) })
+    }
+    const bus = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(PERSONAL_CHANGED)
+    if (bus) bus.onmessage = refresh
+    window.addEventListener(PERSONAL_CHANGED, refresh)
+    refresh()
+    return () => { active = false; bus?.close(); window.removeEventListener(PERSONAL_CHANGED, refresh) }
   }, [storageKey])
 
   function update(change: (previous: ReferenceItems[K][]) => ReferenceItems[K][]) {
     if (!ready) return Promise.reject(new Error(t('自定义素材尚未加载')))
     const write = serial.current.catch(() => {}).then(async () => {
       const commit = async () => {
-        const current = await idbRead<ReferenceItems[K][]>(storageKey) ?? []
-        const next = change(current)
-        await idbWrite(storageKey, next)
+        const next = await idbUpdate<ReferenceItems[K][]>(storageKey, current => change(current ?? []))
         setItems(next)
       }
       if (navigator.locks) await navigator.locks.request(storageKey, commit)

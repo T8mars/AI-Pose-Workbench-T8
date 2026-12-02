@@ -4,6 +4,7 @@ import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, HistoryIcon, ScanSearchIc
 import { useState } from 'react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
 import { HISTORY_LIMIT } from '@/lib/historyRetention'
+import { historyMediaStatus } from '@/lib/generationPrivacy'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -31,7 +32,7 @@ const LABELS = { portrait: '人像', costume: '服装', pose: '姿势', extra: '
 function HistoryPage() {
   const { history: allHistory, hydrated, safeMode, removeHistoryItem, clearHistory, setCustomPrompt } = useStudio()
   const navigate = useNavigate()
-  const history = safeMode ? allHistory.filter(item => !item.importedWork?.restricted) : allHistory
+  const history = safeMode ? allHistory.filter(item => historyMediaStatus(item) !== 'restricted') : allHistory
   const [query, setQuery] = useState('')
   const [retainedOnly, setRetainedOnly] = useState(false)
   const [details, setDetails] = useState<string | null>(null)
@@ -47,6 +48,7 @@ function HistoryPage() {
     else toast.info(t('最多对比两张，请先移除一张。'))
   }
   const selected = history.find((item) => item.id === details)
+  const visibleComparison = comparing && history.some(item => item.id === comparing.id) ? comparing : null
   const term = query.trim().toLowerCase()
   const visible = history.filter((item) => (!retainedOnly || item.retained) && `${item.recipeSummary} ${item.model} ${item.prompt}`.toLowerCase().includes(term))
 
@@ -92,6 +94,7 @@ function HistoryPage() {
                   <p className="truncate text-sm font-medium" title={item.recipeSummary}>{item.recipeSummary}</p>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                     <span className="max-w-full truncate font-mono" title={item.model}>{item.model}</span>
+                    {historyMediaStatus(item) === 'unclassified' && <span>{t('未分类旧记录')}</span>}
                     <time dateTime={new Date(item.createdAt).toISOString()}>{new Date(item.createdAt).toLocaleString()}</time>
                   </div>
                   <div className="flex flex-wrap items-center gap-1">
@@ -114,7 +117,7 @@ function HistoryPage() {
         toast.success(t('已恢复该图提示词'))
         void navigate({ to: '/studio' })
       }} />}
-      <ReferenceComparisonDialog result={comparing} open={Boolean(comparing)} onOpenChange={(open) => { if (!open) setComparing(null) }} />
+      <ReferenceComparisonDialog result={visibleComparison} open={Boolean(visibleComparison)} onOpenChange={(open) => { if (!open) setComparing(null) }} />
       {outputPair.length === 2 && <ReferenceComparisonDialog result={outputPair[0]} comparisonTarget={outputPair[1]}
         open={openOutputPair?.length === 2 && availableOutputIds.every((id, i) => id === openOutputPair[i])} onOpenChange={open => { if (!open) setOpenOutputPair(null) }} />}
     </>

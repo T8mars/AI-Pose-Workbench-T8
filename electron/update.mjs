@@ -11,7 +11,8 @@ export const UPDATE_SIGNATURE = 'windows-x64-update.sig'
 const latestUrl = 'https://api.github.com/repos/' + UPDATE_REPO + '/releases/latest'
 const releaseFiles = 'https://github.com/' + UPDATE_REPO + '/releases/download/'
 const redirectHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com', 'github-releases.githubusercontent.com'])
-const maxSize = 350 * 1024 * 1024
+// Keep schema 1 compatible with published clients that fetch only the latest release.
+export const maxPortableSize = 350 * 1024 * 1024
 export const maxLegacyWebSize = 900 * 1024 * 1024
 
 function versionParts(version) {
@@ -78,7 +79,7 @@ export function verifyManifest(content, signature, publicKey, version) {
   if (data.schema !== 1 || data.repository !== UPDATE_REPO || data.version !== version ||
       data.platform !== 'win32' || data.arch !== 'x64' || data.asset !== portableAssetName(version) ||
       typeof data.notes !== 'string' || !data.notes.trim() || data.notes.length > 6000 ||
-      !Number.isSafeInteger(data.size) || data.size <= 0 || data.size > maxSize ||
+      !Number.isSafeInteger(data.size) || data.size <= 0 || data.size > maxPortableSize ||
       typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(data.sha256)) throw new Error('更新清单与版本不匹配')
   let legacyWeb
   if (data.legacyWeb !== undefined) {
