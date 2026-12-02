@@ -4,7 +4,9 @@
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.5/AI-Pose-Workbench-T8-2.2.5-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [原版使用说明与免责声明](UPSTREAM_README.md)
+**[下载 Windows x64 便携版 EXE](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.2.6/AI-Pose-Workbench-T8-2.2.6-win-x64.exe)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+
+> 图库含部分 18+ 参考素材，默认由安全模式隐藏。**代码的 MIT 许可不覆盖图库图片及第三方原始数据**。请先阅读[免责声明与素材说明](DISCLAIMER.md)；上游文件原样保留。
 
 ![Windows 桌面版合成台，左侧为参考图、模型和提示词，右侧为批次结果](docs/screenshots/studio.webp)
 
@@ -24,7 +26,7 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.5-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载 `AI-Pose-Workbench-T8-2.2.6-win-x64.exe`。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 

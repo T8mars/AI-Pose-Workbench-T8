@@ -38,6 +38,7 @@ async function prepareStage() {
   await Promise.all([
     ...desktopFiles.map((file) => cp(join(root, 'electron', file), join(runtime, file))),
     cp(join(root, 'LICENSE'), join(stage, 'LICENSE')),
+    cp(join(root, 'DISCLAIMER.md'), join(stage, 'DISCLAIMER.md')),
     cp(join(root, 'UPSTREAM_README.md'), join(stage, 'UPSTREAM_README.md')),
     cp(join(root, 'dist'), join(stage, 'dist'), { recursive: true }),
     writeFile(join(stage, 'package.json'), JSON.stringify({
@@ -72,7 +73,7 @@ async function createPortableApp() {
       electronVersion: manifest.devDependencies.electron,
       directories: { output: join(root, 'release') },
       npmRebuild: false,
-      files: ['package.json', 'electron/**/*', 'dist/**/*', 'LICENSE', 'UPSTREAM_README.md'],
+      files: ['package.json', 'electron/**/*', 'dist/**/*', 'LICENSE', 'DISCLAIMER.md', 'UPSTREAM_README.md'],
       win: {
         target: [{ target: 'portable', arch: ['x64'] }],
         signExecutable: false,

@@ -18,16 +18,20 @@ import shutil
 from PIL import Image, ImageChops, ImageStat
 
 
-POSE = r't8_editorial_P(?:08[1-9]|09[0-9]|1[0-9]{2}|2[0-8][0-9]|29[0-4])_(?:front|side|diag|low|high)'
+POSE = r't8_editorial_P(?:08[1-9]|09[0-9]|1[0-9]{2}|2[0-9]{2}|3[0-8][0-9]|39[0-7])_(?:front|side|diag|low|high)'
 FILES = {
     'line': ('assets/system-poses/img', POSE + r'\.png'),
     'depth': ('assets/system-poses/img/depth', POSE + r'\.webp'),
-    'portrait': ('assets/system-portraits/img', r'T8-FACE-R[23]-(?:0[0-9][1-9]|0[1-9]0|100)\.webp'),
+    'line-thumb': ('assets/system-poses/thumbs', POSE + r'\.jpg'),
+    'depth-thumb': ('assets/system-poses/thumbs/depth', POSE + r'\.webp'),
+    'portrait': ('assets/system-portraits/img', r'T8-FACE-R[234]-(?:0[0-9][1-9]|0[1-9]0|100)\.webp'),
 }
 OPTIONS = {
-    'line': ((96, 98, 100), 43.0, 30),
-    'depth': ((98, 100), 48.0, 7),
-    'portrait': ((94, 96, 98, 100), 38.0, None),
+    'line': ((88, 90, 94, 98, 100), 44.0, 24),
+    'depth': ((94, 96, 98, 100), 48.0, 8),
+    'line-thumb': ((85, 90, 95), 39.0, 35),
+    'depth-thumb': ((94, 97, 100), 46.0, 10),
+    'portrait': ((89, 92, 95, 98, 100), 38.0, None),
 }
 
 
@@ -39,8 +43,17 @@ def encode(root, kind, file):
     original = file.read_bytes()
     previous = file.relative_to(root).as_posix()
     qualities, minimum, peak_limit = OPTIONS[kind]
+    if file.name.startswith('t8_editorial_P397_'):
+        # These repaired originals and corresponding thumbnails/depth were reviewed
+        # by exact hash. Keep their package bytes and their existing URLs intact.
+        with Image.open(BytesIO(original)) as opened:
+            size = opened.size
+        return {'kind': kind, 'old': previous, 'path': previous,
+                'rawSha256': digest(original), 'sha256': digest(original), 'dimensions': size,
+                'rawSize': len(original), 'size': len(original), 'psnr': 100.0, 'maxDelta': 0}
     with Image.open(BytesIO(original)) as opened:
-        if opened.format != ('PNG' if kind == 'line' else 'WEBP'):
+        expected = {'line': 'PNG', 'line-thumb': 'JPEG'}.get(kind, 'WEBP')
+        if opened.format != expected:
             raise ValueError(f'Unexpected source format: {previous}')
         if 'A' in opened.getbands() and opened.getchannel('A').getextrema() != (255, 255):
             raise ValueError(f'Unexpected non-opaque alpha channel: {previous}')
@@ -48,12 +61,16 @@ def encode(root, kind, file):
     destination, final, psnr, peak = file, original, 100.0, 0
     for quality in (*qualities, None) if kind == 'line' else qualities:
         memory = BytesIO()
-        source.save(memory, 'WEBP', quality=quality or 90, method=3, lossless=quality is None)
+        output_format = 'JPEG' if kind == 'line-thumb' else 'WEBP'
+        if output_format == 'JPEG':
+            source.save(memory, output_format, quality=quality, subsampling=0, optimize=True)
+        else:
+            source.save(memory, output_format, quality=quality or 90, method=3, lossless=quality is None)
         encoded = memory.getvalue()
         if len(encoded) >= len(original):
             continue
         with Image.open(BytesIO(encoded)) as decoded:
-            if decoded.format != 'WEBP' or decoded.size != source.size:
+            if decoded.format != output_format or decoded.size != source.size:
                 raise ValueError(f'Unexpected output format or size: {previous}')
             delta = ImageChops.difference(source, decoded.convert('RGB'))
         variance = sum(r * r for r in ImageStat.Stat(delta).rms) / 3
