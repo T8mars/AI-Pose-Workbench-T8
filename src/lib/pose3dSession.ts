@@ -7,6 +7,7 @@ export type Output = 'model' | 'depth' | 'skeleton'
 export interface ScenePose {v:1; source:string; stage:number; locks:Record<string,{kind:string}>; [key:string]:unknown}
 export interface PoseCapabilities { calibrated:boolean; hand:{l:boolean; r:boolean} }
 export interface Rig {
+ dragTool:(tool:'move'|'rotate',axis:'free'|'x'|'y'|'z', fine:boolean)=>void
  load:(data?:ArrayBuffer|null,id?:string)=>Promise<{kind:string;supported:boolean;bones:string[];detail?:string;capabilities?:PoseCapabilities}>
  mode:(mode:'pose'|'camera')=>void; select:(name:string)=>void; move:(name:string,x:number,y:number,z:number)=>void
  rotate:(name:string,axis:string,degrees:number)=>void; hand:(name:string,form:string)=>void;mirror:(name:string,whole:boolean)=>void

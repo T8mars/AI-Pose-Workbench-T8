@@ -4,7 +4,7 @@
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.3.0/T8-Pose-Workbench-2.3.0-win-x64.zip)** · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+**[下载 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.3.1/T8-Pose-Workbench-2.3.1-win-x64.zip)** · [含公开图库的 Windows 整合包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.3.1/T8-Pose-Workbench-2.3.1-public-gallery-win-x64.zip) · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
 
 > 图库含部分 18+ 参考素材，默认由安全模式隐藏。**代码的 MIT 许可不覆盖图库图片及第三方原始数据**。请先阅读[免责声明与素材说明](DISCLAIMER.md)；上游文件原样保留。
 
@@ -14,7 +14,7 @@
 
 ## 离线 3D 摆姿与完整主档案
 
-在「动作姿势库」或合成台的姿势卡旁打开 **3D 摆姿**。不用安装 ComfyUI，也不必下载人偶；拖动手腕、脚踝，或者用关节列表和精调按钮。观察镜头和输出机位独立。「使用此姿势」仅送入一张定稿参考图，不生成、不上传模型。可另存至自定义姿势或一次保存五视图。导入支持自包含 GLB；静态和未映射的模型仅用于构图，不能凭骨名猜映射。
+在「动作姿势库」或合成台的姿势卡旁打开 **3D 摆姿**。不用安装 ComfyUI，也不必下载人偶；拖动手腕、脚踝，或选中关节后切换「旋转」，用鼠标拖动来转头、侧倾或拧腕；也可按轴精调。观察镜头和输出机位独立。「使用此姿势」仅送入一张定稿参考图，不生成、不上传模型。可另存至自定义姿势或一次保存五视图。导入支持自包含 GLB；静态和未映射的模型仅用于构图，不能凭骨名猜映射。
 
 手动分发以**完整主档案 ZIP**为准：便携程序内嵌可摆姿人体，ZIP 另外保留原始 CC0 人体形变文件及许可证。单文件不方便传输时，可用同内容的分卷（全部放在一起，用 7-Zip 打开 .001）。旧便携版先用签名清单验证小型分卷下载器，它会续传并校验全部卷和最终 EXE；旧网页启动器仍走完整网页更新包。
 
@@ -35,7 +35,7 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载完整离线包 `T8-Pose-Workbench-2.3.0-win-x64.zip`，解压后运行里面的 EXE。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载完整离线包 `T8-Pose-Workbench-2.3.1-win-x64.zip`，解压后运行里面的 EXE。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 

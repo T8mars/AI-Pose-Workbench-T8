@@ -45,6 +45,8 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  const [part,setPart]=useState('hand_r'),[canPose,setCanPose]=useState(false),[mode,setMode]=useState<'pose'|'camera'>('pose')
  const [output,setOutput]=useState<Output>(initial?.pose3dOutput||'model'),[name,setName]=useState(initial?.pose3dSceneId?initial.姿势名称:'我的 3D 姿势')
  const [msg,say]=useState(''),[busy,setBusy]=useState(true),[ready,setReady]=useState(false),[small,setSmall]=useState(false)
+ const [dragTool,setDragTool]=useState<'move'|'rotate'>('move'),[dragAxis,setDragAxis]=useState<'free'|'x'|'y'|'z'>('free')
+ useEffect(()=>{if(ready)rig.current?.dragTool(dragTool,dragAxis,small)},[ready,dragTool,dragAxis,small])
  const [xray,setXray]=useState(false),[group,setGroup]=useState('常用'),[pending,setPending]=useState<Pending|null>(null),[preview,setPreview]=useState('')
  const dirty=useRef(false),active=useRef(true),lost=useRef(false)
  useBlocker({shouldBlockFn:()=>{if(!dirty.current)return false;say('有尚未保存的修改。请先保存，或关闭摆姿台并选择放弃修改。');return true},enableBeforeUnload:false})
@@ -169,7 +171,7 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  return <dialog ref={dialog} aria-labelledby="p3d-title" className="p3d" onCancel={e=>{e.preventDefault();if(pending)continueEditing();else if(preview)setPreview('');else if(r?.cancel())hist();else requestAction({type:'close'})}} onKeyDown={onKeys}>
  <header><div><h2 id="p3d-title">3D 摆姿台</h2><small>{source}</small></div><button type="button" aria-label="关闭摆姿台" disabled={!!pending||busy&&ready} onClick={()=>requestAction({type:'close'})}>关闭</button></header>
  <div className="p3d-main" inert={!!pending}><div className="p3d-stage"><canvas ref={canvas} tabIndex={ready?0:-1} aria-label="3D 人体编辑视口" aria-describedby="p3d-hint" style={{pointerEvents:ready&&!busy?'auto':'none'}}/>{preview&&<div className="p3d-preview"><img src={preview} alt="实际输出参考图"/><button type="button" onClick={()=>setPreview('')}>返回编辑</button></div>}
- {!preview&&<span id="p3d-hint" className="p3d-hint">{!ready?'场景未就绪':mode==='pose'?'拖彩点摆姿；也可在关节列表选择。视口内方向键移动，PgUp / PgDn 前后，Shift 精调。':'拖动旋转，滚轮缩放；采用视角才改变输出'}</span>}</div>
+ {!preview&&<span id="p3d-hint" className="p3d-hint">{!ready?'场景未就绪':mode==='camera'?'拖动旋转镜头，滚轮缩放；采用视角才改变输出':dragTool==='rotate'?'旋转「'+label(part)+'」：'+(dragAxis==='free'?'横拖左右转，竖拖前后转':dragAxis==='x'?'上下拖动绕 X 轴转动':'左右拖动绕 '+dragAxis.toUpperCase()+' 轴转动')+'；按住 Shift 精调。':'左键拖彩点移动；右键拖动旋转关节。方向键移动，PgUp / PgDn 前后，Shift 精调。'}</span>}</div>
  <aside><label>姿势名称<input value={name} maxLength={70} disabled={busy||!ready} onChange={e=>{setName(e.target.value);dirty.current=true}}/></label>
  <div className="p3d-row"><input hidden type="file" accept=".glb,.vrm,model/gltf-binary" ref={file} onChange={e=>chooseFile(e.target.files?.[0])}/>
  <button type="button" disabled={busy||!r||lost.current} onClick={()=>file.current?.click()}>导入 GLB</button>
@@ -184,6 +186,13 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  {canPose&&<fieldset disabled={!ready||busy}><legend>人物</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
  <div className="p3d-row"><select aria-label="关节分组" value={group} onChange={e=>setGrouping(e.target.value)}>{activeGroups.map(n=><option key={n}>{n}</option>)}</select>
  <select aria-label="选择关节" value={part} onChange={e=>select(e.target.value)}>{keys.filter(n=>inGroup(n,group)).map(n=><option key={n} value={n}>{label(n)}</option>)}</select></div>
+ <div className="p3d-row" role="group" aria-label="鼠标操作">
+  {btn('移动关节',()=>{setDragTool('move');r?.mode('pose');setMode('pose')},mode==='pose'&&dragTool==='move')}
+  {btn('旋转关节',()=>{setDragTool('rotate');r?.mode('pose');setMode('pose')},mode==='pose'&&dragTool==='rotate')}
+ </div>
+ {dragTool==='rotate'&&mode==='pose'&&<label>旋转方式 <select aria-label="鼠标旋转轴" value={dragAxis} onChange={e=>setDragAxis(e.target.value as typeof dragAxis)}>
+  <option value="free">自由转动（横拖 / 竖拖）</option><option value="x">X · 俯仰（竖拖）</option><option value="y">Y · 转向（横拖）</option><option value="z">Z · 侧倾（横拖）</option>
+ </select></label>}
  <label><input type="checkbox" checked={xray} onChange={e=>{setXray(e.target.checked);r?.xray(e.target.checked)}}/> 透视所选关节</label>
  <label><input type="checkbox" checked={small} onChange={e=>setSmall(e.target.checked)}/> 精调（{small?'0.5 cm / 1°':'3 cm / 5°'}）</label>
  <small>{part==='Root'?'移动整个人物；XYZ 围绕整体根旋转。':part==='pelvis'?'移动骨盆带动子骨链；已锁的手脚尽量停留在锁点。':part.startsWith('hand_')||part.startsWith('foot_')?'移动手脚目标，带动整条肢体。':/^(lowerarm|calf)_/.test(part)?'移动改变肘膝弯向；XYZ 调整所选关节自身的旋转。':'移动会带动上级骨骼，使所选点换位；XYZ 调整所选关节自身的旋转。'}</small>

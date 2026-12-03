@@ -70,7 +70,7 @@ export async function createRig(canvas,notify){
   selected='hand_r';exposed=false;xray=false;view('正面');shot=camera();setMode(valid?'pose':'camera');stageSet(0);draw();return {kind,supported,bones:Object.keys(bones),detail,capabilities}
  }
  function select(n){if(!bones[n])return;exposed=true;selected=n;notify('select',n);draw()}
- function setMode(m){mode=m;orbit.enabled=mode==='camera'||!supported;draw()}
+ function setMode(m){up();mode=m;orbit.enabled=mode==='camera'||!supported;cursor();draw()}
  // Pointer, keyboard, numeric controls and saved scenes all use the same kinematics.
  function updatedSkin(){meshRoot?.traverse(o=>{if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null}});draw()}
  const action=method=>(...args)=>{controls?.[method](...args);updatedSkin()}
@@ -84,14 +84,45 @@ export async function createRig(canvas,notify){
   controls.restore(s);stageSet(s.stage);shot=structuredClone(s.shot);useCamera(s.camera);updatedSkin()
  }
  const ray=new T.Raycaster(),mouse=new T.Vector2()
+ let mouseTool='move',mouseAxis='free',mouseFine=false
+ function cursor(){canvas.style.cursor=mode==='pose'&&supported&&(mouseTool==='rotate'||gest?.rotating)?(gest?'grabbing':'grab'):''}
+ function dragTool(tool,axis='free',fine=false){if(tool!==mouseTool||axis!==mouseAxis)up();mouseTool=tool;mouseAxis=axis;mouseFine=fine;cursor()}
  function cast(ev){const r=canvas.getBoundingClientRect();mouse.set((ev.clientX-r.left)/r.width*2-1,-(ev.clientY-r.top)/r.height*2+1);ray.setFromCamera(mouse,cam)}
- function down(ev){if(mode!=='pose'||!supported||ev.button!==0)return;cast(ev);const hit=ray.intersectObjects([...marks.values()].filter(m=>m.visible),false)[0];if(!hit)return
-  const front=ray.intersectObject(meshRoot,true)[0];if(front&&hit.distance>front.distance+.12&&!(xray&&hit.object.userData.bone===selected))return
-  select(hit.object.userData.bone);const plane=new T.Plane().setFromNormalAndCoplanarPoint(cam.getWorldDirection(V()),hit.point);gest={plane,last:hit.point.clone(),moved:false,id:ev.pointerId,x:ev.clientX,y:ev.clientY};canvas.setPointerCapture(ev.pointerId)}
- function drag(ev){if(!gest||ev.pointerId!==gest.id)return;if(!gest.moved&&Math.hypot(ev.clientX-gest.x,ev.clientY-gest.y)<3)return;cast(ev);const p=ray.ray.intersectPlane(gest.plane,V());if(!p)return;if(!gest.moved){notify('begin');gest.moved=true}move(selected,p.clone().sub(gest.last));gest.last=p}
- function up(){gest=null}
+ function down(ev){
+  if(gest||mode!=='pose'||!supported||(ev.button!==0&&ev.button!==2))return
+  const rotating=ev.button===2||mouseTool==='rotate'
+  cast(ev);let hit=ray.intersectObjects([...marks.values()].filter(m=>m.visible),false)[0]
+  if(hit){const front=ray.intersectObject(meshRoot,true)[0];if(front&&hit.distance>front.distance+.12&&!(xray&&hit.object.userData.bone===selected))hit=null}
+  if(!hit&&!rotating)return
+  if(hit)select(hit.object.userData.bone)
+  if(!bones[selected])return
+  gest={rotating,bone:selected,axis:mouseTool==='rotate'?mouseAxis:'free',id:ev.pointerId,x:ev.clientX,y:ev.clientY,moved:false}
+  if(!rotating){gest.plane=new T.Plane().setFromNormalAndCoplanarPoint(cam.getWorldDirection(V()),hit.point);gest.last=hit.point.clone()}
+  canvas.focus({preventScroll:true});canvas.setPointerCapture(ev.pointerId);ev.preventDefault();cursor()
+ }
+ function begin(){if(!gest.moved){notify('begin');gest.moved=true}}
+ function drag(ev){
+  if(!gest||ev.pointerId!==gest.id)return
+  const dx=ev.clientX-gest.x,dy=ev.clientY-gest.y
+  if(!gest.moved&&Math.hypot(dx,dy)<3)return
+  if(gest.rotating){
+   const sensitivity=(mouseFine||ev.shiftKey)?0.1:0.5
+   const pitch=(gest.axis==='free'||gest.axis==='x')?dy*sensitivity:0
+   const yaw=(gest.axis==='free'||gest.axis==='y')?dx*sensitivity:0
+   const roll=gest.axis==='z'?-dx*sensitivity:0
+   if(!pitch&&!yaw&&!roll)return
+   begin()
+   // Small increments honour the same joint limits even when the OS coalesces pointer events.
+   const steps=Math.max(1,Math.ceil(Math.max(Math.abs(pitch),Math.abs(yaw),Math.abs(roll))/4))
+   for(let i=0;i<steps;i++){if(yaw)controls.rotate(gest.bone,'y',yaw/steps);if(pitch)controls.rotate(gest.bone,'x',pitch/steps);if(roll)controls.rotate(gest.bone,'z',roll/steps)}
+   updatedSkin()
+  }else{cast(ev);const p=ray.ray.intersectPlane(gest.plane,V());if(!p)return;begin();move(gest.bone,p.clone().sub(gest.last));gest.last=p}
+  gest.x=ev.clientX;gest.y=ev.clientY;ev.preventDefault()
+ }
+ function up(ev){if(!gest||ev&&ev.pointerId!==gest.id)return;const id=gest.id;gest=null;if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);cursor()}
+ function menu(ev){if(mode==='pose'&&supported)ev.preventDefault()}
  function contextLost(ev){ev.preventDefault();notify('lost','3D 图形环境已中断，原姿势槽未更改。请关闭编辑器后重开。')}
- const evs={pointerdown:down,pointermove:drag,pointerup:up,pointercancel:up,webglcontextlost:contextLost};Object.entries(evs).forEach(([e,h])=>canvas.addEventListener(e,h))
+ const evs={pointerdown:down,pointermove:drag,pointerup:up,pointercancel:up,lostpointercapture:up,contextmenu:menu,webglcontextlost:contextLost};Object.entries(evs).forEach(([e,h])=>canvas.addEventListener(e,h))
  async function capture(depth=false,angle='当前机位'){
   if(!host)throw Error('模型未就绪');const old=camera(),bg=scene.background,override=scene.overrideMaterial,size=rend.getSize(new T.Vector2()),pr=rend.getPixelRatio(),space=rend.outputColorSpace
   const skeleton=depth==='skeleton';const depthMat=depth===true?new T.MeshDepthMaterial():null;let sticks=null
@@ -102,7 +133,7 @@ export async function createRig(canvas,notify){
    return canvas.toDataURL('image/png')
   }finally{if(sticks){release(sticks);host.visible=true;pad.visible=stage>.001}scene.background=bg;scene.overrideMaterial=override;depthMat?.dispose();rend.outputColorSpace=space;helpers.visible=grid.visible=true;rend.setPixelRatio(pr);rend.setSize(size.x,size.y,false);cam.aspect=size.x/size.y;useCamera(old);draw()}
  }
- return {load,mode:setMode,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,pose,restore,view,adopt:()=>{shot=camera()},capture,resize,
+ return {load,mode:setMode,dragTool,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,pose,restore,view,adopt:()=>{shot=camera()},capture,resize,
   cancel:()=>{const changed=gest?.moved;up();return changed},get kind(){return kind},get supported(){return supported},get keys(){return Object.keys(bones)},get selected(){return selected},
   dispose(){dead=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();Object.entries(evs).forEach(([e,h])=>canvas.removeEventListener(e,h));release(host);release(grid);release(pad);markerGeo.dispose();matList.forEach(m=>m.dispose());modelMaterial.dispose();rend.dispose();rend.forceContextLoss()}
  }

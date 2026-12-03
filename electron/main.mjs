@@ -46,14 +46,25 @@ async function openWorkbench() {
     server.listen(port, '127.0.0.1', done)
   })
 
+  const versionSuffix = ' v' + app.getVersion()
+  const versionedTitle = (title) => {
+    const text = title?.trim() || 'AI Pose Workbench · T8'
+    return text.endsWith(versionSuffix) ? text : text + versionSuffix
+  }
   window = new BrowserWindow({
-    title: 'AI Pose Workbench · T8',
+    title: versionedTitle(),
     width: 1480, height: 1000, minWidth: 820, minHeight: 600,
     backgroundColor: '#f6f6f5', autoHideMenuBar: true, show: false,
     webPreferences: {
       preload: app.getAppPath() + '/electron/preload.cjs',
       nodeIntegration: false, contextIsolation: true, sandbox: true,
     },
+  })
+  // Renderer titles (including setup and later navigation) otherwise replace the
+  // native window caption and its Windows taskbar preview.
+  window.on('page-title-updated', (event, title) => {
+    event.preventDefault()
+    window.setTitle(versionedTitle(title))
   })
   const contents = window.webContents
   const session = contents.session
