@@ -4,6 +4,8 @@ import {GLTFLoader} from './GLTFLoader.mjs'
 import {prepareGLB} from './import.mjs'
 import {mapHumanoid} from './mapping.mjs'
 import {createPoseControls,validateCamera} from './kinematics.mjs'
+import {POSE_PRESETS,POSE_PRESET_BY_ID} from './pose-presets.mjs'
+export const posePresets=POSE_PRESETS.map(({id,name,group,tags})=>({id,name,group,tags}))
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
 const wp=b=>b.getWorldPosition(V())
 const angles={正面:[0,0],侧面:[90,0],斜侧:[40,8],俯视:[0,65],仰视:[0,-35]}
@@ -47,7 +49,17 @@ export async function createRig(canvas,notify){
  const observer=new ResizeObserver(resize);observer.observe(canvas);orbit.addEventListener('change',draw)
  function camera(){return {p:cam.position.toArray(),t:orbit.target.toArray(),zoom:cam.zoom}}
  function useCamera(c){cam.position.fromArray(c.p);orbit.target.fromArray(c.t);cam.zoom=c.zoom||1;cam.updateProjectionMatrix();orbit.update();draw()}
- function view(name){const [az,el]=angles[name]||angles.正面;const t=V(0,.88,0);const dist=3.9;useCamera({p:t.clone().add(V(Math.sin(rad(az))*Math.cos(rad(el)),Math.sin(rad(el)),Math.cos(rad(az))*Math.cos(rad(el))).multiplyScalar(dist)).toArray(),t:t.toArray(),zoom:1})}
+ function framed(dir){
+  const bounds=new T.Box3(),v=V()
+  host?.updateMatrixWorld(true);meshRoot?.traverse(m=>{if(!m.isMesh)return;m.skeleton?.update();for(let i=0;i<m.geometry.attributes.position.count;i++)bounds.expandByPoint(m.getVertexPosition(i,v).applyMatrix4(m.matrixWorld))})
+  if(stage>.001&&pad)bounds.expandByObject(pad)
+  const t=bounds.isEmpty()?V(0,.88,0):bounds.getCenter(V())
+  const radius=bounds.isEmpty()?.88:bounds.getSize(V()).length()/2
+  const fov=Math.atan(Math.tan(rad(cam.fov/2))*Math.min(.8,cam.aspect||.8))
+  const dist=Math.max(2.2,radius*1.09/Math.sin(fov))
+  useCamera({p:t.clone().add(dir.normalize().multiplyScalar(dist)).toArray(),t:t.toArray(),zoom:1})
+ }
+ function view(name){const [az,el]=angles[name]||angles.正面;framed(V(Math.sin(rad(az))*Math.cos(rad(el)),Math.sin(rad(el)),Math.cos(rad(az))*Math.cos(rad(el))))}
  function release(root){const geometries=new Set(),materials=new Set(),textures=new Set(),skels=new Set();root?.traverse(x=>{if(x.geometry)geometries.add(x.geometry);if(x.skeleton)skels.add(x.skeleton);for(const m of [].concat(x.material||[]))if(m!==modelMaterial){materials.add(m);for(const t of Object.values(m))if(t?.isTexture)textures.add(t)}});for(const x of [...geometries,...materials,...textures,...skels])x.dispose();root?.removeFromParent()}
  const loader=new GLTFLoader(new T.LoadingManager().setURLModifier(url=>{if(!url.startsWith('blob:')&&!url.startsWith('data:'))throw Error('模型外部资源已阻止');return url}))
  async function load(asset=null,identity='builtin'){
@@ -74,7 +86,8 @@ export async function createRig(canvas,notify){
  // Pointer, keyboard, numeric controls and saved scenes all use the same kinematics.
  function updatedSkin(){meshRoot?.traverse(o=>{if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null}});draw()}
  const action=method=>(...args)=>{controls?.[method](...args);updatedSkin()}
- const move=action('move'), rotate=action('rotate'), hand=action('hand'), finger=action('finger'), mirror=action('mirror'), lock=action('lock'), preset=action('preset')
+ const move=action('move'), rotate=action('rotate'), hand=action('hand'), finger=action('finger'), mirror=action('mirror'), lock=action('lock')
+ function preset(id){const design=POSE_PRESET_BY_ID.get(id)?.pose;if(source!=='builtin'&&design)throw Error('这组预设适用于内置人体');up();controls?.preset(id);if(design)framed(cam.position.clone().sub(orbit.target));updatedSkin()}
  function place(n,toStage){controls?.place(n,toStage?stage:0,toStage?pad.position.x:undefined,toStage?pad.position.z:undefined);updatedSkin()}
  function pose(){return {v:1,source,...controls.state(),stage,shot:structuredClone(shot),camera:camera()}}
  function restore(s){

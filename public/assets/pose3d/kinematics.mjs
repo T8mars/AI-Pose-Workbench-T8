@@ -1,6 +1,7 @@
 import {skinComponent} from './skin-attributes.mjs'
 import * as T from './three.module.mjs'
 import {HAND_PRESETS} from './hand-poses.mjs'
+import {POSE_PRESET_BY_ID} from './pose-presets.mjs'
 
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z), Q=()=>new T.Quaternion()
 const wp=b=>b.getWorldPosition(V()), wq=b=>b.getWorldQuaternion(Q()), rad=T.MathUtils.degToRad
@@ -159,8 +160,20 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
  function hand(n,form){
   const s=side(n);if(!supported||!capabilities.calibrated||!capabilities.hand?.[s])return
   for(const f of digits)for(let i=1;i<=3;i++){const stem=f+'_0'+i,k=stem+'_'+s,b=bones[k];if(!b)continue
-   const p=form==='张开'?HAND_PRESETS.OPEN:form==='握拳'||form==='食指指向'&&f!=='index'?HAND_PRESETS.FIST:form==='食指指向'?HAND_PRESETS.CHOP:null
+   const p=form==='张开'?HAND_PRESETS.OPEN:form==='握拳'||form==='食指指向'&&f!=='index'||form==='双指V'&&!['index','middle'].includes(f)?HAND_PRESETS.FIST:form==='食指指向'||form==='双指V'?HAND_PRESETS.CHOP:null
    if(p)b.quaternion.fromArray(p['preset_'+s][stem]).normalize();else b.quaternion.copy(rests[k])
+  }
+  if(form==='双指V'){
+   host.updateMatrixWorld(true)
+   const index=bones['index_01_'+s],middle=bones['middle_01_'+s]
+   if(index&&middle){
+    const across=wp(index).sub(wp(middle)).normalize()
+    for(const [f,b,sign] of [['index',index,1],['middle',middle,-1]]){
+     const child=bones[f+'_02_'+s];if(!child)continue
+     const axis=wp(child).sub(wp(b)).normalize(),out=planar(across.clone(),axis).normalize()
+     turn(b,axis.clone(),axis.clone().addScaledVector(out,sign*.42))
+    }
+   }
   }
  }
  function state(){return {supportVersion:2,q:{...Object.fromEntries([...extra].map(b=>[b.name,b.quaternion.toArray()])),...Object.fromEntries(Object.entries(bones).map(([k,b])=>[k,b.quaternion.toArray()]))},position:host.position.toArray(),rotation:host.quaternion.toArray(),...(restPelvis?{pelvisOffset:bones.pelvis.position.clone().sub(restPelvis).toArray()}:{}),locks:structuredClone(locks),poles:structuredClone(poles)}}
@@ -191,9 +204,48 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
   }
  }
  function preset(type){
+  const entry=POSE_PRESET_BY_ID.get(type)
+  const design=entry?.pose
+  if(entry&&!design)type=entry.name
   if(!supported||type!=='自然站立'&&!capabilities.calibrated)return
+  if(!design&&!['自然站立','坐姿','迈步','扶腰'].includes(type))throw Error('未知的姿势预设')
+  if(design&&(!capabilities.hand?.l||!capabilities.hand?.r)&&design.hands)throw Error('模型缺少需要的手指绑定')
   for(const [b,q] of sourceRest)b.quaternion.copy(q)
   if(restPelvis)bones.pelvis.position.copy(restPelvis);extra.clear();locks={};poles={};host.position.set(0,0,0);host.quaternion.identity()
+  host.updateMatrixWorld(true)
+  if(design){
+   const refs={}
+   for(const s of ['l','r']){
+    const pairs=[['thigh','calf'],['calf','foot'],['upperarm','lowerarm'],['lowerarm','hand'],['hand','middle_01']]
+    for(const [a,b] of pairs){const n=a+'_'+s,c=b+'_'+s;if(bones[n]&&bones[c])refs[n]={d:wp(bones[c]).sub(wp(bones[n])).normalize(),q:wq(bones[n])}}
+    if(bones['foot_'+s])refs['foot_'+s]={q:wq(bones['foot_'+s])}
+   }
+   const e=v=>new T.Euler(...v.map(rad),'XYZ')
+   const aim=(n,v)=>{if(v&&refs[n]?.d)setWorldQ(bones[n],Q().setFromUnitVectors(refs[n].d,V().fromArray(v).normalize()).multiply(refs[n].q))}
+   if(design.root)host.quaternion.setFromEuler(e(design.root))
+   for(const [n,v] of Object.entries(design.trunk||{}))bones[n]?.quaternion.multiply(Q().setFromEuler(e(v))).normalize()
+   host.updateMatrixWorld(true)
+   for(const [i,s] of ['l','r'].entries()){
+    const l=design[s],a=design['a'+s]
+    if(l){aim('thigh_'+s,l[0]);aim('calf_'+s,l[1]);if(bones['foot_'+s])setWorldQ(bones['foot_'+s],Q().setFromEuler(e(l[2])).multiply(refs['foot_'+s].q))}
+    if(a){aim('upperarm_'+s,a[0]);aim('lowerarm_'+s,a[1]);aim('hand_'+s,a[2])}
+    if(design.hands?.[i])hand('hand_'+s,design.hands[i])
+   }
+   // Ground the posed skin, not bone centers or the bounding box in bind pose.
+   const ground=()=>{
+    let min=Infinity
+    host.updateMatrixWorld(true);const v=V()
+    host.traverse(m=>{if(!m.isSkinnedMesh)return;m.skeleton.update();for(let i=0;i<m.geometry.attributes.position.count;i++)min=Math.min(min,m.getVertexPosition(i,v).applyMatrix4(m.matrixWorld).y)})
+    if(!Number.isFinite(min))throw Error('找不到可摆姿的人体蒙皮')
+    host.position.y+=(design.airborne||0)-min;host.updateMatrixWorld(true)
+   }
+   ground()
+   if(design.plant){
+    for(const s of design.plant){place('foot_'+s,0);host.updateMatrixWorld(true)}
+    ground()
+   }
+   return
+  }
   const set=(n,x=0,y=0,z=0)=>bones[n]?.rotation.set(rad(x),rad(y),rad(z))
   if(type==='坐姿'){set('thigh_l',-78);set('thigh_r',-78);set('calf_l',88);set('calf_r',88)}
   if(type==='迈步'){set('thigh_l',-26);set('thigh_r',22);set('calf_l',15);set('upperarm_r',-16)}
