@@ -3,7 +3,7 @@
 // 仅放行白名单内的上游域名，支持通过环境变量 PROXY_ALLOWED_ORIGINS 动态扩展（逗号/空格/换行分隔）。
 import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_BASE_URL, SEEDANCE_GALLERY_PATH, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH } from '../../src/lib/seedanceEndpoints.ts'
 
-import { isRunningHubOutput, isRunningHubOutputHost, isRunningHubTaskId, runningHubForOrigin, RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RH_UPLOAD_BYTES } from '../../src/lib/runningHubEndpoints.ts'
+import { hasCompleteRunningHubAngleBindings, isRunningHubOutput, isRunningHubOutputHost, isRunningHubTaskId, runningHubForOrigin, RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RH_UPLOAD_BYTES } from '../../src/lib/runningHubEndpoints.ts'
 
 export interface ProxyEnv {
   /**
@@ -139,7 +139,7 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
     return jsonResponse(403, 'RunningHub media path not allowed')
   }
   const rhInfo = Boolean(rhApp && request.method === 'GET' && target.pathname === RH_INFO &&
-    !target.hash && target.searchParams.size === 1 && target.searchParams.get('webappId') === rhApp.appId)
+    !target.hash && target.searchParams.size === 1 && [rhApp.appId, rhApp.angleAppId].some(id => id === target.searchParams.get('webappId')))
   const rhUpload = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_UPLOAD && !target.search && !target.hash)
   const rhRun = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_RUN && !target.search && !target.hash)
   const rhQuery = Boolean(rhApp && request.method === 'POST' && target.pathname === RH_QUERY && !target.search && !target.hash)
@@ -179,8 +179,11 @@ export const handleProxy = async (context: { request: Request; env?: ProxyEnv })
       try { input = JSON.parse(new TextDecoder().decode(body as Uint8Array)) } catch { /* client error */ }
       if (!input || typeof input !== 'object') return jsonResponse(400, 'Invalid RunningHub payload')
       if (rhRun) {
-        if (input.webappId !== rhApp?.appId || !Array.isArray(input.nodeInfoList) || !input.nodeInfoList.length || input.nodeInfoList.length > 64) {
+        if (!rhApp || ![rhApp.appId, rhApp.angleAppId].some(id => id === input.webappId) || !Array.isArray(input.nodeInfoList) || !input.nodeInfoList.length || input.nodeInfoList.length > 64) {
           return jsonResponse(400, 'RunningHub application does not match the selected region')
+        }
+        if (input.webappId === rhApp.angleAppId && !hasCompleteRunningHubAngleBindings(input.nodeInfoList)) {
+          return jsonResponse(400, 'RunningHub multi-angle requires five explicit images and one edit prompt')
         }
         body = JSON.stringify({ webappId: input.webappId, nodeInfoList: input.nodeInfoList, apiKey: rhKey })
       } else {

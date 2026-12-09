@@ -1,3 +1,6 @@
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { assetIsPrivate } from '@/lib/manualPrivacy'
+import { useStudio } from '@/store/studioStore'
 import { useRef, useState } from 'react'
 import { CheckIcon, DownloadIcon, PlusIcon, SearchIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -90,8 +93,10 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
   const [query, setQuery] = useState('')
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const visible = items.filter((item) => itemName(item).toLowerCase().includes(query.trim().toLowerCase()))
-  const preview = items.find((item) => item.id === previewId)
+  const {safeMode,privacyMarks,privacyReady}=useStudio()
+  const allowed=items.filter(item=>privacyReady && (!safeMode||!assetIsPrivate(item,privacyMarks)))
+  const visible = allowed.filter((item) => itemName(item).toLowerCase().includes(query.trim().toLowerCase()))
+  const preview = allowed.find((item) => item.id === previewId)
 
   async function deleteItem(item: T) {
     if (deleting || !window.confirm(t('确定删除这张自定义素材？'))) return
@@ -112,7 +117,7 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
         <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
         <Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('搜索自定义素材')} placeholder={t('搜索自定义素材')} className="pl-9" />
       </div>
-      {!ready ? (
+      {!ready || !privacyReady ? (
         !error && <p role="status" className="text-sm text-muted-foreground">{t('正在读取自定义素材…')}</p>
       ) : !visible.length ? (
         <EmptyState title={query.trim() ? t('未找到匹配的自定义素材') : t('暂无自定义素材')} />
@@ -132,6 +137,7 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
                   <Button size="sm" variant={picked ? 'secondary' : 'outline'} className="w-full" aria-pressed={picked} onClick={() => toggle(item)}>
                     {picked ? <CheckIcon /> : <PlusIcon />}{picked ? t('已选') : t('加入配方')}
                   </Button>
+                  <ManualPrivacyTag kind="asset" id={item.id} />
                   {renderAction?.(item)}
                 </div>
               </li>

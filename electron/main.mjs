@@ -111,6 +111,15 @@ async function openWorkbench() {
       }
     }
   })
+  ipcMain.handle('desktop:diagnostics', (event) => {
+    if (event.sender !== contents || event.senderFrame !== contents.mainFrame || !isLocal(event.senderFrame?.url) || new URL(event.senderFrame.url).pathname !== '/settings') {
+      throw new Error('Diagnostics are only available in local settings')
+    }
+    const { path: galleryPath, mode: galleryMode } = gallery.storageStatus()
+    const portable = process.env.PORTABLE_EXECUTABLE_FILE
+    return { version: app.getVersion(), executable: portable && isAbsolute(portable) ? portable : process.execPath,
+      profile: app.getPath('userData'), galleryPath, galleryMode }
+  })
   let storageDialog = false
   function storage(channel, operation, allowSetup = false) {
     ipcMain.handle('gallery-storage:' + channel, async event => {

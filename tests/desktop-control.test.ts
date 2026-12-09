@@ -11,7 +11,8 @@ test('desktop shutdown is disabled outside the launcher', () => {
 test('desktop control is same-origin, authenticated, and only signals shutdown once', async (t) => {
   const token = 'a'.repeat(64)
   let signals = 0
-  const control = desktopControl(token, () => { signals++ })!
+  const paths = { galleryPath: 'E:/gallery-fixture', distributionPath: 'E:/dist-fixture' }
+  const control = desktopControl(token, () => { signals++ }, undefined, paths)!
   const server = createServer((req, res) => control(req, res, () => { res.writeHead(404).end() }))
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   t.after(() => { server.closeAllConnections(); server.close() })
@@ -31,6 +32,11 @@ test('desktop control is same-origin, authenticated, and only signals shutdown o
   }
   assert.equal((await request('status', 'GET', { 'sec-fetch-site': 'cross-site' })).status, 403)
   assert.equal((await request('status', 'GET', { host: 'other.example' })).status, 403)
+  const runtime = await request('runtime')
+  assert.equal(runtime.headers['cache-control'], 'no-store')
+  assert.deepEqual(runtime.json, { kind: 'launcher', ...paths })
+  assert.equal((await request('runtime', 'GET', { 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await request('runtime', 'POST')).status, 405)
   const valid = await request('status')
   assert.equal(valid.headers['cache-control'], 'no-store')
   assert.equal(valid.json.token, token)

@@ -1,10 +1,16 @@
+import { TrialResultReview } from '@/components/studio/ComfyTrialPanel'
 import { ExportWorkPackButton, ImportWorkPackButton } from '@/components/history/WorkPackDialogs'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
 import { useState } from 'react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
 import { HISTORY_LIMIT } from '@/lib/historyRetention'
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { readPrivacyMarks } from '@/store/useManualPrivacy'
+import { outputIsPrivate,isMarked } from '@/lib/manualPrivacy'
 import { historyMediaStatus } from '@/lib/generationPrivacy'
+import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
+import { EditBranchButton } from '@/components/studio/EditBranchButton'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -20,8 +26,10 @@ import { uploadedReferences } from '@/lib/recipeImages'
 import { useStudio } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 import { t } from '@/i18n'
+import { ProjectShelfDialogs,type ShelfRequest } from '@/components/history/ProjectShelfDialogs'
 
 export const Route = createFileRoute('/history')({
+  validateSearch: (search: Record<string, unknown>): { focus?: string } => ({ focus: typeof search.focus === 'string' && search.focus.length <= 160 ? search.focus : undefined }),
   staticData: { title: '历史记录' },
   component: HistoryPage,
 })
@@ -30,12 +38,14 @@ type Destination = 'portrait' | 'costume' | 'pose' | 'extra'
 const LABELS = { portrait: '人像', costume: '服装', pose: '姿势', extra: '附加参考' } as const
 
 function HistoryPage() {
-  const { history: allHistory, hydrated, safeMode, removeHistoryItem, clearHistory, setCustomPrompt } = useStudio()
+  const { history: allHistory, hydrated, safeMode,privacyMarks,privacyReady, removeHistoryItem, setCustomPrompt } = useStudio()
   const navigate = useNavigate()
-  const history = safeMode ? allHistory.filter(item => historyMediaStatus(item) !== 'restricted') : allHistory
+  const history = !privacyReady ? [] : safeMode ? allHistory.filter(item => historyMediaStatus(item) !== 'restricted') : allHistory
   const [query, setQuery] = useState('')
   const [retainedOnly, setRetainedOnly] = useState(false)
-  const [details, setDetails] = useState<string | null>(null)
+  const [shelf,setShelf]=useState<ShelfRequest|null>(null)
+  const { focus } = Route.useSearch()
+  const [details, setDetails] = useState<string | null | undefined>(undefined)
   const [comparing, setComparing] = useState<GenerationHistoryItem | null>(null)
   const [outputIds, setOutputIds] = useState<string[]>([])
   const [openOutputPair, setOpenOutputPair] = useState<string[] | null>(null)
@@ -47,7 +57,7 @@ function HistoryPage() {
     else if (availableOutputIds.length < 2) setOutputIds([...availableOutputIds, id])
     else toast.info(t('最多对比两张，请先移除一张。'))
   }
-  const selected = history.find((item) => item.id === details)
+  const selected = history.find((item) => item.id === (details === undefined ? focus : details))
   const visibleComparison = comparing && history.some(item => item.id === comparing.id) ? comparing : null
   const term = query.trim().toLowerCase()
   const visible = history.filter((item) => (!retainedOnly || item.retained) && `${item.recipeSummary} ${item.model} ${item.prompt}`.toLowerCase().includes(term))
@@ -57,10 +67,10 @@ function HistoryPage() {
       <PageHeader title={t('历史记录')} actions={<>
         <Button variant="outline" size="sm" asChild><Link to="/studio"><ArrowUpRightIcon />{t('AI 合成台')}</Link></Button>
         <ImportWorkPackButton />
-        {history.length > 0 && <Button variant="ghost" size="sm" onClick={() => {
-          if (window.confirm(t('清空未保留记录？已保留成片不会删除。'))) clearHistory()
-        }}><Trash2Icon />{t('清空未保留记录')}</Button>}
+        <Button variant="outline" size="sm" disabled={!hydrated||!privacyReady} onClick={()=>setShelf({mode:'shelf'})}>{t('项目成片架')}</Button>
+        <Button variant="ghost" size="sm" disabled={!hydrated||!privacyReady} onClick={()=>setShelf({mode:'clean'})}>{t('存储与清理预览')}</Button>
       </>} />
+      {shelf&&<ProjectShelfDialogs key={shelf.mode} request={shelf} onClose={()=>setShelf(null)} />}
       <div className="flex min-w-0 flex-wrap items-center gap-3">
         <div className="relative min-w-0 flex-1 sm:max-w-md">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
@@ -80,7 +90,7 @@ function HistoryPage() {
         <Button size="sm" variant="ghost" onClick={() => setOutputIds([])}>{t('清空对比选择')}</Button>
       </div>}
       {history.length >= HISTORY_LIMIT - 8 && <p className="my-2 text-xs text-muted-foreground">{t('历史最多 80 张。达到上限后，最旧的未保留记录会被清理。')}</p>}
-      {!hydrated ? <p role="status" className="text-muted-foreground">{t('正在读取历史记录…')}</p>
+      {!hydrated || !privacyReady ? <p role="status" className="text-muted-foreground">{t('正在读取历史记录…')}</p>
         : visible.length === 0 ? <EmptyState icon={HistoryIcon} title={term ? t('没有匹配的历史记录') : t('暂无生成记录')} />
           : <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
             {visible.map((item) => (
@@ -94,13 +104,22 @@ function HistoryPage() {
                   <p className="truncate text-sm font-medium" title={item.recipeSummary}>{item.recipeSummary}</p>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                     <span className="max-w-full truncate font-mono" title={item.model}>{item.model}</span>
-                    {historyMediaStatus(item) === 'unclassified' && <span>{t('未分类旧记录')}</span>}
+                    {historyMediaStatus(item) === 'unclassified' && <span>{t('未标记')}</span>}
                     <time dateTime={new Date(item.createdAt).toISOString()}>{new Date(item.createdAt).toLocaleString()}</time>
                   </div>
+                  {item.snapshot?.recipe.editBranch && <div className="text-xs text-muted-foreground">
+                    {t('编辑分支')} · {history.some(entry => entry.id === item.snapshot?.recipe.editBranch?.parentId)
+                      ? <button type="button" className="underline" onClick={() => setDetails(item.snapshot!.recipe.editBranch!.parentId)}>{t('查看原成片')}</button>
+                      : t('原成片不在当前可见历史中')}
+                  </div>}
+                  <ManualPrivacyTag kind="result" id={item.id} inherited={outputIsPrivate(item,privacyMarks) && !isMarked(privacyMarks,'result',item.id)} />
                   <div className="flex flex-wrap items-center gap-1">
                     <Button variant="outline" size="sm" onClick={() => setDetails(item.id)}><SendIcon />{t('发送')}</Button>
                     <RetainHistoryButton item={item} />
+                    <Button variant="outline" size="sm" onClick={()=>setShelf({mode:'add',historyId:item.id})}>{t('加入项目')}</Button>
                     <GalleryPublishButton item={item} />
+                    <EditBranchButton item={item} compact />
+                    <LocalInpaintButton item={item} compact />
                     <Button variant={availableOutputIds.includes(item.id) ? 'secondary' : 'ghost'} size="icon-sm" aria-label={t('加入成片对比')}
                       title={t('加入成片对比')} aria-pressed={availableOutputIds.includes(item.id)} onClick={() => toggleOutput(item.id)}><Columns2Icon /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={t('对比参考')} title={t('对比参考')} onClick={() => setComparing(item)}><ScanSearchIcon /></Button>
@@ -113,9 +132,12 @@ function HistoryPage() {
             ))}
           </ul>}
       {selected && <HistoryDetails key={selected.id} item={selected} close={() => setDetails(null)} reuse={() => {
-        setCustomPrompt(selected.prompt)
-        toast.success(t('已恢复该图提示词'))
-        void navigate({ to: '/studio' })
+        void readPrivacyMarks().then(marks => {
+          if (outputIsPrivate(selected,marks)) return
+          setCustomPrompt(selected.prompt)
+          toast.success(t('已恢复该图提示词'))
+          void navigate({ to: '/studio' })
+        }).catch(() => toast.error(t('无法核验本地隐私标签；没有提交。')))
       }} />}
       <ReferenceComparisonDialog result={visibleComparison} open={Boolean(visibleComparison)} onOpenChange={(open) => { if (!open) setComparing(null) }} />
       {outputPair.length === 2 && <ReferenceComparisonDialog result={outputPair[0]} comparisonTarget={outputPair[1]}
@@ -125,7 +147,7 @@ function HistoryPage() {
 }
 
 function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; close: () => void; reuse: () => void }) {
-  const { setPortrait, setCostume, setPose, addExtraImage, recipe, restoreHistoryDraft, canUndoHistoryDraft, undoHistoryDraft } = useStudio()
+  const { setPortrait, setCostume, setPose, addExtraImage, setPrivacyMark, recipe, restoreHistoryDraft, canUndoHistoryDraft, undoHistoryDraft } = useStudio()
   const navigate = useNavigate()
   const [confirmRestore, setConfirmRestore] = useState(false)
   const [restoring, setRestoring] = useState(false)
@@ -162,7 +184,8 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
     setSending(true)
     setFeedback(null)
     try {
-      const response = await fetch(selected.url)
+      const privateLocal=outputIsPrivate(item,await readPrivacyMarks())
+      const response = await fetch(selected.url,privateLocal?{redirect:'error',credentials:'omit'}:undefined)
       if (!response.ok) throw new Error()
       const blob = await response.blob()
       const mime = await rasterImageMime(blob)
@@ -170,11 +193,16 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
       const raster = blob.slice(0, blob.size, mime)
       const dataUrl = selected.url.startsWith('data:image/') ? selected.url : await blobToDataUrl(raster)
       const name = selected.id === 'result' ? item.recipeSummary || selected.label : selected.label
-      if (destination === 'extra') addExtraImage({ name, url: dataUrl })
+      if (destination === 'extra') {
+        const id=crypto.randomUUID()
+        if (privateLocal) await setPrivacyMark('asset',id,true)
+        addExtraImage({ name, url: dataUrl,id })
+      }
       else {
         const bitmap = await createImageBitmap(raster)
         try {
           const references = uploadedReferences(name, dataUrl, bitmap.width, bitmap.height, blob.size)
+          if (privateLocal) await setPrivacyMark('asset',references[destination].id,true)
           if (destination === 'portrait') setPortrait(references.portrait)
           else if (destination === 'costume') setCostume(references.costume)
           else setPose(references.pose)
@@ -244,7 +272,8 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
           {item.prompt && <details className="text-sm">
             <summary className="cursor-pointer">{t('提示词')}</summary>
             <p className="my-2 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">{item.prompt}</p>
-            <Button variant="outline" size="sm" onClick={reuse}>{t('复用词')}</Button>
+            {item.snapshot?.comfyTrial && <TrialResultReview trialId={item.snapshot.comfyTrial.id} offerCompare={false} />}
+            {!item.privateLocal && <Button variant="outline" size="sm" onClick={reuse}>{t('复用词')}</Button>}
           </details>}
         </div>
       </div>

@@ -1,14 +1,28 @@
+import { STYLE_PRESETS } from '@/lib/stylePresets'
+export { STYLE_PRESETS } from '@/lib/stylePresets'
+import { t } from '@/i18n'
+import { angleNodeKind, characterAnglePlan } from '@/lib/characterAngles'
+import { assertTrialChoice, materializeTrialPair, onlyTrialDifference, trialEnvironmentIssue, type TrialChoice } from '@/lib/comfyTrial'
+import { profileGraphIssue, profileLocalBase } from '@/lib/comfyWorkflowProfiles'
+import { loopbackInpaintBase } from '@/lib/localInpaintRaster'
+import { canvasPng, editableRasterHref, flattenInpaintInputs, rasterCanvas } from '@/lib/localInpaintBrowser'
+import { privateLocalIssue, recipeIsPrivate } from '@/lib/manualPrivacy'
+import { localLoraRecipeIssue } from '@/lib/comfyLocalLora'
+import { editBranchIssue } from '@/lib/editBranch'
+import { comfyPromptField, comfyTextOnlyIssue } from '@/lib/comfyInputMode'
 import { frozenLabel } from '@/lib/frozenPose'
 import { generateWithPixAi, PIXAI_MODELS, type PixAiTaskHandle, type PreparedPixAiGeneration } from './pixai'
 import { generateWithSeedance, type PreparedSeedanceGeneration, type SeedanceTaskHandle } from './seedance'
-import { generateWithRunningHub, type RunningHubTaskHandle } from './runningHub'
+import { generateRunningHubMaskedEdit, generateWithRunningHub, type RunningHubTaskHandle } from './runningHub'
 import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { SEEDANCE_MODELS } from './seedanceModels'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import type { ApiConfig, ExtraReferenceImage, ImageProviderId, RecipeState } from '@/types/gallery'
 import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
-import { applyWorkflowOverrides, getWorkflowImages, validateReferenceCombinations, workflowIdentity, type ComfyObjectInfo } from '@/lib/comfyWorkflowParameters'
-import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
+import { applyWorkflowOverrides, getWorkflowImages, parseParameterWorkflow, validateReferenceCombinations, workflowIdentity, type ComfyObjectInfo } from '@/lib/comfyWorkflowParameters'
+import { poseImagePath, referenceImageUrl, type ReferenceKind } from '@/lib/recipeImages'
+import { channelReferencePlan, fittedReferenceSize, needsCanvasReferences, projectReferenceRoles, referenceDeliveryIssue, referencePromptForRequest,
+  referenceRoleToken, REFERENCE_ROLE_LABELS, STUDIO_IMAGE_MAX_SIDE } from '@/lib/referenceRoles'
 import qwen2509ThreeImageWorkflow from '@/workflows/qwen_image_edit_2509_3img.api.json'
 
 export interface ProviderModelOption {
@@ -133,68 +147,25 @@ export const PROVIDER_META: Record<
   },
 }
 
-export const STYLE_PRESETS: Record<string, { label: string; prompt: string }> = {
-  none: {
-    label: '无预设（跟随参考图）',
-    prompt: '',
-  },
-  realistic: {
-    label: '写实人像写真',
-    prompt: '写实商业摄影级质感，85mm 人像镜头，自然柔和光影，真实肌肤纹理与织物细节，8k 高清画质。',
-  },
-  fashion: {
-    label: '日韩杂志画报',
-    prompt: '日韩时尚穿搭杂志画报风格，干净极简摄影棚背景，高级色调，突出人物颜值与服装剪裁。',
-  },
-  film: {
-    label: '复古胶片写真',
-    prompt: '35mm 富士胶片摄影质感，轻微胶片颗粒，柔和复古暖调，自然街拍光影与电影呼吸感。',
-  },
-  semi_real: {
-    label: '2.5D 游戏原画立绘',
-    prompt: '2.5D 半写实高精度游戏角色原画，唯美厚涂光影，精致五官与华丽布料金属质感。',
-  },
-  anime: {
-    label: '日系二次元插画',
-    prompt: '日系精致二次元插画风格，细腻赛璐璐与厚涂光影过渡，动漫角色立绘质感，色彩通透干净。',
-  },
-  cel_anime: {
-    label: '新海诚感动画电影',
-    prompt: '动画电影级画面质感，清澈高饱和光影，细腻体积光与发丝高光，干净唯美的动漫色彩。',
-  },
-  manga: {
-    label: '日式黑白漫画网点',
-    prompt: '日本黑白漫画原稿风格，利落精准的G笔线稿，细腻漫画网点纸阴影与层次对比。',
-  },
-  render3d: {
-    label: '3D 次世代角色渲染',
-    prompt: 'Unreal Engine 5 / Octane Render 次世代 3D 角色渲染，细腻次表面散射肌肤材质，电影级布光。',
-  },
-  chibi_box: {
-    label: '3D 潮玩手办质感',
-    prompt: '高品质 PVC 涂装完成品手办质感，柔和摄影棚柔光箱布光，精致材质高光与微距景深。',
-  },
-  cyberpunk: {
-    label: '赛博朋克霓虹',
-    prompt: '赛博朋克科幻视觉风格，雨夜霓虹冷暖双色轮廓光，未来感材质反光与电影级氛围。',
-  },
-  concept_sheet: {
-    label: '角色设定集立绘（纯白底）',
-    prompt: '标准角色设定集全身立绘，纯白干净无杂物背景，均匀漫反射布光，清晰展示全身服装结构与配饰细节。',
-  },
-}
-
 // 按实际传入模型的图片顺序动态生成「图1 / 图2 / 图3...」明确指代，支持附加上传图片
 // 用自然语言逐项描述（人物 / 服装 / 姿势），实测比堆砌要点更能让多图编辑模型还原服装、避免照搬人体模型线条
 const PHOTO_STYLES = new Set(['realistic', 'fashion', 'film'])
 
-export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic', workflowImages: ExtraReferenceImage[] = []): string {
+export function buildStudioRecipePrompt(recipe: RecipeState, config: ApiConfig, workflowImages: ExtraReferenceImage[] = []) {
+  const input = config.activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe
+  const projection = projectReferenceRoles(config, input)
+  return buildRecipePrompt(input, config.stylePreset, workflowImages,
+    role => projection[role]?.index ? referenceRoleToken(role) : REFERENCE_ROLE_LABELS[role] + '参考图')
+}
+
+export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic', workflowImages: ExtraReferenceImage[] = [],
+  roleRef: (role: ReferenceKind, index: number) => string = (_role,index) => '图' + index): string {
   const styleInfo = STYLE_PRESETS[stylePreset] ?? STYLE_PRESETS.realistic
   const isPhoto = PHOTO_STYLES.has(stylePreset)
   const faceless = !recipe.portrait && !workflowImages.some((image) => image.role === 'character_sheet') && Boolean(recipe.costume && recipe.pose)
   const clauses: string[] = []
   let idx = 1
-  let costumeIdx = 0
+  let costumeRef = ''
 
   workflowImages.filter((image) => image.role === 'character_sheet').forEach(() => {
     clauses.push('• 角色设定参考：提供的设定集展示同一角色的多个视角与细节，不是多个不同人物。保持角色的脸型、五官、发型、发色、肤色及服装配饰一致；只把它作为角色参考，成品布局遵循当前工作流的输出设置。')
@@ -206,33 +177,35 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
       recipe.portrait.发型名称 && recipe.portrait.发型名称 !== '标准基础款'
         ? recipe.portrait.标题
         : recipe.portrait.发长
-    const skin = '人物的肤色必须与图一人物一致，所有裸露皮肤（包括服装镂空处露出的皮肤）必须与脸部肤色统一，统一后的肤色与质感按风格要求呈现。'
-    const outfit = recipe.costume ? '' : '保留图1人物原有可见服装与配饰，不复制姿势参考图的服装或白模外观。'
+    const ref = roleRef('portrait',idx)
+    const skin = `人物的肤色必须与${ref}人物一致，所有裸露皮肤（包括服装镂空处露出的皮肤）必须与脸部肤色统一，统一后的肤色与质感按风格要求呈现。`
+    const outfit = recipe.costume ? '' : `保留${ref}人物原有可见服装与配饰，不复制姿势参考图的服装或白模外观。`
     clauses.push(
       recipe.portrait.source === 'upload'
-        ? `• 人物：图${idx}中的人物，保持其脸型、五官、发型和发色一致。${skin}${outfit}`
-        : `• 人物：图${idx}中的人物，保持其脸型、五官、发型（${hairDesc}）和发色一致。${skin}${outfit}`
+        ? `• 人物：${ref}中的人物，保持其脸型、五官、发型和发色一致。${skin}${outfit}`
+        : `• 人物：${ref}中的人物，保持其脸型、五官、发型（${hairDesc}）和发色一致。${skin}${outfit}`
     )
     idx++
   }
   if (recipe.costume) {
-    costumeIdx = idx
+    costumeRef = roleRef('costume',idx)
     clauses.push(
       recipe.costume.source === 'upload'
-        ? `• 服装：让人物穿上图${idx}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以图${idx}为准。`
-        : `• 服装：让人物穿上图${idx}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以图${idx}为准，名称仅作辅助说明。`
+        ? `• 服装：让人物穿上${costumeRef}中展示的整套服装和配饰，每件单品的颜色、款式、面料与配饰都以${costumeRef}为准。`
+        : `• 服装：让人物穿上${costumeRef}中展示的整套服装和配饰（参考名称：${recipe.costume.服装名称}），每件单品的颜色、款式、面料与配饰都以${costumeRef}为准，名称仅作辅助说明。`
     )
     idx++
   }
   if (recipe.pose) {
-    const wear = costumeIdx ? `，穿着图${costumeIdx}的服装` : ''
+    const ref = roleRef('pose',idx)
+    const wear = costumeRef ? `，穿着${costumeRef}的服装` : ''
     const body = isPhoto
       ? `最终画面中的人物是真人，皮肤真实自然${wear}`
       : `人物的肤色与质感按风格要求呈现${wear}`
     clauses.push(
       recipe.pose.source === 'upload'
-        ? `• 姿势：按照图${idx}中的人物动作和镜头角度摆姿势；仅参考姿势与构图，不复制图${idx}人物的外观与服装，${body}。`
-        : `• 姿势：按照图${idx}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；图${idx}只是动作示意，${body}。`
+        ? `• 姿势：按照${ref}中的人物动作和镜头角度摆姿势；仅参考姿势与构图，不复制${ref}人物的外观与服装，${body}。`
+        : `• 姿势：按照${ref}中人体模型的动作和镜头角度摆姿势（${recipe.pose.姿势名称}，${recipe.pose.角度}）；${ref}只是动作示意，${body}。`
     )
     idx++
   }
@@ -272,11 +245,10 @@ export function fileToDataUrl(file: File): Promise<string> {
     reader.onload = () => {
       const img = new Image()
       img.onload = () => {
-        const maxSide = 1024
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
+        const size = fittedReferenceSize(img.width, img.height, STUDIO_IMAGE_MAX_SIDE)
         const c = document.createElement('canvas')
-        c.width = Math.round(img.width * scale)
-        c.height = Math.round(img.height * scale)
+        c.width = size.width
+        c.height = size.height
         c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
         resolve(c.toDataURL('image/png'))
       }
@@ -412,11 +384,10 @@ export function toPublicHttpsUrl(src: string): string {
 async function srcToPngDataUrl(src: string): Promise<string> {
   if (src.startsWith('data:image/')) return src
   const img = await loadImage(src)
-  const maxSide = 1024
-  const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
+  const size = fittedReferenceSize(img.width, img.height, STUDIO_IMAGE_MAX_SIDE)
   const c = document.createElement('canvas')
-  c.width = Math.round(img.width * scale)
-  c.height = Math.round(img.height * scale)
+  c.width = size.width
+  c.height = size.height
   c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
   return c.toDataURL('image/png')
 }
@@ -669,7 +640,7 @@ export interface ComfyParsedNodes {
   valid: boolean
   isUiFormat: boolean
   error?: string
-  imageNodes: Array<{ id: string; title: string; classType: string; currentImage: string; emptyValue?: string; role?: 'character_sheet' }>
+  imageNodes: Array<{ id: string; title: string; classType: string; currentImage: string; emptyValue?: string; role?: 'character_sheet' | 'portrait_angle' }>
   promptNodes: Array<{ id: string; title: string; classType: string; field: string }>
 }
 
@@ -702,7 +673,8 @@ export function parseComfyWorkflowNodes(workflowJson: string): ComfyParsedNodes 
       const inputs = node.inputs || {}
 
       if (classType === 'LoadImage' || typeof inputs.image === 'string') {
-        imageNodes.push({ id, title, classType, currentImage: String(inputs.image || ''), ...(classType === 'LoadImageGoohai' ? { emptyValue: '无' } : {}), ...(node._meta?.studio?.imageRole === 'character_sheet' ? { role: 'character_sheet' as const } : {}) })
+        const role=angleNodeKind(node)?'portrait_angle':node._meta?.studio?.imageRole === 'character_sheet'?'character_sheet':undefined
+        imageNodes.push({ id, title, classType, currentImage: String(inputs.image || ''), ...(classType === 'LoadImageGoohai' ? { emptyValue: '无' } : {}), role })
       }
 
       for (const field of ['prompt', 'text', 'string', 'positive']) {
@@ -742,7 +714,7 @@ export function autoDetectComfyMappings(workflowJson: string): ComfyNodeMappings
   if (posPrompt) promptNodeId = posPrompt.id
 
   const usedIds = new Set<string>()
-  const slotImages = parsed.imageNodes.filter((node) => node.role !== 'character_sheet')
+  const slotImages = parsed.imageNodes.filter((node) => !node.role)
   for (const n of slotImages) {
     if (/人像|脸|人物|portrait|face|person/i.test(n.title) && portraitNodeId === 'none') {
       portraitNodeId = n.id
@@ -837,9 +809,9 @@ async function readJsonSafe(res: Response): Promise<any> {
   }
 }
 
-export async function testComfyConnection(baseUrl: string, apiKey = ''): Promise<string> {
+export async function testComfyConnection(baseUrl: string, apiKey = '', localOnly = false): Promise<string> {
   const cleanUrl = normalizeComfyBase(baseUrl)
-  const res = await comfyFetch(cleanUrl, '/system_stats', {}, apiKey, 8000)
+  const res = await comfyFetch(cleanUrl, '/system_stats', localOnly ? { redirect: 'error', credentials: 'omit' } : {}, apiKey, 8000)
   if (res.status === 401 || res.status === 403) {
     throw new Error(`[ComfyUI] ${cleanUrl} 拒绝访问 (HTTP ${res.status})，请检查 API Key / 鉴权设置`)
   }
@@ -891,14 +863,14 @@ function comboOptions(spec: any): string[] | null {
 
 const baseName = (s: string) => s.split(/[\\/]/).pop()!.toLowerCase()
 
-export async function fetchComfyObjectInfo(baseUrl: string, apiKey: string, workflowJson: string): Promise<ComfyObjectInfo> {
+export async function fetchComfyObjectInfo(baseUrl: string, apiKey: string, workflowJson: string, localOnly = false): Promise<ComfyObjectInfo> {
   const parsed = parseComfyWorkflowNodes(workflowJson)
   if (!parsed.valid) throw new Error(parsed.error || '工作流 JSON 无效')
   const workflow: ComfyWorkflow = JSON.parse(workflowJson)
   const base = normalizeComfyBase(baseUrl)
   const classes = Array.from(new Set(Object.values(workflow).map((node) => node.class_type).filter(Boolean)))
   const entries = await Promise.all(classes.map(async (cls) => {
-    const res = await comfyFetch(base, `/object_info/${encodeURIComponent(cls)}`, {}, apiKey, 15000)
+    const res = await comfyFetch(base, `/object_info/${encodeURIComponent(cls)}`, localOnly ? { redirect: 'error', credentials: 'omit' } : {}, apiKey, 15000)
     if (!res.ok) throw new Error(`[ComfyUI] 无法读取节点「${cls}」的定义（HTTP ${res.status}），请检查连接地址、访问令牌和网关接口权限。`)
     const json = await readJsonSafe(res)
     return [cls, json?.[cls]] as const
@@ -911,7 +883,8 @@ export async function checkComfyWorkflow(
   apiKey: string,
   workflowJson: string,
   mappedImageNodeIds: string[] = [],
-  objectInfo?: ComfyObjectInfo
+  objectInfo?: ComfyObjectInfo,
+  strictPaths = false,
 ): Promise<ComfyCheckResult> {
   const parsedInfo = parseComfyWorkflowNodes(workflowJson)
   if (!parsedInfo.valid) {
@@ -970,7 +943,7 @@ export async function checkComfyWorkflow(
         continue
       }
       if (options.includes(value)) continue
-      const sameFile = options.find((o) => baseName(o) === baseName(value))
+      const sameFile = strictPaths ? undefined : options.find((o) => baseName(o) === baseName(value))
       if (sameFile) {
         inputs[name] = sameFile
         fixes.push(`节点 ${id}「${title}」${name}：${value} → ${sameFile}（自动修正路径）`)
@@ -990,6 +963,37 @@ export async function checkComfyWorkflow(
     fixes,
     fixedJson: fixes.length ? JSON.stringify(wf, null, 2) : undefined,
   }
+}
+
+export async function auditComfyWorkflowProfile(config: ApiConfig) {
+  const params = config.comfyuiParams
+  const issue = profileGraphIssue(params)
+  if (issue) return { ok:false, errors:[issue], warnings:[], fixes:[] }
+  const endpoint = config.providers.comfyui
+  const localOnly = params.profileLocalOnly === true
+  const base = localOnly ? profileLocalBase(config, typeof window !== 'undefined' ? window.location.origin : '') : normalizeComfyBase(endpoint.baseUrl)
+  if (!base) return { ok:false, errors:[t('此配置只允许明确端口的本机 ComfyUI。')], warnings:[], fixes:[] }
+  await testComfyConnection(base,endpoint.apiKey,localOnly)
+  const defs = await fetchComfyObjectInfo(base,endpoint.apiKey,params.workflowJson,localOnly)
+  const shape = profileGraphIssue(params,defs)
+  if (shape) return { ok:false, errors:[shape], warnings:[], fixes:[] }
+  const effective = applyWorkflowOverrides(params.workflowJson,params.parameterOverrides,defs)
+  const overridden = profileOverrideIssue(params, effective)
+  if (overridden) return { ok:false, errors:[overridden], warnings:[], fixes:[] }
+  const ids = [params.portraitNodeId,params.costumeNodeId,params.poseNodeId,params.stitchedNodeId,
+    ...getWorkflowImages(params.workflowJson,[],defs).map(input => input.nodeId)]
+  return checkComfyWorkflow(base,endpoint.apiKey,effective,ids,defs,true)
+}
+
+function profileOverrideIssue(params: ApiConfig['comfyuiParams'], json: string) {
+  if (!params.parameterOverrides || params.parameterOverrides.workflowId !== workflowIdentity(params.workflowJson)) return undefined
+  const effective = parseParameterWorkflow(json)
+  for (const [node, fields] of Object.entries(params.parameterOverrides.values)) {
+    for (const [key,value] of Object.entries(fields)) if (effective?.[node]?.inputs[key] !== value) {
+      return t('当前节点不支持部分保存的参数；请重新选择，不会静默忽略。')
+    }
+  }
+  return undefined
 }
 
 function translateNodeError(er: any): string {
@@ -1072,28 +1076,35 @@ async function uploadImageToComfy(
   baseUrl: string,
   src: string,
   filenamePrefix: string,
-  apiKey: string
+  apiKey: string,
+  localOnly = false,
+  signal?: AbortSignal,
 ): Promise<string> {
   let dataUrl: string
   try {
-    dataUrl = await srcToPngDataUrl(src)
+    dataUrl = localOnly ? src : await srcToPngDataUrl(src)
   } catch {
     throw new Error(`读取参考图失败：${src.slice(0, 80)}`)
   }
   const form = new FormData()
-  form.append('image', dataUrlToBlob(dataUrl), `${filenamePrefix}_${Date.now()}.png`)
+  form.append('image', dataUrlToBlob(dataUrl), `${filenamePrefix}_${localOnly ? crypto.randomUUID() : Date.now()}.png`)
   form.append('subfolder', 'pose_studio')
-  form.append('overwrite', 'true')
+  form.append('overwrite', localOnly ? 'false' : 'true')
 
-  const res = await comfyFetch(baseUrl, '/upload/image', { method: 'POST', body: form }, apiKey, 60000)
+  const res = await comfyFetch(baseUrl, '/upload/image', { method: 'POST', body: form, signal,
+    ...(localOnly ? { redirect: 'error', credentials: 'omit' } : {}) }, apiKey, 60000)
   if (!res.ok) {
     throw new Error(`[ComfyUI] 上传参考图失败 (HTTP ${res.status})：${(await res.text()).slice(0, 200)}`)
   }
   const json = await res.json()
+  if (localOnly && (json.subfolder !== 'pose_studio' || typeof json.name !== 'string' || !/^[a-z0-9_-]+\.png$/i.test(json.name))) {
+    throw new Error(t('本机没有返回可确认的蒙版上传位置；未提交。'))
+  }
   return json.subfolder ? `${json.subfolder}/${json.name}` : json.name
 }
 
 export interface ComfyTaskHandle {
+  localOnly?: true
   provider?: 'comfyui'
   promptId: string
   clientId: string
@@ -1150,7 +1161,7 @@ interface ComfySocketSession {
 }
 
 function openComfySocket(
-  task: Pick<ComfyTaskHandle, 'baseUrl' | 'clientId'>, apiKey: string,
+  task: Pick<ComfyTaskHandle, 'baseUrl' | 'clientId' | 'localOnly'>, apiKey: string,
 ): ComfySocketSession {
   let socket: WebSocket | undefined
   let stopped = false
@@ -1204,7 +1215,8 @@ function openComfySocket(
       }
     } catch { reconnect() }
   }
-  connect()
+  if (task.localOnly) session.connection = 'degraded'
+  else connect()
   return session
 }
 
@@ -1227,6 +1239,9 @@ async function trackComfyTask(params: {
   signal?: AbortSignal
 }, workflow: Record<string, any> = {}, existingSocket?: ComfySocketSession): Promise<GenerationResult> {
   const { task, apiKey, signal } = params
+  if (task.localOnly && !loopbackInpaintBase(task.baseUrl, typeof window !== 'undefined' ? window.location.origin : '')) {
+    throw new Error(t('局部修图只发往已配置的本机 ComfyUI；请选择明确的本地端口。'))
+  }
   const ctrl = new AbortController()
   const abort = () => ctrl.abort()
   signal?.addEventListener('abort', abort, { once: true })
@@ -1271,7 +1286,8 @@ async function trackComfyTask(params: {
     try {
       const headers = new Headers()
       if (apiKey.trim()) headers.set('Authorization', `Bearer ${apiKey.trim()}`)
-      const res = await fetch(`${task.baseUrl}${path}`, { headers, signal: request.signal })
+      const res = await fetch(`${task.baseUrl}${path}`, { headers, signal: request.signal,
+        ...(task.localOnly ? { redirect: 'error', credentials: 'omit' } : {}) })
       if (res.status === 401 || res.status === 403) throw new ComfyTaskError(`[ComfyUI] 访问被拒绝 (HTTP ${res.status})，请检查凭据和来源后恢复任务。`, task, 'auth')
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       return image ? await res.blob() : await res.json()
@@ -1394,20 +1410,70 @@ async function trackComfyTask(params: {
   }
 }
 
-async function generateWithComfyUi(params: {
+export async function readLocalLoraNames(config: ApiConfig): Promise<string[]> {
+  const endpoint=config.providers.comfyui
+  const local=profileLocalBase(config,typeof window!=='undefined' ? window.location.origin : '')
+  if (!local) throw new Error(t('此配置只允许明确端口的本机 ComfyUI。'))
+  const r=await comfyFetch(local,'/object_info/LoraLoaderModelOnly',{redirect:'error',credentials:'omit'},endpoint.apiKey,12000)
+  if (!r.ok) throw new Error(t('无法读取本机 LoRA 列表，请检查 ComfyUI 的节点。'))
+  const defs:ComfyObjectInfo=await readJsonSafe(r)
+  return comboOptions(defs.LoraLoaderModelOnly?.input?.required?.lora_name) || []
+}
+
+async function localComfyImage(src:string, signal?:AbortSignal) {
+  const url=referenceImageUrl(src)
+  if (!editableRasterHref(url)) throw new Error(t('本机 LoRA 配置不读取公网参考图，请先保存到本机再上传。'))
+  const response=await fetch(url,{redirect:'error',credentials:'omit',signal})
+  if (!response.ok) throw new Error(t('无法读取或绘制局部修图图像。'))
+  const blob=await response.blob()
+  if (!blob.type.startsWith('image/') || blob.size>32*1024*1024) throw new Error(t('无法读取或绘制局部修图图像。'))
+  const decoded=await createImageBitmap(blob)
+  try {
+    const scale=Math.min(1,1024/Math.max(decoded.width,decoded.height))
+    const {canvas,ctx}=rasterCanvas(Math.max(1,Math.round(decoded.width*scale)),Math.max(1,Math.round(decoded.height*scale)))
+    ctx.drawImage(decoded,0,0,canvas.width,canvas.height)
+    return await canvasPng(canvas)
+  } finally { decoded.close() }
+}
+
+type ComfyPreparation = {
   recipe: RecipeState
   prompt: string
   config: ApiConfig
   baseUrl: string
   apiKey: string
   onProgress?: (p: GenerationProgress) => void
+  signal?: AbortSignal
+}
+
+type ComfySubmission = {
+  baseUrl: string; apiKey: string
+  onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration) => Promise<void>
   onSubmitted?: (task: ComfyTaskHandle) => Promise<void>
   signal?: AbortSignal
-}): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
+}
+
+async function generateWithComfyUi(params: ComfyPreparation & ComfySubmission) {
+  const {workflow,timeoutSec,localOnly} = await prepareComfyWorkflow(params)
+  return submitComfyWorkflow(params, workflow, timeoutSec, localOnly)
+}
+
+async function prepareComfyWorkflow(params: ComfyPreparation, trial?: TrialChoice) {
   const { recipe, prompt, config, baseUrl, apiKey } = params
+  if (config.comfyuiParams.profileId) {
+    const issue = profileGraphIssue(config.comfyuiParams)
+    if (issue) throw new Error(issue)
+  }
   const report = params.onProgress ?? (() => {})
   const cp = config.comfyuiParams
+  const origin=typeof window==='undefined'?'':window.location.origin
+  const anglePreview=characterAnglePlan(config,recipe,origin)
+  if (anglePreview.contract.issue) throw new Error(anglePreview.contract.issue)
+  if (anglePreview.matched.length && baseUrl!==anglePreview.base) throw new Error(t('本机多角角色地址已变更；未上传。'))
+  const localOnly = Boolean(trial) || cp.profileLocalOnly === true || recipeIsPrivate(recipe) || Boolean(anglePreview.matched.length)
+  const upload = async (src: string, prefix: string) => uploadImageToComfy(baseUrl,
+    localOnly ? await localComfyImage(src,params.signal) : src, prefix, apiKey, localOnly, params.signal)
   const timeoutSec = Math.max(60, cp.timeoutSec || 600)
   const parsedInfo = parseComfyWorkflowNodes(cp.workflowJson)
   if (!parsedInfo.valid) {
@@ -1416,22 +1482,39 @@ async function generateWithComfyUi(params: {
 
   // 0. 预检：服务在线 + 节点/模型与本机匹配
   report({ stage: 'check', message: '正在检查 ComfyUI 服务与模型…' })
-  await testComfyConnection(baseUrl, apiKey)
-  const schemas = await fetchComfyObjectInfo(baseUrl, apiKey, cp.workflowJson)
-  const extraImageNodes = getWorkflowImages(cp.workflowJson, [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId], schemas)
+  await testComfyConnection(baseUrl, apiKey, localOnly)
+  const schemas = await fetchComfyObjectInfo(baseUrl, apiKey, cp.workflowJson, localOnly)
+  params.signal?.throwIfAborted()
+  if (trial) assertTrialChoice(cp, schemas, trial)
+  const angles=characterAnglePlan(config,recipe,origin,schemas)
+  if (angles.contract.issue) throw new Error(angles.contract.issue)
+  const extraImageNodes = getWorkflowImages(cp.workflowJson, [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId, ...angles.contract.reserved], schemas)
   const extraImages = recipe.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? recipe.workflowImages || {} : {}
   const selectedJson = applyWorkflowOverrides(cp.workflowJson, cp.parameterOverrides, schemas)
+  const modeIssue = comfyTextOnlyIssue({ ...cp, workflowJson: selectedJson }, recipe, prompt, schemas)
+  if (modeIssue) throw new Error(modeIssue)
+  if (cp.profileId) {
+    const issue = profileGraphIssue(cp, schemas) || profileOverrideIssue(cp, selectedJson)
+    if (issue) throw new Error(issue)
+  }
   const check = await checkComfyWorkflow(baseUrl, apiKey, selectedJson, [
     cp.portraitNodeId,
     cp.costumeNodeId,
     cp.poseNodeId,
     cp.stitchedNodeId,
+    ...angles.contract.reserved, // All these inputs are explicitly written, including unselected optional slots.
     ...extraImageNodes.filter((node) => extraImages[node.nodeId]?.url || (node.optional && node.role === 'character_sheet')).map((node) => node.nodeId),
-  ], schemas)
+  ], schemas, Boolean(cp.profileId || trial))
   if (!check.ok) {
     throw new Error(`[ComfyUI] 工作流与本机不匹配：\n${check.errors.join('\n')}`)
   }
-  const workflow: ComfyWorkflow = JSON.parse(check.fixedJson ?? selectedJson)
+  const effectiveJson = check.fixedJson ?? selectedJson
+  if (trial && workflowIdentity(effectiveJson) !== workflowIdentity(selectedJson)) {
+    throw new Error(t('严格 A/B 不接受自动更换模型或参数，请先修复工作流。'))
+  }
+  const basePrompt = referencePromptForRequest(config, recipe, prompt, { workflowJson: effectiveJson })
+  const outgoingPrompt = angles.matched.length ? basePrompt + '\n' + t('多角角色辅助图均为主参考中的同一角色；只补充身份特征，不改变服装、姿势或构图。') : basePrompt
+  const workflow: ComfyWorkflow = JSON.parse(effectiveJson)
 
   // 1. 按映射槽位上传参考图并注入节点
   const slotUploads: Array<{ nodeId: string; src: string | null; prefix: string; label: string }> = [
@@ -1457,6 +1540,7 @@ async function generateWithComfyUi(params: {
   const combinationError = validateReferenceCombinations(cp.workflowJson, [
     ...slotUploads.filter((slot) => slot.src && slot.nodeId && slot.nodeId !== 'none').map((slot) => slot.nodeId),
     ...extraImageNodes.filter((node) => extraImages[node.nodeId]?.url).map((node) => node.nodeId),
+    ...angles.matched.map(slot=>slot.id),
   ])
   if (combinationError) throw new Error(`[ComfyUI] ${combinationError}`)
 
@@ -1467,6 +1551,14 @@ async function generateWithComfyUi(params: {
   const missingSlots = slotUploads.filter((slot) => slot.nodeId && slot.nodeId !== 'none' && !slot.src && parsedInfo.imageNodes.find((node) => node.id === slot.nodeId)?.emptyValue === undefined)
   if (missingSlots.length) {
     throw new Error(`[ComfyUI] 请先选择或上传：${missingSlots.map((slot) => slot.label).join('、')}`)
+  }
+
+  if (trial) {
+    const missing = extraImageNodes.some(node=>!extraImages[node.nodeId]?.url && !node.optional)
+    const inputs = new Set([...extraImageNodes.map(node=>node.nodeId),...slotUploads.map(slot=>slot.nodeId),...angles.contract.reserved,cp.stitchedNodeId])
+    const untracked = Object.entries(workflow).some(([id,node]) =>
+      (/^(Load|Read|Fetch).*(Image|Mask|Video)/i.test(node.class_type) || typeof node.inputs.image==='string') && !inputs.has(id))
+    if (missing || untracked) throw new Error(t('严格 A/B 要求每个图像输入已绑定本地参考；不使用无法冻结的服务端文件。'))
   }
 
   for (const slot of slotUploads) {
@@ -1480,7 +1572,7 @@ async function generateWithComfyUi(params: {
       throw new Error(`当前工作流需要「${slot.label}」参考图（节点 ${slot.nodeId}），请先在图库中选择`)
     }
     report({ stage: 'upload', message: `正在上传${slot.label}参考图…` })
-    workflow[slot.nodeId].inputs.image = await uploadImageToComfy(baseUrl, slot.src, slot.prefix, apiKey)
+    workflow[slot.nodeId].inputs.image = await upload(slot.src, slot.prefix)
   }
 
   for (const node of extraImageNodes) {
@@ -1490,24 +1582,30 @@ async function generateWithComfyUi(params: {
       continue
     }
     report({ stage: 'upload', message: `正在上传${node.label}…` })
-    workflow[node.nodeId].inputs.image = await uploadImageToComfy(baseUrl, image.url, 'studio_reference', apiKey)
+    workflow[node.nodeId].inputs.image = await upload(image.url, 'studio_reference')
+  }
+
+  for (const slot of angles.contract.slots) {
+    const match=angles.matched.find(item=>item.id===slot.id)
+    // Never fall back to the placeholder filename for a tagged optional input.
+    // A non-loopback Comfy workflow always receives the blank sentinel here.
+    workflow[slot.id].inputs.image = match
+      ? await uploadImageToComfy(baseUrl,match.view.png,'studio_portrait_'+slot.kind,apiKey,true,params.signal)
+      : angles.blank
   }
 
   if (cp.stitchedNodeId && cp.stitchedNodeId !== 'none' && workflow[cp.stitchedNodeId]?.inputs) {
     report({ stage: 'upload', message: '正在上传参考拼图…' })
     const stitchedDataUrl = await stitchRecipeCanvas(recipe)
-    workflow[cp.stitchedNodeId].inputs.image = await uploadImageToComfy(baseUrl, stitchedDataUrl, 'studio_stitched', apiKey)
+    workflow[cp.stitchedNodeId].inputs.image = await upload(stitchedDataUrl, 'studio_stitched')
   }
 
   // 2. 注入提示词节点
   if (cp.promptNodeId && cp.promptNodeId !== 'none' && workflow[cp.promptNodeId]?.inputs) {
     const inputs = workflow[cp.promptNodeId].inputs
-    for (const field of ['prompt', 'text', 'string', 'positive']) {
-      if (typeof inputs[field] === 'string') {
-        inputs[field] = prompt
-        break
-      }
-    }
+    const field = cp.inputMode === 't2i' ? comfyPromptField(workflow[cp.promptNodeId])
+      : ['prompt', 'text', 'string', 'positive'].find((key) => typeof inputs[key] === 'string')
+    if (field) inputs[field] = outgoingPrompt
   }
 
   // 3. 随机化种子
@@ -1520,15 +1618,40 @@ async function generateWithComfyUi(params: {
     }
   }
 
+  return { workflow, timeoutSec, localOnly }
+}
+
+export async function prepareComfyTrial({recipe,prompt,config,onProgress,signal,choice}: Omit<ComfyPreparation,'baseUrl'|'apiKey'> & {choice:TrialChoice}) {
+  const origin = typeof window !== 'undefined' ? window.location.origin : ''
+  const issue = trialEnvironmentIssue(config,recipe,origin) || referenceDeliveryIssue(config,recipe) || editBranchIssue(recipe,config,prompt)
+    || localLoraRecipeIssue(config,recipe,origin)
+  if (issue) throw new Error(issue)
+  const baseUrl = profileLocalBase(config,origin)!
+  const pinned = {...config,comfyuiParams:{...config.comfyuiParams,randomizeSeed:false}}
+  const apiKey = pinned.providers.comfyui.apiKey.trim()
+  const prepared = await prepareComfyWorkflow({recipe,prompt,config:pinned,baseUrl,apiKey,onProgress,signal},choice)
+  const pair = materializeTrialPair(prepared.workflow,choice)
+  return { ...pair, baseUrl, timeoutSec:prepared.timeoutSec, choice, clientId:'pose_trial_'+crypto.randomUUID() }
+}
+
+export async function submitComfyTrialSide(pair: Awaited<ReturnType<typeof prepareComfyTrial>>, side:'A'|'B',
+  callbacks: Omit<ComfySubmission,'baseUrl'>) {
+  if (!onlyTrialDifference(pair.a,pair.b,pair.choice)) throw new Error(t('实际工作流存在其他差异，未提交 A/B。'))
+  return submitComfyWorkflow({ ...callbacks,baseUrl:pair.baseUrl,clientId:pair.clientId }, side==='A'?pair.a:pair.b, pair.timeoutSec,true)
+}
+
+async function submitComfyWorkflow(params: ComfySubmission & { clientId?: string }, workflow: ComfyWorkflow, timeoutSec: number, localOnly = false): Promise<GenerationResult> {
+  const { baseUrl, apiKey } = params
+  const report = params.onProgress ?? (() => {})
   // /prompt is not idempotent: never retry an ambiguous submission.
   checkTrackingSignal(params.signal)
   await params.onSubmitting?.({ workflow: JSON.parse(JSON.stringify(workflow)) })
   checkTrackingSignal(params.signal)
-  const clientId = `pose_studio_${crypto.randomUUID()}`
+  const clientId = params.clientId ?? `pose_studio_${crypto.randomUUID()}`
   const submittedAt = Date.now()
   report({ stage: 'queue', message: '正在提交工作流…' })
   // Subscribe before submission; HTTP reconciliation covers events received before prompt_id is known.
-  const socket = openComfySocket({ baseUrl, clientId }, apiKey)
+  const socket = openComfySocket({ baseUrl, clientId, ...(localOnly ? { localOnly: true } : {}) }, apiKey)
   try {
     let promptRes: Response
     let promptJson: any
@@ -1542,6 +1665,7 @@ async function generateWithComfyUi(params: {
       if (apiKey.trim()) headers.set('Authorization', `Bearer ${apiKey.trim()}`)
       promptRes = await fetch(`${baseUrl}/prompt`, {
         method: 'POST', headers,
+        ...(localOnly ? { redirect: 'error', credentials: 'omit' } as const : {}),
         body: JSON.stringify({ prompt: workflow, client_id: clientId }),
         signal: submission.signal,
       })
@@ -1555,7 +1679,7 @@ async function generateWithComfyUi(params: {
       throw new ComfySubmissionRejectedError(formatComfyPromptError(promptJson, workflow, promptRes.status), promptRes.status)
     }
     if (typeof promptJson?.prompt_id !== 'string' || !promptJson.prompt_id) throw new ComfySubmissionUnknownError()
-    const task: ComfyTaskHandle = { provider: 'comfyui', promptId: promptJson.prompt_id, clientId, baseUrl, submittedAt }
+    const task: ComfyTaskHandle = { provider: 'comfyui', promptId: promptJson.prompt_id, clientId, baseUrl, submittedAt, ...(localOnly ? { localOnly: true } : {}) }
     try { await params.onSubmitted?.(task) } catch {
       throw new ComfyTaskError('[ComfyUI] 任务已提交，但保存恢复记录失败。请保留任务编号后恢复，勿重复提交。', task, 'storage')
     }
@@ -1570,9 +1694,24 @@ export async function generateCharacterImage(params: {
   onProgress?: (p: GenerationProgress) => void
   onSubmitting?: (prepared?: PreparedComfyGeneration | PreparedPixAiGeneration | PreparedSeedanceGeneration) => Promise<void>
   onSubmitted?: (task: ComfyTaskHandle | PixAiTaskHandle | SeedanceTaskHandle | RunningHubTaskHandle) => Promise<void>
+  maskedGuide?: Blob
+  beforeMaskedUpload?: () => Promise<void>
   signal?: AbortSignal
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
-  const { recipe, prompt, config, onProgress } = params
+  const { recipe, config, onProgress } = params
+  let { prompt } = params
+  const deliveryIssue = referenceDeliveryIssue(config, recipe)
+  if (deliveryIssue) throw new Error(deliveryIssue)
+  // Block missing tags before any network/upload. The Comfy adapter rechecks the fixed graph.
+  const branchIssue = editBranchIssue(recipe, config, prompt)
+  if (branchIssue) throw new Error(branchIssue)
+  if (recipeIsPrivate(recipe)) {
+    const issue=privateLocalIssue(config,recipe,typeof window!=='undefined' ? window.location.origin : '',false)
+    if (issue) throw new Error(issue)
+  }
+  const localIssue = recipe.editBranch?.target === 'mask' ? undefined
+    : localLoraRecipeIssue(config,recipe,typeof window!=='undefined' ? window.location.origin : '')
+  if (localIssue) throw new Error(localIssue)
   const provider = config.activeProvider
   const pCfg = config.providers[provider]
   const apiKey = pCfg.apiKey.trim()
@@ -1581,6 +1720,16 @@ export async function generateCharacterImage(params: {
     throw new Error(`请先配置 ${PROVIDER_META[provider].name} 的 API Key`)
   }
 
+  if (recipe.editBranch?.target === 'mask') {
+    const branch = recipe.editBranch
+    if (!isRunningHubProvider(provider) || provider !== branch.cloudProvider) throw new Error(t('局部修图必须使用保存草稿时确认的 RunningHub 地区。'))
+    if (recipeIsPrivate(recipe)) throw new Error(t('私密成片不能发送到 RunningHub；未上传或提交。'))
+    const guide = branch.guideRequired ? params.maskedGuide : undefined
+    if (branch.guideRequired && !guide) throw new Error(t('引导图未随草稿保存，请重新选择后再生成。'))
+    const [base, mask] = await flattenInpaintInputs(recipe)
+    const extra = branch.targetColor ? ' Match the requested target color ' + branch.targetColor + ' in the edited region.' : ''
+    return generateRunningHubMaskedEdit({ ...params, provider, apiKey, base, mask, guide, prompt: prompt.trim() + extra, beforeUpload: params.beforeMaskedUpload })
+  }
   if (isRunningHubProvider(provider)) return generateWithRunningHub({ ...params, provider, apiKey })
   if (provider === 'pixai') return generateWithPixAi(params)
   if (provider === 'seedance') {
@@ -1590,16 +1739,21 @@ export async function generateCharacterImage(params: {
     })
   }
 
-  const rawSources = [
+  const plan = channelReferencePlan(config, recipe)
+  const rawSources = provider === 'comfyui' ? [
     recipe.portrait && (recipe.portrait.原图 || recipe.portrait.缩略图),
     recipe.costume && (recipe.costume.预览图 || recipe.costume.原图 || recipe.costume.缩略图),
     recipe.pose && poseImagePath(recipe.pose),
     ...(recipe.extraImages || []).map((x) => x.url),
-    ...(provider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(config.comfyuiParams.workflowJson)
+    ...(recipe.workflowImagesIdentity === workflowIdentity(config.comfyuiParams.workflowJson)
       ? Object.values(recipe.workflowImages || {}).map((image) => image.url) : []),
-  ].filter(Boolean) as string[]
+  ].filter(Boolean) as string[] : plan.flatMap(ref => ref.kind === 'sheet' ? [] : [ref.source])
+  const renderedPrompt = referencePromptForRequest(config, recipe, prompt, { refs: plan })
 
-  if (!rawSources.length) {
+  if (provider === 'comfyui' && config.comfyuiParams.inputMode === 't2i') {
+    const issue = comfyTextOnlyIssue(config.comfyuiParams, recipe, prompt)
+    if (issue) throw new Error(issue)
+  } else if (!rawSources.length) {
     throw new Error('请先选择或上传至少 1 张参考图')
   }
 
@@ -1618,17 +1772,14 @@ export async function generateCharacterImage(params: {
   // 1) 用户显式选择了 base64 模式
   // 2) 或者勾选了「附带三合一 Canvas 合成图」（本地动态绘制无公网 URL）
   // 3) 或者使用 Gemini Native 原生接口 / OpenAI multipart/form-data 模式
-  const needBase64 =
-    config.imagePassMode === 'base64' ||
-    config.sendStitchedSheet ||
-    (provider === 'gemini' && config.geminiParams.endpointMode === 'native') ||
-    (provider === 'gpt' && config.gptParams.endpointMode === 'images_edits')
+  prompt = renderedPrompt
+  const needBase64 = needsCanvasReferences(config)
 
   const imageRefs: string[] = needBase64
     ? await Promise.all(rawSources.map(srcToPngDataUrl))
     : rawSources.map(toPublicHttpsUrl)
 
-  const allImageRefs: string[] = config.sendStitchedSheet
+  const allImageRefs: string[] = plan.some(ref => ref.kind === 'sheet')
     ? [...imageRefs, await stitchRecipeCanvas(recipe)]
     : imageRefs
 

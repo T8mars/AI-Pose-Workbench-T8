@@ -1,3 +1,6 @@
+import { assetIsPrivate,isMarked,recipeIsPrivate } from '@/lib/manualPrivacy'
+import { readPrivacyMarks } from '@/store/useManualPrivacy'
+import { useStudio } from '@/store/studioStore'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
@@ -15,9 +18,11 @@ const emptySelection = () => ({ portrait: new Set<string>(), costume: new Set<st
 const emptyData = (): PersonalData => ({ portrait: [], costume: [], pose: [], drafts: [] })
 
 export function PersonalBackupPanel() {
+  const {privacyReady,privacyMarks}=useStudio()
   const qc = useQueryClient()
   const file = useRef<HTMLInputElement>(null)
   const [data, setData] = useState<PersonalData>(emptyData)
+  const portable:PersonalData={ portrait:data.portrait.filter(item=>!assetIsPrivate(item,privacyMarks)),costume:data.costume.filter(item=>!assetIsPrivate(item,privacyMarks)),pose:data.pose.filter(item=>!assetIsPrivate(item,privacyMarks)),drafts:data.drafts.filter(row=>!isMarked(privacyMarks,'draft',row.id)&&!recipeIsPrivate(row.draft.recipe,privacyMarks)) }
   const [selected, setSelected] = useState<PersonalSelection>(emptySelection)
   const [ready, setReady] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -52,7 +57,7 @@ export function PersonalBackupPanel() {
     setBusy(true)
     setStatus(null)
     try {
-      const bundle = await buildPersonalZip(await readPersonalData(), selected)
+      const bundle = await buildPersonalZip(await readPersonalData(), selected,await readPrivacyMarks())
       const href = URL.createObjectURL(bundle.blob)
       const a = document.createElement('a')
       a.href = href
@@ -107,13 +112,13 @@ export function PersonalBackupPanel() {
     <div className="grid min-w-0 gap-3">
       {!pending && <div className="grid gap-2 sm:grid-cols-2">
         {collectionKeys.map(key => <details key={key} className="min-w-0 rounded-md border p-2">
-          <summary className="cursor-pointer text-sm">{t(labels[key])} ({data[key].length}) · {t('已选 {n} 项', { n: selected[key].size })}</summary>
-          <Button type="button" size="sm" variant="ghost" disabled={!data[key].length || busy}
-            onClick={() => setSelected(prev => ({ ...prev, [key]: prev[key].size === data[key].length ? new Set() : new Set(data[key].map(x => x.id)) }))}>
-            {selected[key].size === data[key].length ? t('取消选择本组') : t('选择本组全部')}
+          <summary className="cursor-pointer text-sm">{t(labels[key])} ({portable[key].length}) · {t('已选 {n} 项', { n: selected[key].size })}</summary>
+          <Button type="button" size="sm" variant="ghost" disabled={!portable[key].length || !privacyReady || busy}
+            onClick={() => setSelected(prev => ({ ...prev, [key]: prev[key].size === portable[key].length ? new Set() : new Set(portable[key].map(x => x.id)) }))}>
+            {selected[key].size === portable[key].length ? t('取消选择本组') : t('选择本组全部')}
           </Button>
           <ul className="max-h-48 overflow-auto">
-            {data[key].map(item => <li key={item.id}><label className="flex items-center gap-2 p-1 text-xs">
+            {(privacyReady?portable[key]:[]).map(item => <li key={item.id}><label className="flex items-center gap-2 p-1 text-xs">
               <input type="checkbox" checked={selected[key].has(item.id)} onChange={() => flip(key, item.id)} disabled={busy} />
               <span className="truncate">{'姿势名称' in item ? item.姿势名称 : '服装名称' in item ? item.服装名称 : '标题' in item ? item.标题 : item.name}</span>
             </label></li>)}
@@ -135,7 +140,7 @@ export function PersonalBackupPanel() {
         </div>
       </div>}
       {!pending && <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" size="sm" disabled={!ready || busy || !collectionKeys.some(key => selected[key].size)}
+        <Button type="button" variant="outline" size="sm" disabled={!ready || !privacyReady || busy || !collectionKeys.some(key => selected[key].size)}
           onClick={() => void exportLocal()}>{t('导出已选个人资料')}</Button>
         <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => file.current?.click()}>{t('导入个人换机 ZIP')}</Button>
         <input type="file" accept=".zip,application/zip" ref={file} hidden onChange={event => {

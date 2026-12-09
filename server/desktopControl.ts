@@ -4,18 +4,19 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 const HOST = '127.0.0.1:4173'
 const ORIGIN = 'http://' + HOST
 const STATUS = '/__desktop/status'
+const RUNTIME = '/__desktop/runtime'
 const STOP = '/__desktop/shutdown'
 const RESTART = '/__desktop/restart'
 const TOKEN = /^[a-f0-9]{64}$/
 const LOOPBACK = new Set(['127.0.0.1', '::ffff:127.0.0.1'])
 
-export function desktopControl(token: string | undefined, shutdown: () => void, restart?: () => Promise<void>) {
+export function desktopControl(token: string | undefined, shutdown: () => void, restart?: () => Promise<void>, runtime?: { galleryPath: string; distributionPath: string }) {
   if (!token || !TOKEN.test(token)) return undefined
   const secret = Buffer.from(token, 'hex')
   let action: 'stopping' | 'restarting' | undefined
 
   return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
-    if (req.url !== STATUS && req.url !== STOP && req.url !== RESTART) return next()
+    if (req.url !== STATUS && req.url !== STOP && req.url !== RESTART && req.url !== RUNTIME) return next()
 
     const send = (status: number, body: object) => {
       res.writeHead(status, {
@@ -32,6 +33,11 @@ export function desktopControl(token: string | undefined, shutdown: () => void, 
       return send(403, { error: 'Desktop control is local to this page' })
     }
 
+    if (req.url === RUNTIME) {
+      if (req.method !== 'GET') return send(405, { error: 'Method not allowed' })
+      if (!runtime) return send(404, { error: 'Runtime information unavailable' })
+      return send(200, { kind: 'launcher', galleryPath: runtime.galleryPath, distributionPath: runtime.distributionPath })
+    }
     if (req.url === STATUS) {
       if (req.method !== 'GET') return send(405, { error: 'Method not allowed' })
       return send(200, { desktop: true, token, stopping: action === 'stopping', restarting: action === 'restarting', restartAvailable: Boolean(restart) })

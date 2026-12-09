@@ -17,7 +17,7 @@ test('safety mode uses known restrictions from both imported works and generatio
   assert.equal(historyMediaStatus(example(snapshot)), 'restricted')
   assert.equal(historyMediaStatus(example(undefined, true)), 'restricted')
   assert.equal(historyMediaStatus(example(undefined)), 'unclassified')
-  assert.equal(historyMediaStatus(example({ recipe: base } as GenerationHistoryItem['snapshot'])), 'no-restriction-mark')
+  assert.equal(historyMediaStatus(example({ recipe: base } as GenerationHistoryItem['snapshot'])), 'unclassified')
 })
 
 const portrait = { source: 'upload', id: 'fixture-a', 原图: 'data:image/png;base64,AAAA', 标题: 'Fixture' } as PortraitItem

@@ -15,8 +15,8 @@ function four(bytes: Uint8Array, i: number) {
 }
 
 // Inspect the declared raster size before asking the browser to decode it.
-export async function workImageSize(blob: Blob, requirePng = false) {
-  if (!blob.size || blob.size > WORK_IMAGE_MAX) throw new Error('资料包中的文件超过大小限制。')
+export async function workImageSize(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX) {
+  if (!blob.size || blob.size > maxBytes) throw new Error('资料包中的文件超过大小限制。')
   const mime = await rasterImageMime(blob)
   if (!mime || (requirePng && mime !== 'image/png')) return invalid()
   const data = new Uint8Array(await blob.arrayBuffer())
@@ -53,8 +53,8 @@ export async function workImageSize(blob: Blob, requirePng = false) {
 }
 
 // Fresh pixel-only PNG: source filenames, EXIF, comments and appended bytes never go in a pack.
-export async function portableWorkRaster(blob: Blob, requirePng = false) {
-  const expected = await workImageSize(blob, requirePng)
+export async function portableWorkRaster(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX) {
+  const expected = await workImageSize(blob, requirePng, maxBytes)
   const bitmap = await createImageBitmap(blob).catch(invalid)
   try {
     const view = size(bitmap.width, bitmap.height)
@@ -65,7 +65,7 @@ export async function portableWorkRaster(blob: Blob, requirePng = false) {
     if (!ctx) return invalid()
     ctx.drawImage(bitmap, 0, 0)
     const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('资料包图片无法重新编码。')), 'image/png'))
-    if (png.size > WORK_IMAGE_MAX) throw new Error('资料包中的文件超过大小限制。')
+    if (png.size > maxBytes) throw new Error('资料包中的文件超过大小限制。')
     return { blob: png, ...view }
   } finally { bitmap.close() }
 }

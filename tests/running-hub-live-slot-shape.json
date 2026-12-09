@@ -1,0 +1,84 @@
+{
+  "runninghub-cn": {
+    "appId": "2130384667051388929",
+    "nodeInfoList": [
+      {
+        "nodeId": "1",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "2",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "3",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "4",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "5",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "6",
+        "fieldName": "value",
+        "fieldType": "STRING",
+        "fieldValue": "<opaque vendor default redacted>"
+      }
+    ]
+  },
+  "runninghub-global": {
+    "appId": "2130384926268043266",
+    "nodeInfoList": [
+      {
+        "nodeId": "1",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "2",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "3",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "4",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "5",
+        "fieldName": "image",
+        "fieldType": "IMAGE",
+        "fieldValue": "<opaque vendor default redacted>"
+      },
+      {
+        "nodeId": "6",
+        "fieldName": "value",
+        "fieldType": "STRING",
+        "fieldValue": "<opaque vendor default redacted>"
+      }
+    ]
+  }
+}

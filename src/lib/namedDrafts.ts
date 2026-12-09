@@ -1,4 +1,4 @@
-import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
+import { recipeHasRestrictedReference } from './generationPrivacy'
 import { workflowIdentity } from './comfyWorkflowParameters'
 import { durableRecipe } from './persistentImages'
 import { editorOptions, type StudioDraft } from './studioDraft'
@@ -77,7 +77,7 @@ export async function captureNamedDraft(recipe: RecipeState, prompt: string | nu
 
 export function prepareNamedDraft(row: NamedDraft, config: ApiConfig, safeMode: boolean): StudioDraft {
   const { recipe, options, prompt } = row.draft
-  if (safeMode && ((recipe.costume && isNsfwCostume(recipe.costume)) || (recipe.pose && isNsfwPose(recipe.pose)))) {
+  if (safeMode && recipeHasRestrictedReference(recipe)) {
     throw new Error('此草稿含安全模式隐藏的素材，未替换当前草稿。')
   }
   const provider = options.activeProvider

@@ -3,20 +3,33 @@ import { PERSONAL_CHANGED } from '@/lib/personalArchive'
 import { customReference } from '@/lib/recipeImages'
 import type { PoseItem } from '@/types/gallery'
 
-export type Output = 'model' | 'depth' | 'skeleton'
-export interface ScenePose {v:1; source:string; stage:number; locks:Record<string,{kind:string}>; [key:string]:unknown}
-export interface PoseCapabilities { calibrated:boolean; hand:{l:boolean; r:boolean} }
+import { posePngDimensions, validatePosePng, type Output, type PoseCaptureBundle, type PoseOutputSettings } from './pose3dOutput'
+export type { Output } from './pose3dOutput'
+export type SupportContact='seat'|'foot_l'|'foot_r'|'hand_l'|'hand_r'
+export interface PoseSupport {v:1;kind:'chair'|'rail';x:number;z:number;height:number;railHeight:number;side:'l'|'r';contacts:SupportContact[]}
+export interface SupportAudit {available:boolean;contacts:{id:SupportContact;gap:number|null;ok:boolean}[];collision:{maximumDepth:number;floorPenetration:number;ok:boolean}|null}
+export interface SupportPreset {id:string;name:string;kind:PoseSupport['kind']}
+export interface ScenePose {v:1; source:string; stage:number; support?:PoseSupport; outputSettings?:PoseOutputSettings; locks:Record<string,{kind:string}>; [key:string]:unknown}
+export interface PoseCapabilities { calibrated:boolean; hand:{l:boolean; r:boolean};support?:boolean }
 export interface Rig {
  dragTool:(tool:'move'|'rotate',axis:'free'|'x'|'y'|'z', fine:boolean)=>void
- load:(data?:ArrayBuffer|null,id?:string)=>Promise<{kind:string;supported:boolean;bones:string[];detail?:string;capabilities?:PoseCapabilities}>
+ load:(data?:ArrayBuffer|null,id?:string,saved?:ScenePose|null,expectedSha?:string|null,requiredJoint?:string|null)=>Promise<{kind:string;supported:boolean;bones:string[];detail?:string;capabilities?:PoseCapabilities}>
+ readonly modelSha:string
  mode:(mode:'pose'|'camera')=>void; select:(name:string)=>void; move:(name:string,x:number,y:number,z:number)=>void
  rotate:(name:string,axis:string,degrees:number)=>void; hand:(name:string,form:string)=>void;mirror:(name:string,whole:boolean)=>void
  preset:(name:string)=>void;lock:(name:string,kind:string)=>void;place:(n:string,toStage:boolean)=>void;finger:(n:string,d:number)=>void;xray:(v:boolean)=>void;stageSet:(n:number)=>void;pose:()=>ScenePose;restore:(s:ScenePose)=>void
- view:(n:string)=>void;adopt:()=>void;capture:(depth:boolean|'skeleton',angle?:string)=>Promise<string>;dispose:()=>void;cancel:()=>boolean
+ supportSet:(input:PoseSupport['kind']|'none'|Partial<Pick<PoseSupport,'x'|'z'|'height'|'railHeight'|'side'|'contacts'>>)=>void
+ supportPose:(id:string)=>void;supportSnap:(id:SupportContact)=>void;supportAudit:()=>SupportAudit
+ view:(n:string)=>void;adopt:()=>void;capture:(depth:boolean|'skeleton',angle?:string)=>Promise<string>;captureBundle:(args?:Partial<PoseOutputSettings>&{angle?:string;channels?:Output[]})=>Promise<PoseCaptureBundle>;dispose:()=>void;cancel:()=>boolean
 }
 const library='pose_atlas_custom_poses_v1'
 const sceneKey=(id:string)=>'t8/pose3d/scenes/'+id
 const modelKey=(sha:string)=>'t8/pose3d/models/'+sha
+export async function knownPoseModel(sha:string){
+ if(!/^[a-f0-9]{64}$/.test(sha))throw Error('模型指纹无效。')
+ const blob=await idbRead<Blob>(modelKey(sha))
+ return blob instanceof Blob?blob:null
+}
 export async function reopenScene(id:string){
  const scene=await idbRead<ScenePose>(sceneKey(id))
  if(!scene)throw Error('本机没有这张参考图的可编辑场景；原参考图仍然可用。')
@@ -24,9 +37,13 @@ export async function reopenScene(id:string){
  if(!blob&&scene.source!=='builtin')throw Error('本机缺少场景使用的 GLB，原参考图未改动。')
  return {scene,blob}
 }
-export async function persistScene(scene:ScenePose,blob:Blob|null,title:string,output:Output,shots:{angle:string;url:string}[],save:boolean){
+export async function persistScene(scene:ScenePose,blob:Blob|null,title:string,output:Output,shots:{angle:string;url:string;width?:number;height?:number}[],save:boolean){
  const id=crypto.randomUUID(),sk=sceneKey(id),mk=modelKey(scene.source)
- const rows:PoseItem[]=shots.map(({angle,url})=>({...customReference('pose',title+(shots.length>1?' · '+angle:''),url,768,960,Math.floor((url.length-url.indexOf(',')-1)*.75)),角度:angle,pose3dSceneId:id,pose3dOutput:output}))
+ const rows:PoseItem[]=shots.map(({angle,url,width,height})=>{
+   const frame=width&&height?validatePosePng(url,{width,height}):posePngDimensions(url)
+   return {...customReference('pose',title+(shots.length>1?' · '+angle:''),url,frame.width,frame.height,Math.floor((url.length-url.indexOf(',')-1)*.75)),
+     角度:angle,pose3dSceneId:id,pose3dOutput:output,pose3dFrame:frame}
+ })
  await idbUpdateMany([sk,...(blob?[mk]:[]),...(save?[library]:[])],values=>{
    const writes:[string,unknown][]=[[sk,scene]]
    if(blob&&!values[1])writes.push([mk,blob])

@@ -1,7 +1,10 @@
-import { isRunningHubProvider, RUNNINGHUB_APPS } from '@/lib/runningHubEndpoints'
+import { localLoraRecipeIssue } from '@/lib/comfyLocalLora'
+import { editBranchIssue } from '@/lib/editBranch'
+import { comfyTextOnlyIssue } from '@/lib/comfyInputMode'
+import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MASK_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { isBatchProvider } from '@/lib/seedanceBatch'
-import { promptWithPictureTags } from '@/services/seedance'
-import { independentReferences, requestReferencePlan } from '@/lib/requestReferences'
+import { channelReferencePlan, referenceDeliveryIssue, referenceRoleError, renderReferencePrompt } from '@/lib/referenceRoles'
+import { independentReferences } from '@/lib/requestReferences'
 import { seedanceModel, seedanceParamsFor, seedancePayload } from '@/services/seedanceModels'
 import type { ApiConfig, RecipeState } from '@/types/gallery'
 
@@ -15,12 +18,27 @@ export function generationPreflight(
   const model = endpoint.model === 'custom' ? endpoint.customModel.trim() : endpoint.model
   const hub = isRunningHubProvider(provider) ? RUNNINGHUB_APPS[provider] : undefined
   const baseCount = independentReferences(recipe).length
-  const stitched = !hub && provider !== 'pixai' && provider !== 'comfyui' && config.sendStitchedSheet && baseCount > 0
-  const referencePlan = isBatchProvider(provider) ? requestReferencePlan(recipe, stitched) : undefined
-  let references = referencePlan?.length ?? (provider === 'comfyui' ? workflow?.count ?? 0 : baseCount + (stitched ? 1 : 0))
+  const referencePlan = channelReferencePlan(config, recipe)
+  let references = provider === 'comfyui' ? workflow?.count ?? 0 : referencePlan.length
+  const resolved = renderReferencePrompt(config, recipe, prompt, { refs: referencePlan })
   let size = hub ? '由应用决定' : provider === 'comfyui' ? '由工作流决定' : '由模型决定'
   let issue: string | undefined = requireKey && provider !== 'comfyui' && !endpoint.apiKey.trim() ? '请先配置当前渠道的 API Key。' : undefined
   const block = (message: string) => { issue ??= message }
+
+  const deliveryIssue = referenceDeliveryIssue(config, recipe)
+  if (recipe.editBranch?.target !== 'mask' && resolved.problems.length) block(referenceRoleError(resolved.problems[0]))
+  if (deliveryIssue) block(deliveryIssue)
+
+  const branchIssue = editBranchIssue(recipe, config, prompt)
+  if (branchIssue) block(branchIssue)
+  if (recipe.editBranch?.target !== 'mask') {
+    const localIssue = localLoraRecipeIssue(config,recipe,typeof window!=='undefined' ? window.location.origin : '')
+    if (localIssue) block(localIssue)
+  }
+
+  if (recipe.editBranch?.target === 'mask') {
+    return { model: RUNNINGHUB_MASK_MODEL_NAME, size: recipe.editBranch.width + ' × ' + recipe.editBranch.height, references: recipe.editBranch.guideRequired ? 3 : 2, submissions: 1, issue }
+  }
 
   if (hub) {
     if (!prompt.trim() || baseCount === 0) block('请提供编辑提示词和至少一张参考图。')
@@ -34,7 +52,7 @@ export function generationPreflight(
         block('当前模型不支持已保存的输出比例，请重新选择。')
       }
       try {
-        const request = seedancePayload(entry, promptWithPictureTags(model, prompt, references), Array<string>(references).fill('pending'), params)
+        const request = seedancePayload(entry, resolved.text, Array<string>(references).fill('pending'), params)
         const metadata = request.metadata as Record<string, unknown> | undefined
         const width = request.width ?? metadata?.width
         const height = request.height ?? metadata?.height
@@ -49,12 +67,15 @@ export function generationPreflight(
     }
   } else if (provider === 'comfyui') {
     if (workflow?.invalid) block('请导入有效的 ComfyUI 工作流。')
-    if (!baseCount && !references) block('请先选择或上传至少 1 张参考图')
+    if (config.comfyuiParams.inputMode === 't2i') {
+      references = 0
+      const textOnlyIssue = comfyTextOnlyIssue(config.comfyuiParams, recipe, prompt)
+      if (textOnlyIssue) block(textOnlyIssue)
+    } else if (!baseCount && !references) block('请先选择或上传至少 1 张参考图')
   } else {
     if (!model) block('请选择或填写有效的模型名称')
     if (!baseCount) block('请先选择或上传至少 1 张参考图')
     if (provider === 'pixai') {
-      references -= (recipe.extraImages || []).filter((image) => image.url).length
       if (recipe.extraImages?.length) block('PixAI 仅支持三张独立参考图，请移除附加图。')
       size = config.pixaiParams.aspectRatio
     } else if (provider === 'gemini') size = config.geminiParams.aspectRatio

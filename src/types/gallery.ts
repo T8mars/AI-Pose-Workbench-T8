@@ -7,6 +7,7 @@ interface CatalogEntry {
 
 export interface PoseItem extends CatalogEntry {
   pose3dSceneId?: string
+  pose3dFrame?: {width:number;height:number}
   pose3dOutput?: 'model' | 'depth' | 'skeleton'
   source?: 'upload'
   /** 是否使用灰阶深度图（Depth Map）代替素体白模 */
@@ -85,8 +86,21 @@ export interface ExtraReferenceImage {
   url: string
 }
 
+export type CharacterAngleKind = 'front' | 'side' | 'half'
+export type CharacterAngleView = { kind: CharacterAngleKind; png: string; enabled?: false }
+export type CharacterAngles = { portraitId: string; views: CharacterAngleView[] }
+
+export type EditBranchReference = { parentId: string; referenceId: string; restricted: boolean; privateLocal?: true } &
+  ({ target: 'extra' } | { target: 'workflow'; nodeId: string; workflowId: string } |
+    ({ target: 'mask'; maskPng: string; width: number; height: number; template?: 'background' | 'garment'; targetColor?: string } &
+      ({ cloudProvider: RunningHubProvider; guideRequired?: true; localBase?: never; checkpoint?: never; seed?: never; denoise?: never } |
+       { cloudProvider?: never; guideRequired?: never; localBase: string; checkpoint: string; seed: number; denoise: number })))
+
 export interface RecipeState {
+  privateLocal?: true
+  editBranch?: EditBranchReference
   portrait: PortraitItem | null
+  characterAngles?: CharacterAngles
   costume: CostumeItem | null
   pose: PoseItem | null
   workflowImages?: Record<string, ExtraReferenceImage>
@@ -113,6 +127,10 @@ export interface WorkflowParameterOverrides {
 }
 
 export interface ComfyUiParams {
+  profileId?: string
+  profileLocalOnly?: true
+  /** Missing on legacy configs: keep existing image-to-image behavior. */
+  inputMode?: 'i2i' | 't2i'
   parameterOverrides?: WorkflowParameterOverrides
   workflowPreset: 'qwen2509_3img' | 'qwen2509_2img' | 'qwen21_3img' | 'qwen21_2img' | 'custom'
   workflowJson: string
@@ -188,6 +206,7 @@ export interface ApiConfig {
   imagePassMode: ImagePassMode
   useProxy: boolean
   stylePreset: string
+  styleCardNote?: string
   sendStitchedSheet: boolean
   providers: Record<ImageProviderId, ProviderEndpointConfig>
   gptParams: GptParams
@@ -206,6 +225,7 @@ export interface ImportedWork {
 }
 
 export interface GenerationHistoryItem {
+  privateLocal?: true
   importedWork?: ImportedWork
   id: string
   batchId?: string
@@ -221,6 +241,14 @@ export interface GenerationHistoryItem {
 }
 
 
+export type ComfyTrialTrace = {
+  id: string
+  side: 'A' | 'B'
+  workflowId: string
+  choice: { nodeId: string; input: string; a: WorkflowScalar; b: WorkflowScalar }
+  seeds: Array<{ nodeId: string; input: string; value: number }>
+}
+
 export interface GenerationSnapshot {
   recipe: RecipeState
   prompt: string
@@ -229,4 +257,5 @@ export interface GenerationSnapshot {
   submittedPixAiPayload?: Record<string, unknown>
   submittedSeedancePayload?: Record<string, unknown>
   submittedWorkflowJson?: string
+  comfyTrial?: ComfyTrialTrace
 }

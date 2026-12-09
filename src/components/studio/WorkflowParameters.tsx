@@ -5,6 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { profileLocalBase } from '@/lib/comfyWorkflowProfiles'
+import { characterAngleContract } from '@/lib/characterAngles'
 import { getWorkflowControls, getWorkflowImages, validControlValue, workflowIdentity, type WorkflowControl } from '@/lib/comfyWorkflowParameters'
 import { fetchComfyObjectInfo, fileToDataUrl } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
@@ -30,10 +33,11 @@ function ParameterField({ control, value, overridden, onChange, onReset }: { con
 }
 
 export function WorkflowParameters({ onPreview, onUploadingChange }: { onPreview: (url: string) => void; onUploadingChange: (id: string | null) => void }) {
-  const { apiConfig, recipe, updateComfyUiParams, setWorkflowImage } = useStudio()
+  const { apiConfig, recipe, safeMode, updateComfyUiParams, setWorkflowImage } = useStudio()
   const cp = apiConfig.comfyuiParams
   const endpoint = apiConfig.providers.comfyui
   const identity = workflowIdentity(cp.workflowJson)
+  const safeBase = cp.profileLocalOnly ? profileLocalBase(apiConfig,window.location.origin) : endpoint.baseUrl
   const currentIdentityRef = useRef(identity)
   const imageInputs = useRef<Record<string, HTMLInputElement | null>>({})
   const readEpoch = useRef(0)
@@ -52,13 +56,15 @@ export function WorkflowParameters({ onPreview, onUploadingChange }: { onPreview
   }, [identity, onUploadingChange])
   const { data: schemas, isPending, error, refetch } = useQuery({
     queryKey: ['comfy-widget-schema', endpoint.baseUrl, endpoint.apiKey, identity],
-    queryFn: () => fetchComfyObjectInfo(endpoint.baseUrl, endpoint.apiKey, cp.workflowJson),
-    enabled: Boolean(identity), retry: false, staleTime: 60_000,
+    queryFn: () => fetchComfyObjectInfo(safeBase || '', endpoint.apiKey, cp.workflowJson, cp.profileLocalOnly===true),
+    enabled: Boolean(identity) && (!cp.profileLocalOnly || Boolean(safeBase) && !safeMode), retry: false, staleTime: 60_000,
   })
-  const images = getWorkflowImages(cp.workflowJson, [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId], schemas)
+  const reserved = characterAngleContract(cp).reserved
+  const images = getWorkflowImages(cp.workflowJson, [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId,...reserved], schemas)
   const excluded = new Set<string>()
   // 图片和主提示词由各自上传、编辑入口管理。
   for (const image of images) excluded.add(`${image.nodeId}.image`)
+  for (const id of reserved) excluded.add(`${id}.image`)
   for (const nodeId of [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId]) excluded.add(`${nodeId}.image`)
   for (const input of ['prompt', 'text', 'string', 'positive']) excluded.add(`${cp.promptNodeId}.${input}`)
   const controls = getWorkflowControls(cp.workflowJson, schemas || {}, excluded)
@@ -96,14 +102,15 @@ export function WorkflowParameters({ onPreview, onUploadingChange }: { onPreview
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-sm font-medium">{t('工作流高级参数')}</h3><Button type="button" size="sm" variant="ghost" className="min-h-11" disabled={!Object.keys(saved).length} onClick={() => updateComfyUiParams({ parameterOverrides: { workflowId: identity, values: {} } })}>{t('全部恢复默认')}</Button></div>
     <p className="text-xs text-muted-foreground">{t('按当前 ComfyUI 节点定义显示；未修改的参数沿用导入 API。')}</p>
     {images.length > 0 && <div className="grid gap-4 sm:grid-cols-2">{images.map((image) => {
-      const selected = workflowImages[image.nodeId]
+      const candidate = workflowImages[image.nodeId]
+      const selected = safeMode && recipe.editBranch?.restricted && candidate?.id === recipe.editBranch.referenceId ? undefined : candidate
       const inputId = `workflow-image-${image.nodeId}`
       return <div key={image.nodeId} className="min-w-0 space-y-2 rounded-xl bg-background p-3" onDrop={(event) => { event.preventDefault(); event.stopPropagation() }}>
         <div className="block text-sm font-medium">{image.label}{image.optional ? t('（可选）') : t('（可替换）')}</div>
         {selected && <button type="button" className="block w-full cursor-zoom-in" onClick={() => onPreview(selected.url)} aria-label={t('预览{label}', { label: image.label })}><img src={selected.url} alt={image.label} className="h-28 w-full rounded-lg object-contain" /></button>}
         <input id={inputId} ref={(element) => { imageInputs.current[image.nodeId] = element }} hidden type="file" accept="image/*" disabled={uploading !== null} onChange={(event) => void upload(event, image.nodeId, image.role)} aria-label={t('选择{label}', { label: image.label })} />
         <Button type="button" variant="outline" className="min-h-11" disabled={uploading !== null} onClick={() => imageInputs.current[image.nodeId]?.click()}>{selected ? t('替换图片') : t('选择图片')}</Button>
-        {selected && <><p className="break-all text-xs" title={selected.name}>{selected.name}</p><p className="text-xs text-muted-foreground">{t('已选择，生成时上传')}</p></>}
+        {selected && <><ManualPrivacyTag kind="asset" id={selected.id} /><p className="break-all text-xs" title={selected.name}>{selected.name}</p><p className="text-xs text-muted-foreground">{t('已选择，生成时上传')}</p></>}
         {uploading === image.nodeId && <p role="status" className="text-xs">{t('正在读取图片…')}</p>}
         {selected ? <Button type="button" variant="ghost" size="sm" className="min-h-11" disabled={uploading !== null} aria-label={t('清除{label}', { label: image.label })} onClick={() => setWorkflowImage(image.nodeId, null, identity)}>{t('清除图片')}</Button> : <p className="text-xs text-muted-foreground">{image.optional ? t('未选择（可选），可添加参考图片。') : t('默认沿用工作流原图；选择后替换，清除后恢复原图。')}{image.role === 'character_sheet' && t(' 可选择完整角色设定集，人物身份与外观以此图为准。')}</p>}
       </div>

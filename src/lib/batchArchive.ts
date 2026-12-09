@@ -1,11 +1,13 @@
+import { outputIsPrivate,type PrivacyMarks } from './manualPrivacy'
 import { rasterImageMime } from './imageFiles'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
-export function batchArchiveSelection(results: readonly (GenerationHistoryItem | undefined)[], retainedOnly = false) {
-  return results.flatMap((result, index) => result && (!retainedOnly || result.retained === true) ? [{ result, position: index + 1 }] : [])
+export function batchArchiveSelection(results: readonly (GenerationHistoryItem | undefined)[], retainedOnly = false,marks?:PrivacyMarks) {
+  return results.flatMap((result, index) => result && !outputIsPrivate(result,marks) && (!retainedOnly || result.retained === true) ? [{ result, position: index + 1 }] : [])
 }
 
-export async function buildBatchArchive(entries: ReturnType<typeof batchArchiveSelection>, read: typeof fetch = (input, init) => fetch(input, init)) {
+export async function buildBatchArchive(entries: ReturnType<typeof batchArchiveSelection>, read: typeof fetch = (input, init) => fetch(input, init),marks?:PrivacyMarks) {
+  if (entries.some(({result})=>outputIsPrivate(result,marks))) throw new Error('私密素材不进入通用资料包。')
   if (!entries.length) throw new Error('没有可下载的成片。')
   const { zipSync } = await import('fflate')
   const files: Record<string, Uint8Array> = Object.create(null)

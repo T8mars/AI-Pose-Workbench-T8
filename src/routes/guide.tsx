@@ -4,6 +4,7 @@ import { PageHeader } from '@/components/common/PageHeader'
 import { ProjectResources } from '@/components/common/ProjectResources'
 import { Badge } from '@/components/ui/badge'
 import { FAN_COSTUME_CLAIM } from '@/lib/fanCostumePack'
+import { INPAINT_TEMPLATES_ENABLED } from '@/lib/localInpaintTemplates'
 import { t, tn } from '@/i18n'
 
 export const Route = createFileRoute('/guide')({
@@ -44,13 +45,28 @@ function GuidePage() {
         </div>
       </Section>
 
+      <Section title={t('3D 摆姿：保存和打开可编辑工程')} className="@lg/section:grid-cols-1">
+        <div className="space-y-2 rounded-2xl bg-background p-4 text-sm text-muted-foreground">
+          <p>{t('在摆姿台的「可编辑工程」导出 ZIP。换电脑后用「导入工程 ZIP」，先核对快照，再打开编辑。不要解压，也不要把三通道出图 ZIP 当作工程。')}</p>
+          <p>{t('工程保留骨骼、道具与机位。导入外部模型时可选择将源文件随包分享；未附带时需提供相同指纹的原文件。打不开的版本或模型仍可另存 PNG 快照。')}</p>
+          <p>{t('打开工程不等于入库或替换配方；需要时请再点「存为我的姿势」或「使用此姿势」。')}</p>
+        </div>
+      </Section>
+
+      {INPAINT_TEMPLATES_ENABLED && <Section title={t('局部修图模板')} className="@lg/section:grid-cols-1">
+        <div className="space-y-2 rounded-2xl bg-background p-4 text-sm text-muted-foreground">
+          <p>{t('从成片打开局部修图。「只换背景」圈出要保留的主体；「只改服装」圈出要改色或改材质的布料。预览红色修改区，再保存草稿。')}</p>
+          <p>{t('只使用明确配置的本机 ComfyUI。保存草稿不会生成；结果只覆盖红区，原成片仍可从历史找回。请检查发丝、衣领和袖口边缘。')}</p>
+        </div>
+      </Section>}
+
       <Section title={t('T8粉丝套装：如何导入')} className="@lg/section:grid-cols-1">
         <div className="space-y-3 rounded-2xl bg-background p-4 text-sm">
           <p className="font-medium">{FAN_COSTUME_CLAIM}</p>
           <ol className="list-decimal space-y-1.5 pl-5 text-muted-foreground">
             <li>{t('领取的是套装 ZIP，不用解压；如果还收到客户端 ZIP，只解压客户端。')}</li>
             <li>{t('打开服装穿搭库，点右上角「导入套装 ZIP」，选择领取的压缩包。')}</li>
-            <li>{t('导入完成后在「T8粉丝套装」查看，也可从合成台的服装选择器加入配方。')}</li>
+            <li>{t('核对新增数量和占用空间，点击确认导入。随后在「T8粉丝套装」按套装包查看；合成台也可直接选择服装。')}</li>
           </ol>
           <p className="text-xs text-muted-foreground">
             {t('安全模式可能隐藏部分已导入的套装；这不代表导入失败。重复导入同一包不会添加两次。')}

@@ -1,5 +1,6 @@
 import type { ApiConfig, PixAiParams, RecipeState } from '@/types/gallery'
 import { poseImagePath, referenceImageUrl } from '@/lib/recipeImages'
+import { fittedReferenceSize, PIXAI_IMAGE_MAX_SIDE, referenceDeliveryIssue, referencePromptForRequest } from '@/lib/referenceRoles'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
 import type { GenerationProgress } from './aiGenerator'
 
@@ -85,11 +86,11 @@ export async function preparePixAiImage(src: string, label: string, signal?: Abo
     try {
       if (!bitmap.width || !bitmap.height) throw new Error('图片尺寸无效')
       // AVIF can be read by browsers but is not a PixAI upload MIME; transcode it.
-      if (Math.max(bitmap.width, bitmap.height) >= 4000 || mime === 'image/avif') {
-        const scale = Math.min(1, 3999 / Math.max(bitmap.width, bitmap.height))
+      if (Math.max(bitmap.width, bitmap.height) > PIXAI_IMAGE_MAX_SIDE || mime === 'image/avif') {
+        const size = fittedReferenceSize(bitmap.width, bitmap.height, PIXAI_IMAGE_MAX_SIDE, Math.floor)
         const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.floor(bitmap.width * scale))
-        canvas.height = Math.max(1, Math.floor(bitmap.height * scale))
+        canvas.width = size.width
+        canvas.height = size.height
         const ctx = canvas.getContext('2d')
         if (!ctx) throw new Error('无法处理图片')
         ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
@@ -187,9 +188,12 @@ export async function generateWithPixAi(params: {
 }) {
   const { config, signal, onProgress } = params
   const baseUrl = pixAiBaseUrl(config.providers.pixai.baseUrl)
+  const issue = referenceDeliveryIssue(config, params.recipe)
+  if (issue) throw new PixAiRejectedError(issue)
   const sources = pixAiSources(params.recipe)
+  const prompt = referencePromptForRequest(config, params.recipe, params.prompt)
   // Validate parameters before spending upload calls.
-  pixAiPayload(params.prompt, config.pixaiParams, ['check', 'check', 'check'], config.providers.pixai.model)
+  pixAiPayload(prompt, config.pixaiParams, ['check', 'check', 'check'], config.providers.pixai.model)
   const mediaIds: string[] = []
   for (const [index, source] of sources.entries()) {
     const label = ['人像', '服装', '姿势'][index]
@@ -201,7 +205,7 @@ export async function generateWithPixAi(params: {
     if (typeof media.id !== 'string' || !media.id) throw new Error(`[PixAI] ${label}上传没有返回 media ID`)
     mediaIds.push(media.id)
   }
-  const payload = pixAiPayload(params.prompt, config.pixaiParams, mediaIds, config.providers.pixai.model)
+  const payload = pixAiPayload(prompt, config.pixaiParams, mediaIds, config.providers.pixai.model)
   await params.onSubmitting?.({ provider: 'pixai', baseUrl, payload })
   signal?.throwIfAborted()
   onProgress?.({ stage: 'queue', message: '正在提交 PixAI 任务…' })

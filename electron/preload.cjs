@@ -9,6 +9,7 @@ if (location.pathname === '/setup.html') {
     importBackup: () => ipcRenderer.invoke('gallery-storage:import'),
   })
 } else {
+  contextBridge.exposeInMainWorld('desktopDiagnostics', { status: () => ipcRenderer.invoke('desktop:diagnostics') })
   contextBridge.exposeInMainWorld('desktopGalleryStorage', {
     status: () => ipcRenderer.invoke('gallery-storage:status'),
     move: () => ipcRenderer.invoke('gallery-storage:move'),

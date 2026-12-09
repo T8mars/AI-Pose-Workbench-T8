@@ -8,6 +8,23 @@ type Release = () => void
 type Reservation = { snapshot: Snapshot; release?: Release }
 
 const LOCK = 'pose-atlas-generation-restart-v1'
+const SINGLE = 't8-single-new-generation-v1'
+let singleOwner = false
+
+/** One writer for the shared active-task record, including across tabs. */
+export function reserveSingleGeneration(): Promise<Release | undefined> {
+  if (!navigator.locks) {
+    if (singleOwner) return Promise.resolve(undefined)
+    singleOwner=true
+    return Promise.resolve(()=>{ singleOwner=false })
+  }
+  return new Promise(resolve=>{
+    void navigator.locks.request(SINGLE,{mode:'exclusive',ifAvailable:true},lock=>{
+      if (!lock) { resolve(undefined); return }
+      return new Promise<void>(release=>resolve(release))
+    }).catch(()=>resolve(undefined))
+  })
+}
 const noop = () => {}
 let localSubmissions = 0
 

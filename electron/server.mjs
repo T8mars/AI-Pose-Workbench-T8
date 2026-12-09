@@ -88,7 +88,7 @@ export function createWorkbenchServer({ bundle, gallery, token, port }) {
           return await sendFile(gallery.systemRoot, pathname, req, res, true)
         }
       }
-      if (pathname.startsWith('assets/')) return await sendFile(join(bundle, 'dist'), pathname, req, res)
+      if (pathname === 't8-build.json' || pathname.startsWith('assets/')) return await sendFile(join(bundle, 'dist'), pathname, req, res)
       if (pathname.startsWith('api/') || pathname.startsWith('__desktop/')) return res.writeHead(404).end()
       if (!gallery.root && gallery.mode !== 'starter') return res.writeHead(302, { Location: '/setup.html' }).end()
       return await sendFile(join(bundle, 'dist'), 'index.html', req, res)

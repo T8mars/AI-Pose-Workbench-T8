@@ -1,5 +1,8 @@
 import type { inspectWorkPack } from '@/lib/workPack'
-import { captureNamedDraft, prepareNamedDraft, type NamedDraft } from '@/lib/namedDrafts'
+import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardVisible, CREATIVE_CARDS_KEY, currentCreativeCard, projectCreativeCard,
+  readableCreativeCards, type CaptureCreativeCard } from '@/lib/creativeCards'
+import { styleCardPrompt } from '@/lib/stylePresets'
+import { captureNamedDraft, NAMED_DRAFTS_KEY, prepareNamedDraft, type NamedDraft } from '@/lib/namedDrafts'
 import { PIXAI_MODEL, PixAiRejectedError, PixAiTerminalError, resumePixAiTask, } from '@/services/pixai'
 import { isSeedanceTaskId, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError } from '@/services/seedance'
 import { resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError } from '@/services/runningHub'
@@ -25,17 +28,28 @@ import { useComfyConnection, type ComfyConnectionState } from './useComfyConnect
 import { useSeedanceBatch } from './useSeedanceBatch'
 import { useFanCostumes } from '@/store/useFanCostumes'
 import { useCustomReferences } from './useCustomReferences'
-import { idbRead, idbUpdate, idbWrite, idbWriteMany } from '@/lib/idbStorage'
+import { useReferenceShortcuts } from './useReferenceShortcuts'
+import { shortcutKey, type ReferenceShortcut } from '@/lib/referenceShortcuts'
+import { COMFY_STASH_KEY, comfyProfileReady, makeComfyProfilePermit, profileGraphIssue, switchWorkflowReferences, type ComfyProfilePermit, type WorkflowProfile, type WorkflowStash } from '@/lib/comfyWorkflowProfiles'
+import { idbRead, idbUpdate, idbUpdateMany, idbWrite, idbWriteMany } from '@/lib/idbStorage'
 import { DRAFT_OPTIONS_KEY, DRAFT_PROMPT_KEY, DRAFT_UNDO_KEY, editorOptions, historyDraft, validateDraftImages, withEditorOptions, type DraftOptions, type StudioDraft } from '@/lib/studioDraft'
 import { parseParameterWorkflow, workflowIdentity } from '@/lib/comfyWorkflowParameters'
+import { effectiveOutputPrivacy, isMarked, outputIsPrivate, privateLocalIssue, PRIVACY_MARKS_KEY, recipeIsPrivate, safeModeOnStart, startupLocked, STARTUP_LOCK_KEY, UNLOCK_SESSION_KEY, type PrivacyKind, type PrivacyMarks } from '@/lib/manualPrivacy'
+import { readPrivacyMarks,useManualPrivacy } from '@/store/useManualPrivacy'
+import { localLoraRecipeIssue } from '@/lib/comfyLocalLora'
+import { finalizeInpaint, prepareMaskedGuide, type MaskedEditInput } from '@/lib/localInpaintBrowser'
+import { verifyContactMaskOrigin, type ContactMaskSource } from '@/lib/contactMaskHandoff'
+import { editBranchIssue, makeEditBranch, makeMaskedEditBranch, type EditBranchChoices } from '@/lib/editBranch'
+import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { durableImage, snapshotGeneration } from '@/lib/generationSnapshot'
-import { beginSubmission, listenForDesktopRestart } from '@/lib/restartSafety'
+import { beginSubmission, listenForDesktopRestart, reserveSingleGeneration } from '@/lib/restartSafety'
+import { confirmedTrialDiff, trialEnvironmentIssue, trialSettings, type TrialChoice } from '@/lib/comfyTrial'
 import { recipeBackup } from '@/lib/recipeImages'
 import { addHistoryRecord, retainHistoryRecord } from '@/lib/historyRetention'
 import { randomSlot, type RandomScope, type ReferencePools, type ReferenceSlot } from '@/lib/randomRecipe'
 import {
-  buildRecipePrompt,
-  generateCharacterImage,
+  buildStudioRecipePrompt,
+  generateCharacterImage, prepareComfyTrial, submitComfyTrialSide,
   resumeComfyTask,
   ComfyTaskError,
   ComfySubmissionRejectedError,
@@ -45,7 +59,7 @@ import {
 } from '@/services/aiGenerator'
 import type {
   ApiConfig,
-  ComfyUiParams,
+  ComfyUiParams, ComfyTrialTrace,
   CostumeItem,
   DoubaoParams,
   ExtraReferenceImage,
@@ -62,6 +76,8 @@ import type {
   SeedanceParams,
 } from '@/types/gallery'
 import { costumeName, portraitStyle, poseName, t, term, tn } from '@/i18n'
+import { angleNodeKind } from '@/lib/characterAngles'
+import { commitCleanup, readProjectWork, type CleanupPreview } from '@/lib/projectStorage'
 
 const CFG_KEY = 'pose_atlas_api_config_v3'
 const RECIPE_KEY = 'pose_atlas_recipe_v3'
@@ -80,6 +96,7 @@ interface StudioContextValue {
   checkComfyConnection: (manual?: boolean) => Promise<void>
   setComfyConnectionVisible: (visible: boolean) => void
   hydrated: boolean
+  shortcuts: ReturnType<typeof useReferenceShortcuts>
   seedanceBatch: ReturnType<typeof useSeedanceBatch>
   customFaces: ReturnType<typeof useCustomReferences<'portrait'>>
   fanCostumes: ReturnType<typeof useFanCostumes>
@@ -94,6 +111,12 @@ interface StudioContextValue {
   apiConfig: ApiConfig
   history: GenerationHistoryItem[]
   safeMode: boolean
+  privacyReady:boolean
+  privacyMarks:PrivacyMarks
+  setPrivacyMark:(kind:PrivacyKind,id:string,value:boolean)=>Promise<void>
+  setDraftPrivate:(value:boolean)=>Promise<void>
+  lockOnStartup:boolean
+  setLockOnStartup:(value:boolean)=>void
   toggleSafeMode: () => void
   requestUnlockNsfw: (onUnlocked?: () => void) => void
   poseDepthMode: boolean
@@ -102,6 +125,13 @@ interface StudioContextValue {
   // 全局持久化的合成台状态（切换页面不丢失、不断开请求）
   customPrompt: string | null
   setCustomPrompt: (val: string | null) => void
+  activateWorkflowProfile: (profile: WorkflowProfile) => Promise<void>
+  rememberComfyProfileAudit: (config: ApiConfig, passed: boolean) => void
+  comfyProfileCanSubmit: boolean
+  startEditBranch: (parentId: string, choices: EditBranchChoices) => Promise<void>
+  startMaskedEditBranch: (parentId: string, input: MaskedEditInput, prompt?: string, guide?: File, sourceBinding?:ContactMaskSource) => Promise<void>
+  maskedGuideReady: boolean
+  reattachMaskedGuide: (file: File) => Promise<void>
   restoreHistoryDraft: (item: GenerationHistoryItem) => Promise<void>
   captureCurrentDraft: () => Promise<StudioDraft>
   restoreNamedDraft: (row: NamedDraft) => Promise<void>
@@ -115,6 +145,13 @@ interface StudioContextValue {
   generationProgress: GenerationProgress | null
   generationError: string
   startGeneration: (overridePrompt?: string) => Promise<void>
+  saveCreativeCard: (input:CaptureCreativeCard) => Promise<void>
+  omitCharacterAngles: () => void
+  applyCreativeCard: (id:string,revision:number,target?:{id:string;revision:number}) => Promise<void>
+  removeCreativeCard: (id:string,revision:number) => Promise<void>
+  startComfyTrial: (choice:TrialChoice,prompt:string) => Promise<void>
+  adoptComfyTrial: (historyId:string) => Promise<void>
+  trialStatus: {id:string; phase:'preparing'|'A'|'B'|'complete'|'interrupted' } | null
   refreshStitchPreview: () => Promise<void>
   setPortrait: (item: PortraitItem | null) => void
   setCostume: (item: CostumeItem | null) => void
@@ -122,7 +159,7 @@ interface StudioContextValue {
   togglePortrait: (item: PortraitItem) => void
   toggleCostume: (item: CostumeItem) => void
   togglePose: (item: PoseItem) => void
-  addExtraImage: (item: { name: string; url: string }) => void
+  addExtraImage: (item: { name: string; url: string; id?: string }) => void
   removeExtraImage: (id: string) => void
   updateExtraImageName: (id: string, name: string) => void
   setWorkflowImage: (nodeId: string, image: ExtraReferenceImage | null, identity: string) => void
@@ -142,7 +179,8 @@ interface StudioContextValue {
   importWork: (item: Awaited<ReturnType<typeof inspectWorkPack>>) => Promise<void>
   retainHistoryItem: (id: string, retained: boolean) => Promise<void>
   removeHistoryItem: (id: string) => void
-  clearHistory: () => void
+  cleanTemporaryHistory: (preview:CleanupPreview,ids:string[])=>Promise<void>
+  restoreProjectDraft: (projectId:string,assetId:string)=>Promise<void>
 }
 
 const StudioContext = createContext<StudioContextValue | null>(null)
@@ -185,14 +223,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [comfyConnectionVisible, setComfyConnectionVisible] = useState(false)
   const { comfyConnection, checkComfyConnection } = useComfyConnection(apiConfig.providers.comfyui.baseUrl, apiConfig.providers.comfyui.apiKey, comfyConnectionVisible && apiConfig.activeProvider === 'comfyui')
 
-  const [safeMode, setSafeMode] = useState<boolean>(() => {
-    try {
-      const raw = localStorage.getItem(SAFE_MODE_KEY)
-      return raw === null ? true : raw !== 'false'
-    } catch {
-      return true
-    }
-  })
+  const manualPrivacy=useManualPrivacy()
+  const [lockOnStartup,setLockOnStartupState]=useState(()=>{try{return startupLocked(localStorage.getItem(STARTUP_LOCK_KEY))}catch{return true}})
+  const [safeMode,setSafeMode]=useState(()=>{try{return safeModeOnStart({
+    startup:localStorage.getItem(STARTUP_LOCK_KEY),session:sessionStorage.getItem(UNLOCK_SESSION_KEY),legacy:localStorage.getItem(SAFE_MODE_KEY)
+  })}catch{return true}})
   const [ageGateOpen, setAgeGateOpen] = useState(false)
   const pendingUnlockCbRef = useRef<(() => void) | null>(null)
   const [poseDepthMode, setPoseDepthModeState] = useState<boolean>(() => Boolean(recipe.pose?.useDepth))
@@ -202,6 +237,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   // 提升到根部 Provider 的生成状态，路由切换不会卸载或中断
   const [customPrompt, setCustomPrompt] = useState<string | null>(null)
   const [undoDraft, setUndoDraft] = useState<StudioDraft | null>(null)
+  const [comfyProfilePermit,setComfyProfilePermit] = useState<ComfyProfilePermit>()
+  const comfyProfileCanSubmit = comfyProfileReady(apiConfig,comfyProfilePermit)
+  const rememberComfyProfileAudit = (checked: ApiConfig, passed: boolean) => {
+    setComfyProfilePermit(passed ? makeComfyProfilePermit(checked) : undefined)
+  }
   const draftWrites = useRef<Promise<void>>(Promise.resolve())
   const restoringDraft = useRef(false)
   const [previewUrl, setPreviewUrl] = useState<string>(() => {
@@ -214,6 +254,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   })
   const [isGenerating, setIsGenerating] = useState(false)
+  const [trialStatus,setTrialStatus] = useState<StudioContextValue['trialStatus']>(null)
   const [generatingModel, setGeneratingModel] = useState('')
   const [generationProgress, setGenerationProgress] = useState<GenerationProgress | null>(null)
   const [generationError, setGenerationError] = useState('')
@@ -260,8 +301,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         }
         setRecipe({
           portrait: savedRecipe.portrait ?? null,
+          characterAngles:savedRecipe.characterAngles,
           costume: savedRecipe.costume ?? null,
           pose: savedRecipe.pose ?? null,
+          editBranch: savedRecipe.editBranch,
+          privateLocal: savedRecipe.privateLocal===true ? true : undefined,
           workflowImages: savedRecipe.workflowImages ?? {},
           workflowImagesIdentity: savedRecipe.workflowImagesIdentity,
           extraImages: Array.isArray(savedRecipe.extraImages) ? savedRecipe.extraImages : [],
@@ -305,16 +349,27 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     try { localStorage.setItem(RECIPE_KEY, JSON.stringify(recipeBackup(recipe))) } catch {}
   }, [recipe, idbHydrated])
 
+  // Session-only by design. Persistent recipes, snapshots, work packs and backups
+  // see only guideRequired=true, not the file bytes, name or a URL to the file.
+  const [maskedGuide, setMaskedGuide] = useState<{ referenceId: string; provider: MaskedEditInput['cloudProvider']; file: Blob }>()
+  const currentMask = recipe.editBranch?.target === 'mask' ? recipe.editBranch : undefined
+  const activeMaskedGuide = currentMask?.guideRequired && maskedGuide?.referenceId === currentMask.referenceId &&
+    maskedGuide.provider === currentMask.cloudProvider ? maskedGuide.file : undefined
+  useEffect(() => {
+    if (maskedGuide && !activeMaskedGuide) setMaskedGuide(current => current === maskedGuide ? undefined : current)
+  }, [maskedGuide, activeMaskedGuide])
+
   const editorRef = useRef({ recipe, customPrompt, apiConfig, safeMode })
   useEffect(() => { editorRef.current = { recipe, customPrompt, apiConfig, safeMode } }, [recipe, customPrompt, apiConfig, safeMode])
 
-  const applyDraft = async (make: (current: typeof editorRef.current) => StudioDraft, undo = false) => {
+  const applyDraft = async (make: (current: typeof editorRef.current) => StudioDraft, undo = false,
+    validate: (draft:StudioDraft)=>Promise<void> = draft=>validateDraftImages(draft.recipe,undefined,recipeIsPrivate(draft.recipe,manualPrivacy.marks))) => {
     if (!idbHydrated || restoringDraft.current) throw new Error('本地草稿正在读取或保存，请稍后重试。')
     restoringDraft.current = true
     try {
       const initial = editorRef.current
       const candidate = make(initial)
-      if (!undo) await validateDraftImages(candidate.recipe)
+      if (!undo) await validate(candidate)
       if (editorRef.current !== initial) throw new Error('当前草稿已更改，请先检查后再恢复。')
       const previous = undo ? null : { recipe: initial.recipe, prompt: initial.customPrompt, options: editorOptions(initial.apiConfig, true) }
       await writeDraft(candidate, previous)
@@ -322,19 +377,171 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setRecipe(candidate.recipe)
       setCustomPrompt(candidate.prompt)
       setPoseDepthModeState(Boolean(candidate.recipe.pose?.useDepth))
-      setApiConfig(current => withEditorOptions(current, candidate.options))
+      setApiConfig(current => withEditorOptions(undo && candidate.previousComfyProfile ? { ...current, comfyuiParams:candidate.previousComfyProfile } : current, candidate.options))
+      if (undo && candidate.previousComfyProfile) setComfyProfilePermit(undefined)
     } finally { restoringDraft.current = false }
   }
+  const activateWorkflowProfile = async (profile: WorkflowProfile) => {
+    if (!idbHydrated || restoringDraft.current || isGeneratingRef.current || activeTaskRef.current) {
+      throw new Error(t('请先处理当前任务或草稿，再切换工作流配置。'))
+    }
+    if (profile.localOnly && editorRef.current.safeMode) throw new Error(t('请在确认成年并解锁后使用本机 18+ 配置。'))
+    const issue = profileGraphIssue(profile.params)
+    if (issue) throw new Error(issue)
+    const initial = editorRef.current
+    const previous: StudioDraft = { recipe:initial.recipe, prompt:initial.customPrompt,
+      options:editorOptions(initial.apiConfig,true), previousComfyProfile:structuredClone(initial.apiConfig.comfyuiParams) }
+    const nextComfy: ComfyUiParams = { ...profile.params, profileId:profile.id, profileLocalOnly:profile.localOnly }
+    const next: ApiConfig = { ...initial.apiConfig, activeProvider:'comfyui', comfyuiParams:nextComfy }
+    restoringDraft.current = true
+    try {
+      await draftWrites.current.catch(() => {})
+      const switched = await idbUpdateMany([COMFY_STASH_KEY, RECIPE_KEY, DRAFT_PROMPT_KEY, DRAFT_OPTIONS_KEY, DRAFT_UNDO_KEY], ([stash]) => {
+        if (editorRef.current !== initial) throw new Error(t('当前草稿已更改，请先检查后再恢复。'))
+        const result = switchWorkflowReferences(initial.recipe,initial.apiConfig.comfyuiParams,nextComfy,Array.isArray(stash) ? stash as WorkflowStash[] : [])
+        return { result: result.recipe, writes: [
+          [COMFY_STASH_KEY, result.stashed], [RECIPE_KEY, result.recipe], [DRAFT_PROMPT_KEY, initial.customPrompt],
+          [DRAFT_OPTIONS_KEY, editorOptions(next,true)], [DRAFT_UNDO_KEY,previous],
+        ] }
+      })
+      setComfyProfilePermit(undefined)
+      setUndoDraft(previous)
+      setRecipe(switched)
+      setApiConfig(current => ({ ...current, activeProvider:'comfyui', comfyuiParams:nextComfy }))
+    } finally { restoringDraft.current = false }
+  }
+
   const captureCurrentDraft = () => {
     const current = editorRef.current
     return captureNamedDraft(current.recipe, current.customPrompt, current.apiConfig)
   }
-  const restoreNamedDraft = (row: NamedDraft) => applyDraft(current => prepareNamedDraft(row, current.apiConfig, current.safeMode))
-  const restoreHistoryDraft = (item: GenerationHistoryItem) => applyDraft(current => historyDraft(item, current.apiConfig, current.safeMode))
+  const saveCreativeCard=async (input:CaptureCreativeCard)=>{
+    if (!idbHydrated || !manualPrivacy.ready) throw new Error(t('正在读取本机创作卡。'))
+    const current=editorRef.current
+    const marks=await readPrivacyMarks()
+    if (editorRef.current!==current) throw new Error(t('当前草稿已更改，请先检查后再恢复。'))
+    const selected = input.kind==='style' ? null : current.recipe[input.kind]
+    const captured = await captureCreativeCard(input,current.recipe,current.apiConfig,marks,{id:'creative-'+crypto.randomUUID(),at:Date.now()})
+    await idbUpdateMany([CREATIVE_CARDS_KEY,PRIVACY_MARKS_KEY],([stored,storedMarks])=>{
+      const fresh=(storedMarks || {}) as PrivacyMarks
+      if (editorRef.current!==current) throw new Error(t('当前草稿已更改，请先检查后再恢复。'))
+      const card=recipeIsPrivate(current.recipe,fresh)?{...captured,privateLocal:true as const}:captured
+      if (current.safeMode && (recipeIsPrivate(current.recipe,fresh) || Boolean(selected && recipeHasRestrictedReference(current.recipe)) || selected?.source==='fan')) {
+        throw new Error(t('此创作卡需要解锁当前会话。'))
+      }
+      return {writes:[[CREATIVE_CARDS_KEY,appendCreativeCard(stored,card)]],result:undefined}
+    })
+  }
+
+  const applyCreativeCard=async (id:string,revision:number,target?:{id:string;revision:number})=>{
+    if (!idbHydrated || !manualPrivacy.ready || restoringDraft.current || isGeneratingRef.current) throw new Error(t('本地草稿正在读取或保存，请稍后重试。'))
+    const selected={id,revision}
+    const state=editorRef.current
+    const card=currentCreativeCard(await idbRead(CREATIVE_CARDS_KEY),selected)
+    const marks=await readPrivacyMarks()
+    if (!creativeCardVisible(card,marks,state.safeMode)) throw new Error(t('此创作卡需要解锁当前会话。'))
+    // Test only the replacement image. Other slots in the destination may be
+    // untouched remote references; applying a card must not read them.
+    if (card.kind!=='style') {
+      const only:RecipeState={portrait:null,costume:null,pose:null,[card.kind]:card.ref}
+      await validateDraftImages(only,undefined,true)
+    }
+    if (editorRef.current!==state || isGeneratingRef.current) throw new Error(t('当前草稿已更改，请先检查后再恢复。'))
+    if (target) {
+      await idbUpdateMany([CREATIVE_CARDS_KEY,NAMED_DRAFTS_KEY,PRIVACY_MARKS_KEY],([cards,drafts,rawMarks])=>{
+        const latest=currentCreativeCard(cards,selected)
+        const applied=applyCreativeToNamed(drafts as NamedDraft[]|undefined,target,latest,(rawMarks || {}) as PrivacyMarks,editorRef.current.safeMode,Date.now())
+        return {writes:[[NAMED_DRAFTS_KEY,applied]],result:undefined}
+      })
+      return
+    }
+    const latest=currentCreativeCard(await idbRead(CREATIVE_CARDS_KEY),selected)
+    const fresh=await readPrivacyMarks()
+    if (editorRef.current!==state || isGeneratingRef.current) throw new Error(t('当前草稿已更改，请先检查后再恢复。'))
+    await applyDraft(current=>projectCreativeCard({recipe:current.recipe,prompt:current.customPrompt,options:editorOptions(current.apiConfig,true)},latest,fresh,current.safeMode),false,async()=>{})
+  }
+
+  const removeCreativeCard=async (id:string,revision:number)=>{
+    await idbUpdateMany([CREATIVE_CARDS_KEY,PRIVACY_MARKS_KEY],([rows,rawMarks])=>{
+      const card=currentCreativeCard(rows,{id,revision})
+      if (!creativeCardVisible(card,(rawMarks || {}) as PrivacyMarks,editorRef.current.safeMode)) throw new Error(t('此创作卡需要解锁当前会话。'))
+      return { writes:[[CREATIVE_CARDS_KEY,readableCreativeCards(rows).filter(row=>row.id!==id)]], result:undefined }
+    })
+  }
+
+  const setDraftPrivate = async (value:boolean) => {
+    if (!idbHydrated || !manualPrivacy.ready || restoringDraft.current) throw new Error(t('无法保存此隐私标签。'))
+    restoringDraft.current=true
+    try {
+      const current=editorRef.current
+      const next:RecipeState={...current.recipe,privateLocal:value ? true : undefined}
+      await writeDraft({ recipe:next,prompt:current.customPrompt,options:editorOptions(current.apiConfig,true) })
+      setRecipe(next)
+    } finally { restoringDraft.current=false }
+  }
+  const restoreNamedDraft = async (row: NamedDraft) => {
+    const marks=await readPrivacyMarks()
+    const flagged=isMarked(marks,'draft',row.id) || recipeIsPrivate(row.draft.recipe,marks)
+    if (flagged && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+    return applyDraft(current=>prepareNamedDraft(flagged ? {...row,draft:{...row.draft,recipe:{...row.draft.recipe,privateLocal:true}}} : row,current.apiConfig,current.safeMode))
+  }
+  const restoreHistoryDraft = async (item: GenerationHistoryItem) => {
+    const effective=effectiveOutputPrivacy(item,await readPrivacyMarks())
+    if (effective.privateLocal && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+    return applyDraft(current=>{
+      const draft=historyDraft(effective,current.apiConfig,current.safeMode)
+      return effective.privateLocal ? {...draft,recipe:{...draft.recipe,privateLocal:true}} : draft
+    })
+  }
+  const restoreProjectDraft = async (projectId:string,assetId:string) => {
+    if(isGeneratingRef.current || activeTaskRef.current)throw new Error(t('请先处理当前待确认任务。'))
+    const artifact=await readProjectWork(projectId,assetId,editorRef.current.safeMode)
+    if(!artifact.draft)throw new Error(t('此选片没有完整可恢复的配方。'))
+    return applyDraft(current=>{
+      if(current.safeMode&&artifact.output.privateLocal)throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+      const draft=artifact.draft!
+      if(draft.options.activeProvider==='comfyui' && draft.options.parameters?.comfyui?.workflowId!==workflowIdentity(current.apiConfig.comfyuiParams.workflowJson)){
+        throw new Error(t('请先加载原 ComfyUI 工作流；项目不会替换当前连接。'))
+      }
+      return draft
+    },false,draft=>validateDraftImages(draft.recipe,undefined,true))
+  }
+  const startEditBranch = async (parentId:string,choices:EditBranchChoices) => {
+    const marks=await readPrivacyMarks()
+    return applyDraft(current=>{
+      const parent=historyRef.current.find(item=>item.id===parentId)
+      if (!parent) throw new Error(t('原成片已不在历史记录中。'))
+      return makeEditBranch(effectiveOutputPrivacy(parent,marks),current.apiConfig,choices,current.safeMode,crypto.randomUUID())
+    })
+  }
+  const startMaskedEditBranch = async (parentId:string,input:MaskedEditInput,prompt?:string,guide?:File,sourceBinding?:ContactMaskSource) => {
+    const marks=await readPrivacyMarks()
+    const referenceId = crypto.randomUUID()
+    const preparedGuide = guide ? await prepareMaskedGuide(guide) : undefined
+    await applyDraft(current=>{
+      const parent=historyRef.current.find(item=>item.id===parentId)
+      if (!parent) throw new Error(t('原成片已不在历史记录中。'))
+      if(sourceBinding){
+        const review=historyRef.current.find(item=>item.id===sourceBinding.itemId)
+        if(!review||outputIsPrivate(effectiveOutputPrivacy(review,marks))||!verifyContactMaskOrigin(sourceBinding,review,parent,input))
+          throw new Error(t('无法继续：原图或蒙版校验未通过。'))
+      }
+      return makeMaskedEditBranch(effectiveOutputPrivacy(parent,marks),current.apiConfig,input,current.safeMode,referenceId,prompt,Boolean(preparedGuide))
+    })
+    setMaskedGuide(preparedGuide ? { referenceId, provider: input.cloudProvider, file: preparedGuide } : undefined)
+  }
+  const reattachMaskedGuide = async (file:File) => {
+    const now=editorRef.current
+    const branch=now.recipe.editBranch
+    if (branch?.target !== 'mask' || !branch.guideRequired || !branch.cloudProvider ||
+        now.apiConfig.activeProvider !== branch.cloudProvider) throw new Error(t('当前草稿不接收引导图。'))
+    const png=await prepareMaskedGuide(file)
+    if (editorRef.current.recipe.editBranch !== branch || editorRef.current.apiConfig.activeProvider !== branch.cloudProvider) throw new Error(t('当前草稿不接收引导图。'))
+    setMaskedGuide({referenceId:branch.referenceId,provider:branch.cloudProvider,file:png})
+  }
   const undoHistoryDraft = async () => {
     if (!undoDraft) return
-    if (safeMode && ((undoDraft.recipe.costume && isNsfwCostume(undoDraft.recipe.costume)) ||
-      (undoDraft.recipe.pose && isNsfwPose(undoDraft.recipe.pose)))) throw new Error('安全模式下不能撤销到包含敏感素材的草稿。')
+    if (safeMode && (recipeHasRestrictedReference(undoDraft.recipe) || recipeIsPrivate(undoDraft.recipe,await readPrivacyMarks()))) throw new Error('安全模式下不能撤销到包含敏感素材的草稿。')
     await applyDraft(() => undoDraft, true)
   }
 
@@ -346,9 +553,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(SAFE_MODE_KEY, String(safeMode))
+      if (safeMode) sessionStorage.removeItem(UNLOCK_SESSION_KEY)
+      else sessionStorage.setItem(UNLOCK_SESSION_KEY,'unlocked')
+      if (!lockOnStartup) localStorage.setItem(SAFE_MODE_KEY,String(safeMode))
     } catch {}
-  }, [safeMode])
+  },[safeMode,lockOnStartup])
+  const setLockOnStartup=(value:boolean)=>{
+    try { localStorage.setItem(STARTUP_LOCK_KEY,String(value));setLockOnStartupState(value) }
+    catch { toast.error(t('无法保存此隐私标签。')) }
+  }
 
   const requestUnlockNsfw = (onUnlocked?: () => void) => {
     if (!safeMode) {
@@ -377,7 +590,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const setPortrait = (portrait: PortraitItem | null) => setRecipe((r) => ({ ...r, portrait }))
+  const setPortrait = (portrait: PortraitItem | null) => setRecipe((r) => ({ ...r, portrait, characterAngles:undefined }))
+  const omitCharacterAngles=()=>setRecipe(r=>({...r,characterAngles:undefined}))
   const setCostume = (costume: CostumeItem | null) => setRecipe((r) => ({ ...r, costume }))
   const setPose = (pose: PoseItem | null) => setRecipe((r) => ({ ...r, pose }))
 
@@ -397,7 +611,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const togglePortrait = (item: PortraitItem) => {
     const remove = recipe.portrait?.id === item.id
-    setRecipe((r) => ({ ...r, portrait: remove ? null : item }))
+    setRecipe((r) => ({ ...r, portrait: remove ? null : item, characterAngles:undefined }))
     toast.success(remove ? t('已移除人像') : t('已选人像：{name}', { name: portraitStyle(item) }))
   }
   const toggleCostume = (item: CostumeItem) => {
@@ -415,9 +629,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     toast.success(remove ? t('已移除姿势') : description)
   }
 
-  const addExtraImage = (item: { name: string; url: string }) => {
+  const addExtraImage = (item: { name: string; url: string; id?: string }) => {
     const newImg: ExtraReferenceImage = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: item.id || crypto.randomUUID(),
       name: item.name || '附加参考',
       url: item.url,
     }
@@ -432,6 +646,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setRecipe((r) => ({
       ...r,
       extraImages: (r.extraImages || []).filter((x) => x.id !== id),
+      editBranch: (r.editBranch?.target === 'extra' || r.editBranch?.target === 'mask') && r.editBranch.referenceId === id ? undefined : r.editBranch,
     }))
   }
 
@@ -444,11 +659,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const setWorkflowImage = (nodeId: string, image: ExtraReferenceImage | null, identity: string) => {
     if (identity !== workflowIdentity(apiConfig.comfyuiParams.workflowJson)) return
+    const node=parseParameterWorkflow(apiConfig.comfyuiParams.workflowJson)?.[nodeId]
+    if (node && angleNodeKind(node)) return
     setRecipe((r) => {
       const workflowImages = r.workflowImagesIdentity === identity ? { ...r.workflowImages } : {}
       if (image) workflowImages[nodeId] = image
       else delete workflowImages[nodeId]
-      return { ...r, workflowImages, workflowImagesIdentity: identity }
+      return { ...r, workflowImages, workflowImagesIdentity: identity,
+        editBranch: r.editBranch?.target === 'workflow' && r.editBranch.nodeId === nodeId && image?.id !== r.editBranch.referenceId ? undefined : r.editBranch }
     })
   }
 
@@ -459,7 +677,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const identity = workflowIdentity(cp.workflowJson)
     const workflow = parseParameterWorkflow(cp.workflowJson)
     const mapped = [cp.portraitNodeId, cp.costumeNodeId, cp.poseNodeId, cp.stitchedNodeId]
-    const ids = new Set(Object.entries(workflow || {}).filter(([id, node]) => !mapped.includes(id) && typeof node.inputs.image === 'string').map(([id]) => id))
+    const ids = new Set(Object.entries(workflow || {}).filter(([id, node]) => !mapped.includes(id) && !angleNodeKind(node) && typeof node.inputs.image === 'string').map(([id]) => id))
     // IndexedDB 恢复与工作流变更同步时清理失效映射。
     // oxlint-disable-next-line react/set-state-in-effect
     setRecipe((r) => {
@@ -512,7 +730,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       toast.info(scope === 'similar' ? t('没有其他同类素材，可切到“全部”再试') : t('没有其他可用素材'))
       return
     }
-    setRecipe((previous) => ({ ...previous, [slot]: next[slot] }))
+    setRecipe((previous) => ({ ...previous, [slot]: next[slot], ...(slot==='portrait'?{characterAngles:undefined}:{}) }))
     toast.success(t('已更换{slot}，其他参考保持不变', { slot: t({ portrait: '人像', costume: '服装', pose: '姿势' }[slot]) }))
   }
 
@@ -595,8 +813,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const removeHistoryItem = (id: string) => {
     void persistHistory((current) => current.filter((x) => x.id !== id)).then(() => toast.success(t('已删除该条记录'))).catch(() => toast.error(t('删除失败')))
   }
-  const clearHistory = () => {
-    void persistHistory((current) => current.filter(item => item.retained)).then(() => { localStorage.removeItem(HISTORY_KEY); toast.success(t('已清空未保留记录')) }).catch(() => toast.error(t('清空记录失败')))
+  const cleanTemporaryHistory=(preview:CleanupPreview,ids:string[])=>{
+    const work=historyWrites.current.catch(()=>{}).then(async()=>{
+      await draftWrites.current.catch(()=>{})
+      const next=await commitCleanup(preview,ids,editorRef.current.safeMode)
+      historyRef.current=next
+      setHistory(next)
+      historyChannel.current?.postMessage(null)
+    })
+    historyWrites.current=work
+    return work
   }
   const legacyProvider = activeTask?.task?.provider ?? activeTask?.provider
   const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated &&
@@ -607,6 +833,31 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const customCostumes = useCustomReferences('costume')
   const fanCostumes = useFanCostumes()
   const customPoses = useCustomReferences('pose')
+  const shortcuts = useReferenceShortcuts()
+  const lastSelection = useRef<Partial<Record<ReferenceSlot, string>> | null>(null)
+  const logRecentSelection = useEffectEvent(() => {
+    const selections = {} as Partial<Record<ReferenceSlot, ReferenceShortcut>>
+    for (const slot of ['portrait', 'costume', 'pose'] as const) {
+      const item = recipe[slot]
+      if (!item) continue
+      if (item.source === 'upload') {
+        const items: readonly { id: string }[] = { portrait: customFaces.items, costume: customCostumes.items, pose: customPoses.items }[slot]
+        if (items.some(row => row.id === item.id)) selections[slot] = { id: item.id, source: 'custom' }
+      } else selections[slot] = { id: item.id, source: item.source === 'fan' ? 'fan' : 'builtin' }
+    }
+    const previous = lastSelection.current
+    lastSelection.current = Object.fromEntries(Object.entries(selections).map(([slot, entry]) => [slot, shortcutKey(entry)]))
+    // Restoring the current recipe when the app launches is not a new selection.
+    if (previous === null) return
+    for (const slot of ['portrait', 'costume', 'pose'] as const) {
+      const selected = selections[slot]
+      if (selected && shortcutKey(selected) !== previous[slot]) void shortcuts.update(slot, 'recent', selected).catch(() => {})
+    }
+  })
+  useEffect(() => {
+    if (idbHydrated) logRecentSelection()
+  }, [idbHydrated, recipe.portrait, recipe.costume, recipe.pose, customFaces.items, customCostumes.items, customPoses.items])
+
 
   const refreshStitchPreview = async () => {
     try {
@@ -625,15 +876,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const completeGeneration = async (result: {imageUrl: string; sourceImageUrl?: string; modelUsed: string; providerUsed: ImageProviderId}, record: ActiveTask, signal: AbortSignal) => {
     signal.throwIfAborted()
-    const imageUrl = await durableImage(result.imageUrl)
+    const sourceRecipe = record.snapshot?.recipe
+    const imageUrl = sourceRecipe?.editBranch?.target === 'mask' ? await finalizeInpaint(sourceRecipe, result.imageUrl) : await durableImage(result.imageUrl)
     signal.throwIfAborted()
-    setPreviewUrl(imageUrl)
     const id = taskHistoryId(record.task)
     await persistHistory((current) => {
       signal.throwIfAborted()
-      return addHistoryRecord(current, { id, createdAt: Date.now(), imageUrl, sourceImageUrl: result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot })
+      return addHistoryRecord(current, { id, createdAt: Date.now(), imageUrl, sourceImageUrl: sourceRecipe?.editBranch?.target === 'mask' ? undefined : result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot })
     })
     signal.throwIfAborted()
+    setPreviewUrl(imageUrl)
     await saveActive(null)
     toast.success(t('角色图已完成并保存'))
   }
@@ -648,7 +900,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     try {
       await saveActive({ ...record, paused: false })
       const task = record.task
-      const tracking = { apiKey: apiConfig.providers[task.provider ?? 'comfyui'].apiKey, onProgress: setGenerationProgress, signal: controller.signal }
+      const providerConnection = apiConfig.providers[task.provider ?? 'comfyui']
+      const currentKey = 'localOnly' in task && task.localOnly && providerConnection.baseUrl.trim().replace(/\/+$/, '') !== task.baseUrl ? '' : providerConnection.apiKey
+      const tracking = { apiKey: currentKey, onProgress: setGenerationProgress, signal: controller.signal }
       const result = task.provider === 'seedance'
         ? await resumeSeedanceTask({ ...tracking, task })
         : task.provider === 'pixai'
@@ -710,11 +964,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => trackingRef.current?.abort(), [])
   useEffect(listenForDesktopRestart, [])
   const startGeneration = async (overridePrompt?: string) => {
-    if (!idbHydrated || isGeneratingRef.current || seedanceBatch.busy) return
+    if (!idbHydrated || !manualPrivacy.ready || isGeneratingRef.current || seedanceBatch.busy) return
     if (activeTaskRef.current) { toast.error(t('存在待确认任务，请先恢复或明确放弃记录')); return }
     const configSnapshot = apiConfig
-    const recipeSnapshot = (['pixai', 'seedance'].includes(apiConfig.activeProvider) || isRunningHubProvider(apiConfig.activeProvider)) ? { ...recipe, workflowImages: {}, workflowImagesIdentity: undefined } : recipe
-    const finalPrompt = overridePrompt ?? customPrompt ?? buildRecipePrompt(recipeSnapshot, configSnapshot.stylePreset, configSnapshot.activeProvider === 'comfyui' && recipeSnapshot.workflowImagesIdentity === workflowIdentity(configSnapshot.comfyuiParams.workflowJson) ? Object.values(recipeSnapshot.workflowImages || {}) : [])
+    let diskMarks:PrivacyMarks
+    try { diskMarks=await readPrivacyMarks() } catch { toast.error(t('无法核验本地隐私标签；没有提交。'));return }
+    if (isGeneratingRef.current || activeTaskRef.current || editorRef.current.recipe!==recipe || editorRef.current.apiConfig!==configSnapshot) return
+    const isPrivate=recipeIsPrivate(recipe,diskMarks)
+    const privacyFault=isPrivate ? privateLocalIssue(configSnapshot,recipe,window.location.origin,editorRef.current.safeMode) : undefined
+    if (privacyFault) { toast.error(privacyFault);return }
+    const captured:RecipeState=isPrivate ? {...recipe,privateLocal:true} : recipe
+    const recipeSnapshot = (['pixai', 'seedance'].includes(apiConfig.activeProvider) || isRunningHubProvider(apiConfig.activeProvider)) ? { ...captured, workflowImages: {}, workflowImagesIdentity: undefined } : captured
+    const textOnly = configSnapshot.activeProvider === 'comfyui' && configSnapshot.comfyuiParams.inputMode === 't2i'
+    const rawPrompt = customPrompt ?? (textOnly || recipeSnapshot.editBranch ? '' : buildStudioRecipePrompt(recipeSnapshot, configSnapshot, configSnapshot.activeProvider === 'comfyui' && recipeSnapshot.workflowImagesIdentity === workflowIdentity(configSnapshot.comfyuiParams.workflowJson) ? Object.values(recipeSnapshot.workflowImages || {}) : []))
+    const finalPrompt = overridePrompt ?? styleCardPrompt(rawPrompt,configSnapshot.stylePreset,configSnapshot.styleCardNote,customPrompt!==null)
+    if (recipeSnapshot.editBranch?.target !== 'mask' && !comfyProfileReady(configSnapshot, comfyProfilePermit)) {
+      toast.error(t('当前工作流配置尚未通过本次检查；未提交。'))
+      return
+    }
+    const protectsLora = configSnapshot.activeProvider === 'comfyui' && configSnapshot.comfyuiParams.profileLocalOnly === true && recipeSnapshot.editBranch?.target !== 'mask'
+    if (protectsLora) {
+      const issue = safeMode ? t('请在确认成年并解锁后使用本机 18+ 配置。') : localLoraRecipeIssue(configSnapshot,recipeSnapshot,window.location.origin)
+      if (issue) { toast.error(issue); return }
+    }
+    const branchError = safeMode && recipeHasRestrictedReference(recipeSnapshot) ? t('当前安全模式限制了队列中的参考图；没有提交。') : editBranchIssue(recipeSnapshot, configSnapshot, finalPrompt)
+    if (branchError) { toast.error(branchError); return }
+    if (currentMask?.guideRequired && !activeMaskedGuide) { toast.error(t('引导图未随草稿保存，请重新选择后再生成。')); return }
     let record: ActiveTask = { provider: configSnapshot.activeProvider, baseUrl: configSnapshot.providers[configSnapshot.activeProvider].baseUrl, prompt: finalPrompt, summary: [recipeSnapshot.portrait?.发型名称, recipeSnapshot.costume?.服装名称, recipeSnapshot.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成' }
     isGeneratingRef.current = true
     setIsGenerating(true)
@@ -722,17 +997,29 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setGenerationError('')
     setGenerationProgress(null)
     let releaseSubmission: (() => void) | undefined
+    let releaseSingle: (() => void) | undefined
     const controller = new AbortController()
     trackingRef.current = controller
     try {
+      releaseSingle = await reserveSingleGeneration()
+      if (!releaseSingle || await idbRead<ActiveTask>(TASK_KEY)) { toast.error(t('已有生成任务或未确认回执，请先处理。')); return }
       releaseSubmission = await beginSubmission()
       if (!releaseSubmission) { toast.error(t('正在安全重启，暂不提交新任务。')); return }
-      record.snapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt)
+      record.snapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt, {privateLocal:isPrivate})
       controller.signal.throwIfAborted()
       if (['comfyui', 'pixai', 'seedance'].includes(configSnapshot.activeProvider) || isRunningHubProvider(configSnapshot.activeProvider)) await idbWrite(TASK_KEY, null)
-      const result = await generateCharacterImage({ recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, onProgress: setGenerationProgress, signal: controller.signal,
+      const result = await generateCharacterImage({ recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, onProgress: setGenerationProgress, signal: controller.signal, maskedGuide: activeMaskedGuide,
+        beforeMaskedUpload: async () => {
+          controller.signal.throwIfAborted()
+          if (recipeIsPrivate(recipeSnapshot, await readPrivacyMarks())) throw new Error(t('私密标签已变更，本次拒绝上传。'))
+          if (editorRef.current.safeMode && recipeHasRestrictedReference(recipeSnapshot)) throw new Error(t('安全模式已开启，本次拒绝上传。'))
+        },
         onSubmitting: async (prepared) => {
           controller.signal.throwIfAborted()
+          if (!isPrivate && recipeIsPrivate(recipeSnapshot,await readPrivacyMarks())) throw new Error(t('私密标签已变更，本次没有提交。'))
+          if (isPrivate && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+          if (recipeSnapshot.editBranch?.target === 'mask' && editorRef.current.safeMode && recipeHasRestrictedReference(recipeSnapshot)) throw new Error(t('安全模式已开启，本次拒绝提交。'))
+          if (protectsLora && editorRef.current.safeMode) throw new Error(t('请在确认成年并解锁后使用本机 18+ 配置。'))
           if (record.snapshot && prepared) {
             if ('provider' in prepared && prepared.provider === 'seedance') record.snapshot.submittedSeedancePayload = prepared.payload
             else if ('provider' in prepared) record.snapshot.submittedPixAiPayload = prepared.payload
@@ -759,20 +1046,140 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       const msg = e instanceof Error ? e.message : t('调用失败')
       setGenerationError(msg)
       toast.error(msg.split('\n')[0])
-    } finally { releaseSubmission?.(); isGeneratingRef.current = false; setIsGenerating(false) }
+    } finally { releaseSubmission?.(); releaseSingle?.(); isGeneratingRef.current = false; setIsGenerating(false) }
+  }
+
+  const startComfyTrial = async (choice:TrialChoice,prompt:string) => {
+    if (!idbHydrated || !manualPrivacy.ready || isGeneratingRef.current || seedanceBatch.busy) return
+    const current=editorRef.current
+    const config=current.apiConfig
+    const issue=trialEnvironmentIssue(config,current.recipe,window.location.origin)
+    if (issue) { toast.error(issue);return }
+    if (activeTaskRef.current) { toast.error(t('已有生成任务或未确认回执，请先处理。'));return }
+    if (!comfyProfileReady(config,comfyProfilePermit)) { toast.error(t('当前工作流配置尚未通过本次检查；未提交。'));return }
+    if (!prompt.trim()) { toast.error(t('请填写试验提示词。'));return }
+    const id=crypto.randomUUID()
+    const controller=new AbortController()
+    trackingRef.current=controller
+    isGeneratingRef.current=true
+    setIsGenerating(true)
+    setGeneratingModel(t('ComfyUI 单变量 A/B'))
+    setTrialStatus({id,phase:'preparing'})
+    setGenerationError('')
+    setGenerationProgress(null)
+    let releaseSingle: (()=>void) | undefined
+    let releaseRestart: (()=>void) | undefined
+    let succeeded=false
+    try {
+      releaseSingle=await reserveSingleGeneration()
+      if (!releaseSingle || await idbRead<ActiveTask>(TASK_KEY)) throw new Error(t('已有生成任务或未确认回执，请先处理。'))
+      releaseRestart=await beginSubmission()
+      if (!releaseRestart) throw new Error(t('正在安全重启，暂不提交新任务。'))
+      controller.signal.throwIfAborted()
+      if (current!==editorRef.current) throw new Error(t('开始前工作台已变更，请重新确认 A/B。'))
+      const trialConfig=structuredClone(config)
+      const diskMarks=await readPrivacyMarks()
+      const startPrivate=recipeIsPrivate(current.recipe,diskMarks)
+      const captured=structuredClone(startPrivate?{...current.recipe,privateLocal:true as const}:current.recipe)
+      const verifyPrivacy=async ()=>{
+        const fresh=await readPrivacyMarks()
+        controller.signal.throwIfAborted()
+        if (!startPrivate && recipeIsPrivate(captured,fresh)) throw new Error(t('私密标签已变更，本次没有提交。'))
+        if (editorRef.current.safeMode && (recipeHasRestrictedReference(captured) || trialConfig.comfyuiParams.profileLocalOnly)) {
+          throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+        }
+        if (startPrivate) {
+          const fault=privateLocalIssue(trialConfig,captured,window.location.origin,editorRef.current.safeMode)
+          if (fault) throw new Error(fault)
+        }
+      }
+      await verifyPrivacy()
+      // Freeze browser-local input rasters once. Credentials remain in the current
+      // connection, outside both trial snapshots and the eventual history records.
+      const snapshot=await snapshotGeneration(captured,trialConfig,prompt,{privateLocal:true})
+      controller.signal.throwIfAborted()
+      const pair=await prepareComfyTrial({recipe:snapshot.recipe,prompt,config:trialConfig,choice,signal:controller.signal,onProgress:setGenerationProgress})
+      for (const side of ['A','B'] as const) {
+        await verifyPrivacy()
+        setTrialStatus({id,phase:side})
+        const trace:ComfyTrialTrace={id,side,workflowId:workflowIdentity(trialConfig.comfyuiParams.workflowJson),choice,seeds:pair.seeds}
+        let record:ActiveTask={
+          provider:'comfyui',baseUrl:pair.baseUrl,prompt,summary:t('单变量试验 {side}',{side}),
+          snapshot:{...snapshot,settings:{...snapshot.settings,comfyuiParams:trialSettings(trialConfig.comfyuiParams,trace)},comfyTrial:trace},
+        }
+        const result=await submitComfyTrialSide(pair,side,{
+          apiKey:trialConfig.providers.comfyui.apiKey,signal:controller.signal,onProgress:setGenerationProgress,
+          onSubmitting:async prepared=>{
+            await verifyPrivacy()
+            record={...record,unknown:true,snapshot:{...record.snapshot!,submittedWorkflowJson:JSON.stringify(prepared!.workflow)}}
+            await saveActive(record)
+            controller.signal.throwIfAborted()
+          },
+          onSubmitted:async task=>{
+            record={...record,task,unknown:false,paused:controller.signal.aborted}
+            activeTaskRef.current=record
+            setActiveTask(record)
+            await saveActive(record)
+          },
+        })
+        // Wait for A to finish and be durably saved before B can even begin.
+        await completeGeneration(result,record,controller.signal)
+      }
+      succeeded=true
+      setTrialStatus({id,phase:'complete'})
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        if (clearedOnTaskError(error)) { try { await saveActive(null) } catch { /* recoverable display stays active */ } }
+        const message=error instanceof Error?error.message:t('A/B 试验已中止。')
+        setGenerationError(message)
+        toast.error(message.split('\n')[0])
+      }
+    } finally {
+      if (!succeeded) setTrialStatus({id,phase:'interrupted'})
+      releaseRestart?.()
+      releaseSingle?.()
+      isGeneratingRef.current=false
+      setIsGenerating(false)
+    }
+  }
+
+  const adoptComfyTrial=async (historyId:string)=>{
+    if (isGeneratingRef.current || activeTaskRef.current) throw new Error(t('已有生成任务或未确认回执，请先处理。'))
+    const marked=await readPrivacyMarks()
+    const rows=historyRef.current
+    const record=rows.find(row=>row.id===historyId)
+    const trial=record?.snapshot?.comfyTrial
+    const other=trial && rows.find(row=>row.snapshot?.comfyTrial?.id===trial.id && row.snapshot.comfyTrial.side!==trial.side)
+    if (!record || !trial || !other || !(trial.side==='A'?confirmedTrialDiff(record,other):confirmedTrialDiff(other,record))) {
+      throw new Error(t('两组试验的实际提交尚未完整核实，不能采用。'))
+    }
+    const now=editorRef.current
+    if (now.safeMode && ([record,other].some(row=>recipeIsPrivate(row.snapshot?.recipe,marked) || outputIsPrivate(row,marked)))) {
+      throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
+    }
+    const tested=record.snapshot!.settings.comfyuiParams
+    const cp=now.apiConfig.comfyuiParams
+    const bindingKeys=['portraitNodeId','costumeNodeId','poseNodeId','stitchedNodeId','promptNodeId','inputMode','profileId','profileLocalOnly'] as const
+    if (now.apiConfig.activeProvider!=='comfyui' || workflowIdentity(cp.workflowJson)!==trial.workflowId || bindingKeys.some(key=>cp[key]!==tested[key])) {
+      throw new Error(t('当前工作流与试验不同，不能采用此配置。'))
+    }
+    updateComfyUiParams({randomizeSeed:false,parameterOverrides:structuredClone(tested.parameterOverrides)})
+    setComfyProfilePermit(undefined)
+    toast.success(t('已采用试验 {side} 的参数与 Seed；未替换配方。',{side:trial.side}))
   }
 
   return (
     <StudioContext.Provider
       value={{
         comfyConnection, checkComfyConnection, setComfyConnectionVisible,
-        hydrated: idbHydrated,
+        hydrated: idbHydrated, shortcuts,
         seedanceBatch, customFaces, customCostumes, fanCostumes, customPoses,
         activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask,
         recipe,
         apiConfig,
-        history,
-        safeMode,
+        history:history.map(item=>effectiveOutputPrivacy(item,manualPrivacy.marks)),
+        safeMode, privacyReady:manualPrivacy.ready, privacyMarks:manualPrivacy.marks, setPrivacyMark:manualPrivacy.mark,
+        setDraftPrivate, lockOnStartup, setLockOnStartup,
         toggleSafeMode,
         requestUnlockNsfw,
         poseDepthMode,
@@ -780,7 +1187,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toggleRecipePoseDepth,
         customPrompt,
         setCustomPrompt,
-        restoreHistoryDraft, captureCurrentDraft, restoreNamedDraft, undoHistoryDraft, canUndoHistoryDraft: Boolean(undoDraft),
+        activateWorkflowProfile, rememberComfyProfileAudit, comfyProfileCanSubmit,
+        startEditBranch, startMaskedEditBranch, maskedGuideReady: Boolean(activeMaskedGuide), reattachMaskedGuide, restoreHistoryDraft, captureCurrentDraft, restoreNamedDraft, undoHistoryDraft, canUndoHistoryDraft: Boolean(undoDraft),
         previewUrl,
         setPreviewUrl,
         isGenerating: isGenerating || seedanceBatch.busy,
@@ -788,7 +1196,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         generatingModel,
         generationProgress,
         generationError,
-        startGeneration,
+        startGeneration, startComfyTrial, adoptComfyTrial, trialStatus, saveCreativeCard, applyCreativeCard, removeCreativeCard,omitCharacterAngles,
         refreshStitchPreview,
         setPortrait,
         setCostume,
@@ -814,7 +1222,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         updateComfyUiParams,
         addHistory, importWork,
         retainHistoryItem, removeHistoryItem,
-        clearHistory,
+        cleanTemporaryHistory,restoreProjectDraft,
       }}
     >
       {children}

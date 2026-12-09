@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { legacyWebAssetName, portableAssetName, UPDATE_REPO } from '../electron/update.mjs'
+import { writePublicGuardFixture } from './public-release-guard-fixture.mjs'
 import { packageLegacyWeb } from '../scripts/package-legacy-web.mjs'
 import { legacyUpdateControl } from '../server/legacyUpdate.mjs'
 import { activateLegacyWeb, chooseLegacyPreview, confirmLegacyPreview, readyLegacyWeb, stageLegacyWeb, legacyWebPath } from '../server/legacyWebUpdate.mjs'
@@ -32,7 +33,8 @@ async function fixture(t) {
   await build(join(root, 'dist'), currentVersion)
   await build(dist, version)
   await writeFile(join(root, 'user-data.json'), '{"fixture":"keep"}')
-  const bundle = await packageLegacyWeb({ dist, output: out, version })
+  const registryFile = await writePublicGuardFixture(join(root, "registry.json"))
+  const bundle = await packageLegacyWeb({ dist, output: out, version, registryFile })
   const archive = join(out, bundle.asset)
   return { root, archive, bundle, update: { version, legacyWeb: bundle } }
 }

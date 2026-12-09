@@ -1,3 +1,5 @@
+import { STYLE_CARD_NOTE_LIMIT } from './stylePresets'
+import { assetIsPrivate,isMarked,recipeIsPrivate,type PrivacyMarks } from './manualPrivacy'
 import { frozenMetadata, readFrozen, type FrozenKind } from '@/lib/frozenPose'
 import { rasterImageMime, blobToDataUrl } from '@/lib/imageFiles'
 import { customReference, type ReferenceItems, type ReferenceKind } from '@/lib/recipeImages'
@@ -101,7 +103,7 @@ function cleanOptions(input: Partial<DraftOptions>): DraftOptions {
     && editorFieldsMatch(activeProvider, group) ? { [activeProvider]: group } as DraftOptions['parameters'] : undefined
   const seedance = activeProvider === 'seedance' && idPattern.test(model)
     ? { [model]: simpleFields(input.seedance?.[model], seedanceKeys) } : {}
-  return { activeProvider, stylePreset: safeText(input.stylePreset,120) ?? '', sendStitchedSheet: input.sendStitchedSheet === true,
+  return { activeProvider, stylePreset: safeText(input.stylePreset,120) ?? '', styleCardNote: safeText(input.styleCardNote,STYLE_CARD_NOTE_LIMIT), sendStitchedSheet: input.sendStitchedSheet === true,
     models: { [activeProvider]: { model, customModel } }, seedance, parameters, oneProvider: true }
 }
 
@@ -127,13 +129,14 @@ function bytesOf(data: string) {
   return bytes
 }
 
-export async function buildPersonalZip(data: PersonalData, selection: PersonalSelection) {
+export async function buildPersonalZip(data: PersonalData, selection: PersonalSelection, marks?:PrivacyMarks) {
   const manifest: Manifest = { format: PERSONAL_FORMAT, assets: [], drafts: [], omissions: 0 }
   const files: Record<string, Uint8Array<ArrayBuffer>> = {}
   let total = 0
   for (const kind of PERSONAL_KINDS) {
     for (const item of data[kind]) {
       if (!selection[kind].has(item.id)) continue
+      if (assetIsPrivate(item,marks)) { manifest.omissions++;continue }
       if (manifest.assets.length >= MAX_ASSETS) throw new Error('Too many selected items')
       try {
         if (item.source !== 'upload') throw new Error('Not a personal upload')
@@ -152,6 +155,7 @@ export async function buildPersonalZip(data: PersonalData, selection: PersonalSe
   })) as Record<ReferenceKind, Map<string, string>>
   for (const { id, name, draft, updatedAt } of data.drafts) {
     if (!selection.drafts.has(id)) continue
+    if (isMarked(marks,'draft',id) || recipeIsPrivate(draft.recipe,marks)) {manifest.omissions++;continue}
     if (manifest.drafts.length >= MAX_DRAFTS) throw new Error('Too many selected drafts')
     try {
       const omittedRefs: ReferenceKind[] = []

@@ -1,9 +1,14 @@
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { jobIsPrivate,outputIsPrivate,recipeIsPrivate } from '@/lib/manualPrivacy'
+import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import { batchArchiveSelection, buildBatchArchive } from '@/lib/batchArchive'
 import { Link } from '@tanstack/react-router'
 import { batchFailureGuidance, runningHubRejectionHint } from '@/lib/generationFailure'
 import { useEffect, useState } from 'react'
 import { CircleAlertIcon, DownloadIcon, LoaderCircleIcon, RotateCcwIcon, ScanSearchIcon, Trash2Icon } from 'lucide-react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
+import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
+import { EditBranchButton } from '@/components/studio/EditBranchButton'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { Section } from '@/components/common/FormSection'
 import { Button } from '@/components/ui/button'
@@ -32,6 +37,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
   zoom: (url: string) => void
   compare: (item: GenerationHistoryItem) => void
 }) {
+  const { privacyMarks,privacyReady,safeMode }=useStudio()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [checked, setChecked] = useState(() => new Set<string>())
   const [authorizing, setAuthorizing] = useState(false)
@@ -41,7 +47,8 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
   const items = batches.flatMap((entry) => entry.items)
   const active = items.filter((item) => item.status === 'running' || item.status === 'preparing' || item.status === 'submitting').length
   const queued = items.filter((item) => item.status === 'queued').length
-  const selected = items.filter((item) => item.status === 'queued' && checked.has(item.id)).map((item) => item.id)
+  const selected = privacyReady ? batches.flatMap(row=>row.items.filter(item=>item.status==='queued' && checked.has(item.id)
+    && !jobIsPrivate(item.id,(item.variant?.snapshot??row.snapshot).recipe,privacyMarks)).map(item=>item.id)) : []
   const hasKnown = items.some((item) => item.status === 'running' || item.status === 'attention')
   return (
     <>
@@ -70,7 +77,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
             const completed = entry.items.filter((item) => item.status === 'done').length
             const failed = entry.items.some((item) => item.status === 'failed' || item.status === 'unknown' || item.status === 'attention')
             return <Button key={entry.id} size="sm" variant={entry.id === batch?.id ? 'default' : 'outline'} aria-pressed={entry.id === batch?.id}
-              title={entry.snapshot.prompt} onClick={() => setSelectedId(entry.id)}>
+              title={!safeMode || !entry.items.some(item=>jobIsPrivate(item.id,(item.variant?.snapshot??entry.snapshot).recipe,privacyMarks)) ? entry.snapshot.prompt : undefined} onClick={() => setSelectedId(entry.id)}>
               {failed && <CircleAlertIcon className="size-3.5" />}
               {t('批次 {n}', { n: batches.length - index })} <span className="tabular-nums">{completed}/{entry.items.length}</span>
             </Button>
@@ -92,7 +99,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
 function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, checked, toggle }: Parameters<typeof SeedanceBatchResults>[0] & {
   batch: SeedanceBatch; checked: ReadonlySet<string>; toggle: (id: string) => void
 }) {
-  const { safeMode } = useStudio()
+  const { safeMode,privacyMarks,privacyReady } = useStudio()
   const [recovery, setRecovery] = useState<{ itemId: string; taskId: string } | null>(null)
   const [packing, setPacking] = useState<'all' | 'retained' | null>(null)
   const { busy, paused, drive, progress, submissionPaused } = state
@@ -100,10 +107,14 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
   const model = batch.snapshot.models[provider]?.model
   const modelLabel = PROVIDER_META[provider].models.find(entry => entry.value === model)?.label || model || '—'
   const complete = batch.items.filter((item) => item.status === 'done').length
-  const results = batch.items.map(item => safeMode && recipeHasRestrictedReference((item.variant?.snapshot ?? batch.snapshot).recipe)
-    ? undefined : history.find(entry => entry.id === item.resultId))
-  const resultCount = results.filter(Boolean).length
-  const retainedCount = batchArchiveSelection(results, true).length
+  const results = batch.items.map(item => {
+    const recipe=(item.variant?.snapshot??batch.snapshot).recipe
+    const entry=history.find(row=>row.id===item.resultId)
+    return !privacyReady || (safeMode && (recipeHasRestrictedReference(recipe) || jobIsPrivate(item.id,recipe,privacyMarks)
+      || entry && outputIsPrivate(entry,privacyMarks))) ? undefined : entry
+  })
+  const resultCount = batchArchiveSelection(results,false,privacyMarks).length
+  const retainedCount = batchArchiveSelection(results,true,privacyMarks).length
   const head = batch.serial ? serialHead(batch) : undefined
   const hasQueuedRounds = batch.serial && batch.items.some(item => item.status === 'queued' || item.status === 'preparing')
   useEffect(() => {
@@ -114,7 +125,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
     if (packing) return
     setPacking(selection)
     try {
-      const zip = await buildBatchArchive(batchArchiveSelection(results, selection === 'retained'))
+      const marks=await readPrivacyMarks()
+      const zip = await buildBatchArchive(batchArchiveSelection(results, selection === 'retained',marks),undefined,marks)
       const blob = new Blob([zip.buffer as ArrayBuffer], { type: 'application/zip' })
       const url = URL.createObjectURL(blob)
       const link = document.createElement('a')
@@ -159,7 +171,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
       <ol className={batch.items.length === 1 ? 'grid gap-3' : 'grid grid-cols-1 gap-3 sm:grid-cols-2'}>
         {batch.items.map((item, index) => {
           const snapshot = item.variant?.snapshot ?? batch.snapshot
-          const restricted = safeMode && recipeHasRestrictedReference(snapshot.recipe)
+          const privateJob=jobIsPrivate(item.id,snapshot.recipe,privacyMarks)
+          const restricted = !privacyReady || safeMode && (recipeHasRestrictedReference(snapshot.recipe) || privateJob || history.some(row=>item.resultId===row.id&&outputIsPrivate(row,privacyMarks)))
           const result = restricted ? undefined : results[index]
           const rescue = !restricted && !result ? state.rescueImages[item.id] : undefined
           const refs = requestReferencePlan(snapshot.recipe, provider === 'seedance' && snapshot.settings.sendStitchedSheet)
@@ -176,12 +189,13 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
           return (
             <li key={item.id} id={'studio-task-' + item.id} className={'min-w-0 overflow-hidden rounded-lg border bg-background' + (targetItem === item.id ? ' ring-2 ring-primary' : '')}>
               <div className="flex min-h-9 flex-wrap items-center justify-between gap-1 px-3 py-1.5 text-xs">
-                {item.status === 'queued' ? <label className="flex cursor-pointer items-center gap-1.5 font-medium tabular-nums">
+                {item.status === 'queued' && privacyReady && !privateJob ? <label className="flex cursor-pointer items-center gap-1.5 font-medium tabular-nums">
                   <input type="checkbox" checked={checked.has(item.id)} onChange={() => toggle(item.id)}
                     aria-label={t('选择任务 #{n}', { n: index + 1 })} />#{index + 1}
                 </label> : <span className="font-medium tabular-nums">#{index + 1}</span>}
                 <span className={needsAttention || item.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>{t(actionLabel)}</span>
               </div>
+              {privacyReady && <div className="px-2"><ManualPrivacyTag kind="job" id={item.id} inherited={recipeIsPrivate(snapshot.recipe,privacyMarks)} /></div>}
               {restricted ? <p className="p-3 text-xs text-muted-foreground">{t('此轮素材在安全模式下隐藏。')}</p> : batch.serial && <p className="border-t px-3 py-1.5 text-xs text-muted-foreground">{item.variant?.summary ?? batch.summary}</p>}
               {restricted && item.status === 'done' ? null : result ? <>
                 <button type="button" aria-label={t('放大生成结果')} className="block aspect-[4/5] w-full cursor-zoom-in bg-muted" onClick={() => zoom(result.imageUrl)}>
@@ -194,6 +208,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                   <Button variant="ghost" size="icon-sm" title={t('对比参考')} aria-label={t('对比参考')} onClick={() => compare(result)}><ScanSearchIcon /></Button>
                   <RetainHistoryButton item={result} />
                   <GalleryPublishButton item={result} />
+                  <EditBranchButton item={result} compact />
+                  <LocalInpaintButton item={result} compact />
                 </div>
               </> : (
                 <div className="flex aspect-[4/5] min-h-0 flex-col gap-2 overflow-auto bg-muted/50 p-3 text-xs">

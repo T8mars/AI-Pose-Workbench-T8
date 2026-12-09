@@ -1,42 +1,47 @@
-import { useCallback, useEffect, useState } from 'react'
-import { decodeFanCostumes, FAN_COSTUME_KEY, type FanCostume } from '@/lib/fanCostumePack'
-import { idbRead, idbUpdate } from '@/lib/idbStorage'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { FanPackage } from '@/lib/fanCostumePack'
+import { emptyFanCollection } from '@/lib/fanPackIndex'
+import { installFanZip, loadFanIndex, readFanZip, removeFanAlbum } from '@/lib/fanPackStorage'
 
 export function useFanCostumes() {
-  const [items, setItems] = useState<FanCostume[]>([])
+  const [index, setIndex] = useState<Awaited<ReturnType<typeof loadFanIndex>>>(() => emptyFanCollection())
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [channel, setChannel] = useState<BroadcastChannel>()
 
-  const importZip = useCallback(async (zip: Blob) => {
-    const imported = await decodeFanCostumes(zip)
-    let added = 0
-    const result = await idbUpdate<FanCostume[]>(FAN_COSTUME_KEY, saved => {
-      const index = new Map((saved ?? []).map(item => [item.id, item]))
-      for (const item of imported) {
-        const prior = index.get(item.id)
-        if (prior && prior.fanDigest !== item.fanDigest) throw new Error('conflicting costume id')
-        if (!prior) { index.set(item.id, item); added++ }
-      }
-      if (index.size > 300) throw new Error('collection size')
-      return [...index.values()]
-    })
-    setItems(result)
-    return added
-  }, [])
+  const install = useCallback(async (pack: FanPackage) => {
+    const result = await installFanZip(pack)
+    setIndex(result.index)
+    setFailed(false)
+    channel?.postMessage(null)
+    return result.added
+  }, [channel])
+
+  const remove = useCallback(async (albumId: string) => {
+    const result = await removeFanAlbum(albumId)
+    setIndex(result.index)
+    channel?.postMessage(null)
+    return result.removed
+  }, [channel])
 
   useEffect(() => {
     let active = true
-    void (async () => {
-      try {
-        const existing = await idbRead<FanCostume[]>(FAN_COSTUME_KEY)
-        if (!active) return
-        setItems(existing ?? [])
-      } catch {
-        if (active) setFailed(true)
-      } finally { if (active) setReady(true) }
-    })()
-    return () => { active = false }
-  }, [importZip])
+    let revision = 0
+    const bridge = typeof BroadcastChannel === 'function' ? new BroadcastChannel('t8-private-fan-index') : undefined
+    setChannel(bridge)
+    const refresh = () => {
+      const current = ++revision
+      void loadFanIndex().then(saved => {
+        if (active && revision === current) { setIndex(saved); setFailed(false) }
+      }, () => {
+        if (active && revision === current) setFailed(true)
+      }).finally(() => { if (active && revision === current) setReady(true) })
+    }
+    refresh()
+    bridge?.addEventListener('message', refresh)
+    return () => { active = false; bridge?.close() }
+  }, [])
 
-  return { items, ready, failed, importZip }
+  const items = useMemo(() => index.albums.flatMap(album => album.items), [index])
+  return { items, albums: index.albums, bytes: index.bytes, ready, failed, preview: readFanZip, install, remove }
 }

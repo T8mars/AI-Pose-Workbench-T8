@@ -1,6 +1,7 @@
 import type { BatchItem } from '@/lib/seedanceBatch'
 
 export class GenerationResultUnavailable extends Error {}
+export class RunningHubReferenceLayoutError extends Error {}
 export interface RunningHubSubmitDiagnostic { http: number; code?: number }
 
 export function runningHubSubmitDiagnostic(http: number, value: unknown): RunningHubSubmitDiagnostic {
@@ -17,7 +18,7 @@ export function runningHubRejectionHint({ http, code }: RunningHubSubmitDiagnost
   if (code === 810 || code === 901) return 'RunningHub 报告应用不可运行或找不到，请检查应用是否仍可访问。'
 }
 
-export type BatchFailureKind = 'prepare' | 'access' | 'rejected' | 'remote' | 'download' | 'query' | 'save'
+export type BatchFailureKind = 'prepare' | 'reference-layout' | 'access' | 'rejected' | 'remote' | 'download' | 'query' | 'save'
 
 export function batchFailureGuidance(item: BatchItem) {
   if (item.status === 'unknown') return '没有收到可靠回执。请在对应渠道核对任务；确认编号后只查询，不要重发。'
@@ -29,6 +30,7 @@ export function batchFailureGuidance(item: BatchItem) {
   if (item.status !== 'failed') return undefined
   if (item.error === '已放弃本地跟踪') return item.error
   if (item.failure === 'access') return '未提交。请先检查对应地区的应用和 Key，再重试。'
+  if (item.failure === 'reference-layout') return 'RunningHub 应用的参考图槽位重复或编号不明确。未上传图片，也未提交任务；请检查应用的参考图输入配置。'
   if (item.failure === 'prepare') return '参考图或参数准备失败，未提交。请检查文件和设置后再试。'
   if (item.failure === 'rejected' && !item.task && item.runningHubRejection?.code === 421) return 'RunningHub 未接单，当前没有任务编号。'
   if (item.failure === 'remote' || item.task) return '服务端已确认生成失败。重试会提交新任务。'

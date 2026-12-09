@@ -3,6 +3,7 @@ import type { RunningHubTaskHandle } from '@/services/runningHub'
 import type { SeedanceTaskHandle } from '@/services/seedance'
 import type { GenerationSnapshot } from '@/types/gallery'
 import type { BatchFailureKind, RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
+import { taskStamp, type TaskMilestones } from '@/lib/taskDiagnostics'
 
 export const BATCH_COUNTS = [1, 2, 4, 8] as const
 // Keep the original IndexedDB key so existing Seedance batches survive the upgrade.
@@ -26,6 +27,7 @@ export interface BatchItem {
   error?: string
   failure?: BatchFailureKind
   runningHubRejection?: RunningHubSubmitDiagnostic
+  milestones?: TaskMilestones
   variant?: { snapshot: GenerationSnapshot; summary: string }
 }
 
@@ -47,6 +49,7 @@ export interface SeedanceQueue {
 }
 
 export type StoredSeedanceQueue = SeedanceQueue | SeedanceBatch
+const withoutMilestones = ({milestones:_milestones,...item}:BatchItem) => item
 
 export function seedanceQueue(saved?: StoredSeedanceQueue | null): SeedanceQueue {
   return saved && 'batches' in saved ? saved : { batches: saved ? [saved] : [], paused: saved?.paused ?? false }
@@ -58,7 +61,7 @@ export function restoreBatch(batch: SeedanceBatch | undefined) {
     ...batch,
     items: batch.items.map((item): BatchItem => item.status === 'submitting'
       ? { ...item, status: item.task ? 'running' : 'unknown', confirmation: undefined }
-      : item.status === 'preparing' ? { ...item, status: 'queued', confirmation: undefined } : item),
+      : item.status === 'preparing' ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined } : item),
   }
 }
 
@@ -126,7 +129,7 @@ export function isRunningHubCapacityHold(item: BatchItem) {
 
 export function requeueRunningHubCapacity(queue: SeedanceQueue, id: string) {
   return editBatchItems(queue, (item, batch) => item.id === id && isRunningHubProvider(batchProvider(batch)) && isRunningHubCapacityHold(item)
-    ? { ...item, status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
+    ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
     : item)
 }
 
@@ -138,7 +141,7 @@ export function authorizeBatchItems(queue: SeedanceQueue, ids: ReadonlySet<strin
 export function pauseBatchSubmissions(queue: SeedanceQueue) {
   return {
     ...editBatchItems(queue, (item) => item.status === 'preparing' || (item.status === 'queued' && item.confirmation)
-      ? { ...item, status: 'queued', confirmation: undefined } : item),
+      ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined } : item),
     submissionPaused: true,
   }
 }
@@ -149,6 +152,8 @@ export function advanceBatchSubmission(queue: SeedanceQueue, id: string, confirm
   if (queue.submissionPaused) return queue
   const expected = patch.status === 'preparing' ? 'queued' : 'preparing'
   return editBatchItems(queue, (item) => item.id === id && item.status === expected && item.confirmation === confirmation
-    ? { ...item, ...patch, error: undefined, failure: undefined, runningHubRejection: undefined, confirmation: patch.status === 'preparing' ? confirmation : undefined }
+    ? { ...item, ...patch, error: undefined, failure: undefined, runningHubRejection: undefined,
+      milestones:taskStamp(item.milestones,Date.now(),patch.status==='preparing'?'prepare':'submit'),
+      confirmation: patch.status === 'preparing' ? confirmation : undefined }
     : item)
 }

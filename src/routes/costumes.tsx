@@ -34,6 +34,8 @@ import { CHARADB_NOTICE_URL } from '@/lib/charadb'
 import { useStudio } from '@/store/studioStore'
 import type { CostumeItem } from '@/types/gallery'
 import { FAN_COSTUME_CLAIM, FAN_COSTUME_LABEL } from '@/lib/fanCostumePack'
+import { FanPackCapacity, FanPackConflict, FanPackOverlap, MAX_PRIVATE_MEDIA_BYTES } from '@/lib/fanPackIndex'
+import { fanFullCostume, type readFanZip } from '@/lib/fanPackStorage'
 import { costumeName, localSearchText, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/costumes')({
@@ -70,7 +72,11 @@ function CostumeThumbnail({ item, onOpen, picked, onToggle }: { item: CostumeIte
 
 function CostumesPage() {
   const [library, setLibrary] = useState<'builtin' | 'custom' | 'fan'>('builtin')
-  const { recipe, customCostumes, fanCostumes, toggleCostume, setCostume } = useStudio()
+  const { recipe, customCostumes, fanCostumes, toggleCostume, setCostume, safeMode } = useStudio()
+  const [album, setAlbum] = useState('all')
+  const [pendingPack, setPendingPack] = useState<Awaited<ReturnType<typeof readFanZip>> | null>(null)
+  const selectedAlbum = fanCostumes.albums.find(entry => entry.id === album)
+  const fanItems = selectedAlbum?.items ?? fanCostumes.items
   const label = t(CUSTOM_REFERENCE_SECTIONS.costume)
   const zip = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
@@ -82,14 +88,51 @@ function CostumesPage() {
     inFlight.current = true
     setBusy(true)
     setMessage(null)
+    setPendingPack(null)
     try {
-      const count = await fanCostumes.importZip(file)
+      const preview = await fanCostumes.preview(file)
+      if (!preview.newCount) setMessage({ error: false, text: t('此套装包已导入，不会重复添加。') })
+      else setPendingPack(preview)
       setLibrary('fan')
-      setMessage({ error: false, text: count ? t('已导入 {n} 套粉丝套装', { n: count }) : t('此套装包已导入，不会重复添加。') })
-    } catch {
-      setMessage({ error: true, text: t('导入失败：请检查是否为有效的 T8 套装 ZIP，原图库未改动。') })
+    } catch (error) {
+      setMessage({ error: true, text: importError(error) })
     } finally { setBusy(false); inFlight.current = false }
   }
+
+  function importError(error: unknown) {
+    if (error instanceof FanPackCapacity || (error instanceof DOMException && error.name === 'QuotaExceededError')) return t('本地套装空间不足。请先移除不需要的套装；现有图库未改动。')
+    if (error instanceof FanPackConflict || error instanceof FanPackOverlap) return t('此 ZIP 与已导入套装的编号冲突，未覆盖任何图片。')
+    return t('导入失败：请检查是否为有效的 T8 套装 ZIP，原图库未改动。')
+  }
+
+  async function confirmPack() {
+    if (!pendingPack || inFlight.current) return
+    inFlight.current = true
+    setBusy(true)
+    try {
+      const count = await fanCostumes.install(pendingPack.pack)
+      setAlbum(pendingPack.pack.info.id)
+      setMessage({ error: false, text: count ? t('已导入 {n} 套粉丝套装', { n: count }) : t('此套装包已导入，不会重复添加。') })
+      setPendingPack(null)
+    } catch (error) {
+      setMessage({ error: true, text: importError(error) })
+    } finally { setBusy(false); inFlight.current = false }
+  }
+
+  async function removeAlbum() {
+    if (!selectedAlbum || inFlight.current || !window.confirm(t('移除此套装包的 {n} 套服装？已保存的历史和草稿不会一同删除。', { n: selectedAlbum.items.length }))) return
+    inFlight.current = true
+    setBusy(true)
+    try {
+      const removed = await fanCostumes.remove(selectedAlbum.id)
+      if (recipe.costume?.source === 'fan' && removed.includes(recipe.costume.id)) setCostume(null)
+      setAlbum('all')
+      setMessage({ error: false, text: t('已移除 {n} 套本地粉丝服装。', { n: removed.length }) })
+    } catch {
+      setMessage({ error: true, text: t('无法移除套装包，现有图库未改动。') })
+    } finally { setBusy(false); inFlight.current = false }
+  }
+  const mb = (bytes: number) => (bytes / 1024 ** 2).toFixed(1)
 
   return (
     <>
@@ -111,6 +154,27 @@ function CostumesPage() {
       {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{message.text}</p>}
       {library === 'fan' && <div className="text-sm text-muted-foreground">
         <p>{t('粉丝套装只保存在当前设备的浏览器或客户端中，不写入内置图库。')}</p>
+        {pendingPack && <section aria-label={t('确认导入套装')} className="my-2 space-y-2 rounded-lg border p-3">
+          {!safeMode && <p className="font-medium text-foreground">{t(pendingPack.pack.info.title)}</p>}
+          <p>{t('本次新增 {n} 套，重复 {duplicates} 套，预计占用 {mb} MB；确认后才写入本地。', { n: pendingPack.newCount, duplicates: pendingPack.duplicates, mb: mb(pendingPack.addedBytes) })}</p>
+          <div className="flex gap-2">
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => setPendingPack(null)}>{t('取消')}</Button>
+            <Button type="button" size="sm" disabled={busy} onClick={() => void confirmPack()}>{t('确认导入套装')}</Button>
+          </div>
+        </section>}
+        {fanCostumes.albums.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span>{t('已用 {used} / {limit} MB', { used: mb(fanCostumes.bytes), limit: mb(MAX_PRIVATE_MEDIA_BYTES) })}</span>
+          {!safeMode && <>
+            <Select value={selectedAlbum?.id ?? 'all'} onValueChange={setAlbum}>
+              <SelectTrigger aria-label={t('筛选粉丝套装包')}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{t('全部套装包')}</SelectItem>
+                {fanCostumes.albums.map(entry => <SelectItem key={entry.id} value={entry.id}>{t(entry.title)} ({entry.items.length})</SelectItem>)}
+              </SelectContent>
+            </Select>
+            {selectedAlbum && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void removeAlbum()}>{t('移除此套装包')}</Button>}
+          </>}
+        </div>}
         {fanCostumes.failed && !fanCostumes.items.length && <p role="alert">{t('未能读取本地套装，可用 ZIP 重新导入。')}</p>}
         {fanCostumes.ready && !fanCostumes.failed && !fanCostumes.items.length && <div className="mt-2 space-y-1">
           <p className="font-medium text-foreground">{FAN_COSTUME_CLAIM}</p>
@@ -119,7 +183,7 @@ function CostumesPage() {
       </div>}
       {library === 'custom' ? <CustomReferenceGrid title={label} {...customCostumes} selectedId={recipe.costume?.id}
         itemName={costumeName} toggle={toggleCostume} onRemoved={(id) => { if (recipe.costume?.id === id) setCostume(null) }} />
-        : <CostumeCatalog key={library} fanItems={library === 'fan' ? fanCostumes.items : undefined} />}
+        : <CostumeCatalog key={library + (library === 'fan' ? selectedAlbum?.id ?? '' : '')} fanItems={library === 'fan' ? fanItems : undefined} />}
     </>
   )
 }
@@ -181,7 +245,27 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
   }, [categoryCostumes, activeTag, q, latest])
 
   const viewedItem = viewerIndex !== null ? filtered[viewerIndex] : null
-  const currentItem = viewedItem ? selectCostumeView(viewedItem, view.itemId === viewedItem.id ? view.id : 'front') : null
+  const [fullView, setFullView] = useState<CostumeItem | null>(null)
+  const picking = useRef(0)
+  const safe = useRef(safeMode)
+  safe.current = safeMode
+  useEffect(() => {
+    if (viewedItem?.source !== 'fan') return
+    let current = true
+    void fanFullCostume(viewedItem).then(item => { if (current) setFullView(item) },
+      () => { if (current) toast.error(t('无法读取服装高清原图，请重新导入套装包。')) })
+    return () => { current = false }
+  }, [viewedItem])
+  const inspected = viewedItem?.source === 'fan' && fullView?.id === viewedItem.id ? fullView : viewedItem
+  const currentItem = inspected ? selectCostumeView(inspected, view.itemId === inspected.id ? view.id : 'front') : null
+
+  function pickCostume(item: CostumeItem) {
+    const revision = ++picking.current
+    if (item.source !== 'fan' || item.原图 || recipe.costume?.id === item.id) { toggleCostume(item); return }
+    void fanFullCostume(item).then(full => {
+      if (revision === picking.current && !safe.current) toggleCostume(full)
+    }, () => toast.error(t('无法读取服装高清原图，请重新导入套装包。')))
+  }
 
   useEffect(() => {
     if (viewerIndex === null || !filtered.length) return
@@ -342,7 +426,7 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
                 key={item.id}
                 className="group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md"
               >
-                <CostumeThumbnail key={item.缩略图} item={item} onOpen={() => setViewerIndex(idx)} picked={picked} onToggle={() => toggleCostume(item)} />
+                <CostumeThumbnail key={item.缩略图} item={item} onOpen={() => setViewerIndex(idx)} picked={picked} onToggle={() => pickCostume(item)} />
 
                 <div className="flex flex-1 flex-col justify-between px-1.5 pt-2.5 pb-1">
                   <div>
@@ -380,7 +464,7 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
             return (
               <div className="grid md:grid-cols-[1fr_320px]">
                 <div className="relative flex max-h-[78dvh] min-h-[min(380px,65dvh)] items-center justify-center bg-muted/60 p-4">
-                  <ZoomViewport imageUrl={referenceImageUrl(currentItem.预览图 || currentItem.原图)} alt={costumeName(currentItem)} className="min-h-0 h-[58dvh]" />
+                  <ZoomViewport imageUrl={referenceImageUrl(currentItem.预览图 || currentItem.原图 || currentItem.缩略图)} alt={costumeName(currentItem)} className="min-h-0 h-[58dvh]" />
                   <Button
                     variant="secondary"
                     size="icon"
@@ -453,11 +537,11 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
                   </div>
 
                   <div className="flex flex-col gap-2">
-                    <Button onClick={() => toggleCostume(currentItem)} variant={picked ? 'secondary' : 'default'}>
+                    <Button onClick={() => pickCostume(currentItem)} variant={picked ? 'secondary' : 'default'}>
                       {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}
                       {picked ? t('已在角色配方中（点击移除）') : t('加入角色配方')}
                     </Button>
-                    <div className="grid grid-cols-2 gap-2">
+                    {currentItem.原图 && <div className="grid grid-cols-2 gap-2">
                       <Button variant="outline" size="sm" asChild>
                         <a href={referenceImageUrl(currentItem.原图)} download={['charadb', 'gia-anime'].includes(currentItem.source || '') ? undefined : `${currentItem.id}.webp`} target={['charadb', 'gia-anime'].includes(currentItem.source || '') ? '_blank' : undefined} rel="noopener noreferrer">
                           <DownloadIcon className="size-3.5" />
@@ -470,7 +554,7 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
                           {['charadb', 'gia-anime'].includes(currentItem.source || '') ? t('原作者站点') : t('新窗口原图')}
                         </a>
                       </Button>
-                    </div>
+                    </div>}
                   </div>
                 </div>
               </div>

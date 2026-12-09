@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRightIcon, ImagesIcon, LoaderCircleIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -7,12 +7,20 @@ import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { t } from '@/i18n'
 import { GALLERY_STATUS_LABELS, galleryErrorMessage } from '@/lib/galleryMessages'
-import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
-import { galleryWorkUrl, publicationFailures, validatePublishFields } from '@/services/zzaiGallery'
+import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
+import { galleryWorkUrl, prepareGalleryCover, publicationFailures, validatePublishFields, type PublicGalleryCover } from '@/services/zzaiGallery'
 import { useGalleryPublishing, type GalleryReceipt } from '@/store/galleryPublishing'
+import { outputIsPrivate } from '@/lib/manualPrivacy'
+import { useStudio } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 export function GalleryPublishButton({ item }: { item: GenerationHistoryItem }) {
+  const {privacyMarks,privacyReady}=useStudio()
+  if (!privacyReady || outputIsPrivate(item,privacyMarks)) return null
+  return <PublishableGalleryButton item={item} />
+}
+
+function PublishableGalleryButton({ item }: { item: GenerationHistoryItem }) {
   const [open, setOpen] = useState(false)
   const { receipts } = useGalleryPublishing()
   const receipt = receipts[item.id]
@@ -29,19 +37,30 @@ export function GalleryPublishButton({ item }: { item: GenerationHistoryItem }) 
 
 function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem; receipt?: GalleryReceipt }) {
   const { keyConfigured, ready, submit, refresh } = useGalleryPublishing()
-  const [title, setTitle] = useState(() => receipt?.title || Array.from(item.recipeSummary || t('角色图')).slice(0, 120).join(''))
-  const [prompt, setPrompt] = useState(item.prompt || '')
+  const [title, setTitle] = useState(() => receipt?.title || '')
+  const [prompt, setPrompt] = useState('')
   const [model, setModel] = useState(() => {
     const saved = item.model || ''
-    if (isRunningHubProvider(item.provider) &&
-        [RUNNINGHUB_MODEL_NAME, RUNNINGHUB_APPS[item.provider].appId].includes(saved.trim())) {
-      return 'qwen-image-global-2.1'
+    if (isRunningHubProvider(item.provider)) {
+      const { appId, angleAppId } = RUNNINGHUB_APPS[item.provider]
+      const qwenAppModels = [RUNNINGHUB_MODEL_NAME, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, appId, angleAppId]
+      if (qwenAppModels.includes(saved.trim())) return 'qwen-image-global-2.1'
     }
     return saved
   })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const image = useRef<HTMLImageElement>(null)
+  const [cover, setCover] = useState<PublicGalleryCover | null>(null)
+  const [previewUrl, setPreviewUrl] = useState('')
+  const preparation = useRef<AbortController | null>(null)
+  const [preparing, setPreparing] = useState(false)
+  useEffect(() => () => preparation.current?.abort(), [])
+  useEffect(() => {
+    if (!cover) return
+    const url = URL.createObjectURL(cover.blob)
+    setPreviewUrl(url)
+    return () => URL.revokeObjectURL(url)
+  }, [cover])
   const locked = useRef(false)
   const failure = receipt?.failure ? publicationFailures[receipt.failure] : undefined
   const publicUrl = receipt?.status === 'published' && receipt.slug ? galleryWorkUrl(receipt.slug) : undefined
@@ -56,25 +75,45 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
     finally { locked.current = false; setBusy(false) }
   }
 
+  async function prepare() {
+    if (preparation.current || busy || cover) return
+    const controller = new AbortController()
+    preparation.current = controller
+    setPreparing(true)
+    setError('')
+    try { setCover(await prepareGalleryCover(item.imageUrl, controller.signal)) }
+    catch (cause) { if (!controller.signal.aborted) setError(galleryErrorMessage(cause)) }
+    finally {
+      if (preparation.current === controller) preparation.current = null
+      if (!controller.signal.aborted) setPreparing(false)
+    }
+  }
+
   function confirm(event: FormEvent) {
     event.preventDefault()
     const fields = { title, prompt, model }
     const invalid = validatePublishFields(fields)
     if (invalid) { setError(t(invalid)); return }
-    const dimensions = image.current?.naturalWidth
-      ? { width: image.current.naturalWidth, height: image.current.naturalHeight } : undefined
-    void run(() => submit(item, fields, dimensions))
+    if (cover && previewUrl) void run(() => submit(item, fields, cover))
   }
 
   return <DialogContent className="max-h-[90dvh] w-[calc(100%-1.5rem)] overflow-y-auto rounded-2xl p-4 sm:max-w-[48rem] sm:p-6">
     <DialogHeader className="pr-6">
       <DialogTitle>{t('发到真真 AI 画廊')}</DialogTitle>
-      <DialogDescription>{t('发布后，成图、作品标题、提示词和模型将公开展示。请确认你有权分享这张图。')}</DialogDescription>
+      <DialogDescription>{t('发布仅包含下方预览图、你填写的标题和公开说明，以及实际模型 ID。原提示词和参考图不会发送。请确认你有权分享。')}</DialogDescription>
     </DialogHeader>
     <div className="grid min-w-0 items-start gap-4 sm:grid-cols-[minmax(0,0.86fr)_minmax(0,1.14fr)]">
-      <div className="overflow-hidden rounded-xl border bg-muted/50">
-        <img ref={image} src={item.imageUrl} alt={t('待发布的生成图')} className="mx-auto max-h-[48dvh] w-full object-contain" />
-      </div>
+      {canPublish && <div className="overflow-hidden rounded-xl border bg-muted/50">
+        {cover && previewUrl ? <>
+          <img src={previewUrl} alt={t('待发布的生成图')} className="mx-auto max-h-[48dvh] w-full object-contain" />
+          <p className="p-3 text-xs text-muted-foreground">{t('PNG 副本 · {width} × {height} · 已去除原图元数据', { width: cover.width, height: cover.height })}</p>
+        </> : <div className="space-y-2 p-3">
+          <Button type="button" variant="outline" disabled={preparing || busy} onClick={() => void prepare()}>
+            {preparing && <LoaderCircleIcon className="animate-spin" />}{t('准备发布预览')}
+          </Button>
+          <p className="text-xs text-muted-foreground">{t('仅在点击预览后读取图片；如果原图保存在远端，可能需要下载。确认发布前不上传任何图片。')}</p>
+        </div>}
+      </div>}
       <form onSubmit={confirm} className="min-w-0 space-y-3">
         {canPublish ? <>
           <label className="block space-y-1 text-sm font-medium">
@@ -82,7 +121,7 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
             <Input value={title} onChange={(event) => setTitle(event.target.value)} required disabled={busy} />
           </label>
           <label className="block space-y-1 text-sm font-medium">
-            <span>{t('公开提示词')}</span>
+            <span>{t('公开说明（必填）')}</span>
             <Textarea className="min-h-20" value={prompt} onChange={(event) => setPrompt(event.target.value)} required disabled={busy} />
           </label>
           <label className="block space-y-1 text-sm font-medium">
@@ -101,7 +140,7 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
           <Link to="/settings">{t('配置真真 AI API Key')}</Link>
         </Button>}
         <div className="flex flex-wrap items-center gap-2">
-          {canPublish && <Button type="submit" disabled={busy || !ready || !keyConfigured}>
+          {canPublish && <Button type="submit" disabled={busy || !ready || !keyConfigured || !previewUrl}>
             {busy ? <LoaderCircleIcon className="animate-spin" /> : <ImagesIcon />}
             {t(receipt ? '确认重新发布' : '确认公开发布')}
           </Button>}

@@ -119,7 +119,7 @@ export async function idbUpdate<T>(key: string, change: (value: T | undefined) =
 
 /** Read dependencies and write changes in one transaction; a partial personal import is never visible. */
 export async function idbUpdateMany<T>(keys: readonly string[],
-  change: (values: readonly unknown[]) => { writes: readonly (readonly [string, unknown])[]; result: T }): Promise<T> {
+  change: (values: readonly unknown[]) => { writes: readonly (readonly [string, unknown])[]; deletes?: readonly string[]; result: T }): Promise<T> {
   if (!keys.length || new Set(keys).size !== keys.length) throw new Error('Invalid storage transaction keys')
   const db = await openDb()
   try {
@@ -138,6 +138,10 @@ export async function idbUpdateMany<T>(keys: readonly string[],
           for (const [key, value] of planned.writes) {
             if (!keys.includes(key)) throw new Error('Undeclared storage key')
             store.put(value, key)
+          }
+          for (const key of planned.deletes ?? []) {
+            if (!keys.includes(key)) throw new Error('Undeclared storage key')
+            store.delete(key)
           }
         } catch (error) {
           failure = error

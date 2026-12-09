@@ -1,5 +1,6 @@
 import { SEEDANCE_MODELS } from '@/services/seedanceModels'
-import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
+import { outputIsPrivate,type PrivacyMarks } from './manualPrivacy'
+import { historyMediaStatus } from './generationPrivacy'
 import { WORK_PACK_MAX_BYTES, readWorkPackZip } from './workPackZip'
 import { WORK_IMAGE_MAX, portableWorkRaster } from './workPackRaster'
 import { comparisonReferences } from './comparisonReferences'
@@ -32,9 +33,7 @@ type WorkManifest = {
 export const workPackSlotLabel: Record<WorkPackSlot, string> = {
   portrait: '人像', costume: '服装', pose: '姿势', extra: '附加参考', workflow: '工作流参考图',
 }
-export const workPackRestricted = (item: GenerationHistoryItem) => Boolean(item.importedWork?.restricted ||
-  (item.snapshot?.recipe?.costume && isNsfwCostume(item.snapshot.recipe.costume)) ||
-  (item.snapshot?.recipe?.pose && isNsfwPose(item.snapshot.recipe.pose)))
+export const workPackRestricted = (item: GenerationHistoryItem) => historyMediaStatus(item) === 'restricted'
 
 export function localWorkImage(url: string) {
   return /^data:image\/(?:png|jpe?g|webp);base64,[a-z\d+/=]+$/i.test(url) ||
@@ -72,6 +71,7 @@ async function readLocalImage(url: string) {
 type Raster = typeof portableWorkRaster
 type Runtime = { raster?: Raster; read?: typeof readLocalImage }
 type ExportOptions = {
+  marks?: PrivacyMarks
   selected: readonly string[]
   prompt?: string
   connectionValues?: readonly string[]
@@ -81,6 +81,7 @@ type ExportOptions = {
 function bad(): never { throw new Error('资料包格式不正确，未导入任何内容。') }
 
 export async function exportWorkPack(item: GenerationHistoryItem, options: ExportOptions, runtime: Runtime = {}) {
+  if (outputIsPrivate(item,options.marks)) throw new Error('私密素材不进入通用资料包。')
   const restricted = workPackRestricted(item)
   if (restricted && options.safeMode) throw new Error('安全模式下不能导入或导出标记为敏感的资料包。')
   if (!providers.includes(item.provider)) return bad()

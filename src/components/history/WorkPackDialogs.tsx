@@ -9,12 +9,19 @@ import {
   exportWorkPack, inspectWorkPack, localWorkImage, safeWorkPrompt, workPackCandidates, workPackRestricted, workPackSlotLabel,
   WORK_PACK_MAX_BYTES, WORK_PACK_REF_LIMIT,
 } from '@/lib/workPack'
+import { outputIsPrivate } from '@/lib/manualPrivacy'
+import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import { useStudio } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 const labelError = (failure: unknown) => t(failure instanceof Error ? failure.message : '资料包操作失败。')
 
 export function ExportWorkPackButton({ item }: { item: GenerationHistoryItem }) {
+  const {privacyMarks,privacyReady}=useStudio()
+  return !privacyReady || outputIsPrivate(item,privacyMarks) ? null : <PublicWorkPackButton item={item} />
+}
+
+function PublicWorkPackButton({ item }: { item: GenerationHistoryItem }) {
   const { apiConfig, safeMode } = useStudio()
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
@@ -30,7 +37,7 @@ export function ExportWorkPackButton({ item }: { item: GenerationHistoryItem }) 
     setBusy(true)
     setError('')
     try {
-      const bytes = await exportWorkPack(item, { selected, prompt, connectionValues, safeMode })
+      const bytes = await exportWorkPack(item, { selected, prompt, connectionValues, safeMode, marks:await readPrivacyMarks() })
       const url = URL.createObjectURL(new Blob([Uint8Array.from(bytes)], { type: 'application/zip' }))
       const anchor = document.createElement('a')
       anchor.href = url; anchor.download = 'T8-作品资料包.zip'

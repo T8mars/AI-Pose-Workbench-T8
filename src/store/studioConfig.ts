@@ -20,6 +20,7 @@ export const DEFAULT_API_CONFIG: ApiConfig = {
   imagePassMode: 'url',
   useProxy: true,
   stylePreset: 'realistic',
+  styleCardNote: undefined,
   sendStitchedSheet: false,
   providers: {
     'runninghub-cn': runningHubConfig('runninghub-cn'),

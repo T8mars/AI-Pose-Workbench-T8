@@ -7,6 +7,7 @@ import { PROVIDER_META } from '@/services/aiGenerator'
 import type { GenerationHistoryItem } from '@/types/gallery'
 import { t } from '@/i18n'
 import { useStudio } from '@/store/studioStore'
+import { outputIsPrivate } from '@/lib/manualPrivacy'
 import { historyMediaStatus } from '@/lib/generationPrivacy'
 
 interface Props { result: GenerationHistoryItem | null; comparisonTarget?: GenerationHistoryItem; open: boolean; onOpenChange: (open: boolean) => void }
@@ -16,8 +17,8 @@ const initialView: View = { zoom: 1, x: 0, y: 0 }
 
 export function ReferenceComparisonDialog({ result, comparisonTarget, open, onOpenChange }: Props) {
   const returnFocus = useRef<HTMLElement | null>(null)
-  const { safeMode } = useStudio()
-  const blocked = safeMode && [result, comparisonTarget].some(item => item && historyMediaStatus(item) === 'restricted')
+  const { safeMode,privacyReady,privacyMarks } = useStudio()
+  const blocked = !privacyReady || safeMode && [result, comparisonTarget].some(item => item && (historyMediaStatus(item)==='restricted' || outputIsPrivate(item,privacyMarks)))
   return <DialogPrimitive.Root open={open && !blocked} onOpenChange={onOpenChange}>
     <DialogPrimitive.Portal>
       <DialogPrimitive.Overlay className="fixed inset-0 z-[100] bg-black/60" />

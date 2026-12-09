@@ -1,3 +1,5 @@
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { isMarked,recipeIsPrivate } from '@/lib/manualPrivacy'
 import { useState } from 'react'
 import { FolderOpenIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -15,7 +17,7 @@ import { t } from '@/i18n'
 type Pending = { action: 'restore' | 'replace' | 'remove'; row: NamedDraft }
 
 export function NamedDraftShelf() {
-  const { hydrated, captureCurrentDraft, restoreNamedDraft } = useStudio()
+  const { hydrated,privacyReady,privacyMarks,safeMode,captureCurrentDraft,restoreNamedDraft } = useStudio()
   const [open, setOpen] = useState(false)
   const [rows, setRows] = useState<NamedDraft[]>([])
   const [ready, setReady] = useState(false)
@@ -70,7 +72,8 @@ export function NamedDraftShelf() {
     } finally { setBusy(false) }
   }
 
-  const preview = pending?.row.draft
+  const visible=rows.filter(row=>privacyReady && (!safeMode || !isMarked(privacyMarks,'draft',row.id) && !recipeIsPrivate(row.draft.recipe,privacyMarks)))
+  const preview = pending && visible.some(row=>row.id===pending.row.id) ? pending.row.draft : undefined
   const model = preview && PROVIDER_META[preview.options.activeProvider]?.models.find(choice => choice.value === preview.options.models[preview.options.activeProvider]?.model)?.label
   const refNames = preview && [preview.recipe.portrait ? t('人像') : '', preview.recipe.costume ? t('服装') : '', preview.recipe.pose ? t('姿势') : '',
     ...(preview.recipe.extraImages?.map(() => t('附加参考')) ?? []), ...Object.values(preview.recipe.workflowImages ?? {}).map(() => t('工作流参考图'))].filter(Boolean)
@@ -91,7 +94,7 @@ export function NamedDraftShelf() {
         <DialogDescription>{t('草稿只保存在本机，不包括 API Key 和连接地址。最多 {n} 份。', { n: NAMED_DRAFT_LIMIT })}</DialogDescription>
       </DialogHeader>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {pending ? <div className="space-y-3 rounded-lg border p-3 text-sm">
+      {pending && preview ? <div className="space-y-3 rounded-lg border p-3 text-sm">
         <p className="break-words font-medium">{pending.row.name}</p>
         {pending.action === 'restore' ? <>
           <p>{t('将替换当前参考图、提示词、渠道、模型和生图参数；不会改变密钥或提交生成。')}</p>
@@ -114,11 +117,12 @@ export function NamedDraftShelf() {
         </form>
         {ready && !rows.length && <p className="text-sm text-muted-foreground">{t('还没有命名草稿。')}</p>}
         <ul className="space-y-2">
-          {rows.map(row => <li key={row.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-2">
+          {visible.map(row => <li key={row.id} className="flex flex-wrap items-center gap-2 rounded-lg border p-2">
             <div className="min-w-24 flex-1">
               <p className="truncate font-medium" title={row.name}>{row.name}</p>
               <time className="text-xs text-muted-foreground" dateTime={new Date(row.updatedAt).toISOString()}>{new Date(row.updatedAt).toLocaleString()}</time>
             </div>
+            <ManualPrivacyTag kind="draft" id={row.id} inherited={recipeIsPrivate(row.draft.recipe,privacyMarks)} />
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setPending({ action: 'restore', row })}>{t('预览并恢复')}</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending({ action: 'replace', row })}>{t('覆盖草稿')}</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setPending({ action: 'remove', row })}>{t('删除草稿')}</Button>

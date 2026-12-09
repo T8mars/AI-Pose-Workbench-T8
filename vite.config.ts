@@ -80,7 +80,7 @@ function localAssetsAndProxyPlugin(active?: LegacyPreview): Plugin {
       const restart = desktopRestartFor(rootDir)
       const control = desktopControl(process.env.POSE_GALLERY_DESKTOP_TOKEN, () => {
         process.stdout.write('pose-gallery-shutdown-requested\n')
-      }, restart)
+      }, restart, { galleryPath: rootDir, distributionPath: path.resolve(rootDir, server.config.build.outDir) })
       if (control) {
         server.middlewares.use(control)
         if (active?.attempt) server.httpServer.once('listening', () => {

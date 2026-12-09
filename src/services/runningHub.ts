@@ -1,13 +1,14 @@
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
-import { GenerationResultUnavailable, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
+import { GenerationResultUnavailable, RunningHubReferenceLayoutError, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import {
-  isRunningHubOutput, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME,
+  isRunningHubOutput, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, RH_ANGLE_SLOTS, RH_ANGLE_PROMPT, hasCompleteRunningHubAngleBindings,
   RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RH_UPLOAD_BYTES, type RunningHubProvider,
 } from '@/lib/runningHubEndpoints'
 import type { RecipeState } from '@/types/gallery'
 import type { GenerationProgress } from './aiGenerator'
 import { independentReferences } from '@/lib/requestReferences'
+import { numberedReferencePromptForRequest } from '@/lib/referenceRoles'
 
 export interface RunningHubTaskHandle {
   provider: RunningHubProvider
@@ -77,6 +78,21 @@ function nodesFrom(raw: unknown): NodeInfo[] {
 export function runningHubInputFields(raw: unknown, count: number) {
   const nodes = nodesFrom(raw)
   const images = nodes.filter((node) => node.fieldType === 'IMAGE')
+  if (new Set(images.map(node => node.nodeId + ':' + node.fieldName)).size !== images.length) {
+    throw new RunningHubReferenceLayoutError('应用声明了重复的图片输入；未上传文件或提交。')
+  }
+  const declared = images.map(node => {
+    const field = /^(?:images\.)?image[_-]?([1-9][0-9]?)$/i.exec(node.fieldName)
+    const caption = /^(?:图(?:片)?|参考图|Image)\s*([1-9][0-9]?)(?![0-9])/i.exec((node.nodeName ?? '').trim())
+    return Number(field?.[1] || caption?.[1] || 0)
+  })
+  if (declared.some(Boolean)) {
+    if ([...declared].sort((a,b) => a-b).some((number,index) => number !== index + 1)) {
+      throw new RunningHubReferenceLayoutError('应用声明的参考图序号不完整或冲突；未上传文件或提交。')
+    }
+    const ordinals = new Map(images.map((node,index) => [node,declared[index]]))
+    images.sort((a,b) => ordinals.get(a)! - ordinals.get(b)!)
+  }
   const strings = nodes.filter((node) => node.fieldType === 'STRING' || node.fieldType === 'TEXT')
   const positive = strings.filter((node) => !/negative|负面|反向/i.test([node.fieldName, node.nodeName, node.description].join(' ')))
   const exact = positive.filter((node) => /^prompt$/i.test(node.fieldName))
@@ -92,11 +108,23 @@ export function runningHubInputFields(raw: unknown, count: number) {
 async function upload(provider: RunningHubProvider, key: string, source: string, signal?: AbortSignal) {
   const read = await fetch(referenceImageUrl(source), { credentials: 'omit', signal: signalFor(signal) })
   if (!read.ok) throw new Error(prefix(provider) + '读取参考图失败（HTTP ' + read.status + '）。')
-  const blob = await read.blob()
+  return uploadBlob(provider, key, await read.blob(), signal)
+}
+
+async function uploadBlob(provider: RunningHubProvider, key: string, blob: Blob, signal?: AbortSignal) {
+  return uploadPreparedBlob(provider, key, blob, await runningHubImageFormat(provider, blob), signal)
+}
+
+async function runningHubImageFormat(provider: RunningHubProvider, blob: Blob) {
   if (!blob.size || blob.size > RH_UPLOAD_BYTES) throw new Error(prefix(provider) + '单张参考图须大于 0，且不超过 10 MiB。')
   const mime = await rasterImageMime(blob)
   const extension = mime === 'image/jpeg' ? 'jpg' : mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : undefined
   if (!extension || !mime) throw new Error(prefix(provider) + '参考图须为有效的 PNG、JPEG 或 WebP。')
+  return { mime, extension }
+}
+
+async function uploadPreparedBlob(provider: RunningHubProvider, key: string, blob: Blob, {mime, extension}: Awaited<ReturnType<typeof runningHubImageFormat>>, signal?: AbortSignal) {
+  signal?.throwIfAborted()
   const form = new FormData()
   form.append('file', blob.slice(0, blob.size, mime), 'reference.' + extension)
   const res = await rhRequest(provider, RH_UPLOAD, key, { method: 'POST', body: form, signal })
@@ -154,7 +182,7 @@ export async function resumeRunningHubTask(params: { task: RunningHubTaskHandle;
     const status = string(data.status).toUpperCase()
     if (status === 'SUCCESS') {
       const outputs = Array.isArray(data.results) ? data.results : []
-      const url = outputs.map(imageURL).find(Boolean)
+      const url = outputs.map(imageURL).find(url => url && (task.model !== RUNNINGHUB_MASK_MODEL_NAME || isRunningHubOutput(url)))
       try {
         if (!url) throw new GenerationResultUnavailable()
         try {
@@ -186,9 +214,9 @@ export interface PreparedRunningHubGeneration {
   payload: { webappId: string; nodeInfoList: NodeValue[] }
 }
 
-async function readAppInputs(provider: RunningHubProvider, key: string, signal?: AbortSignal): Promise<unknown> {
+async function readAppInputs(provider: RunningHubProvider, key: string, signal?: AbortSignal, appId: string = RUNNINGHUB_APPS[provider].appId): Promise<unknown> {
   let result: Response
-  try { result = await rhRequest(provider, RH_INFO + '?webappId=' + RUNNINGHUB_APPS[provider].appId, key, { method: 'GET', signal }) }
+  try { result = await rhRequest(provider, RH_INFO + '?webappId=' + appId, key, { method: 'GET', signal }) }
   catch {
     signal?.throwIfAborted()
     throw new RunningHubAppReadError(prefix(provider) + '无法读取应用输入。请检查网络、代理和对应地区的应用状态。')
@@ -221,9 +249,11 @@ export async function prepareRunningHubGeneration(params: {
   const { provider, recipe, signal, onProgress } = params
   const app = RUNNINGHUB_APPS[provider]
   const key = params.apiKey.trim()
-  const prompt = params.prompt.trim()
   const refs = independentReferences(recipe)
-  if (!prompt || !refs.length) throw new RunningHubRejectedError(prefix(provider) + '请提供编辑提示词和至少一张参考图。')
+  if (['portrait','costume','pose'].some(role=>recipe[role as 'portrait'|'costume'|'pose'] && !refs.some(ref=>ref.kind===role)) ||
+      recipe.extraImages?.some(ref=>!ref.url)) throw new RunningHubRejectedError(prefix(provider) + '参考图缺少图片；请重新选择或移除。')
+  const prompt = numberedReferencePromptForRequest(recipe, params.prompt, refs)
+  if (!prompt.trim() || !refs.length) throw new RunningHubRejectedError(prefix(provider) + '请提供编辑提示词和至少一张参考图。')
 
   onProgress?.({ stage: 'check', message: prefix(provider) + '正在读取应用输入' })
   const fields = runningHubInputFields(await readAppInputs(provider, key, signal), refs.length)
@@ -235,8 +265,97 @@ export async function prepareRunningHubGeneration(params: {
   return { provider, payload: { webappId: app.appId, nodeInfoList: payload } }
 }
 
+export type RunningHubAngleEditImages = Record<keyof typeof RH_ANGLE_SLOTS, Blob>
+
+/** Dedicated, opt-in image edit. Files selected for ordinary synthesis are not
+ * interchangeable with these named roles, and no missing slot is repeated. */
+export async function prepareRunningHubAngleEdit(params: {
+  provider: RunningHubProvider; apiKey: string; images: RunningHubAngleEditImages; prompt: string;
+  signal?: AbortSignal; onProgress?: Progress; beforeUpload?: () => Promise<void>
+}): Promise<PreparedRunningHubGeneration> {
+  const { provider, images, prompt, signal, onProgress } = params
+  const key = params.apiKey.trim()
+  const appId = RUNNINGHUB_APPS[provider].angleAppId
+  const fail = (detail: string) => new RunningHubRejectedError(prefix(provider) + detail + '；未上传或提交。')
+  const slots = Object.entries(RH_ANGLE_SLOTS) as [keyof RunningHubAngleEditImages, string][]
+  if (!key) throw fail('请配置所选地区的 API Key')
+  if (!images || !prompt.trim()) throw fail('请提供五个图片槽位和编辑提示词')
+  const missing = slots.filter(([role])=>!Object.hasOwn(images,role) || !(images[role] instanceof Blob))
+  if (missing.length) throw fail('请显式提供图片槽位 ' + missing.map(([role])=>role).join('、'))
+  if (Object.keys(images).some(k => !Object.hasOwn(RH_ANGLE_SLOTS, k))) throw fail('图片槽位不受此应用支持')
+  onProgress?.({ stage: 'check', message: prefix(provider) + '正在读取多角编辑应用输入' })
+  const raw = await readAppInputs(provider, key, signal, appId)
+  const nodes = nodesFrom(raw)
+  const declared = new Map(nodes.map(n => [n.nodeId + ':' + n.fieldName, n]))
+  const {nodeId: promptId, fieldName: promptField, fieldType: promptType} = RH_ANGLE_PROMPT
+  if (!Array.isArray(raw) || raw.length !== slots.length + 1 || declared.size !== raw.length ||
+      declared.get(promptId + ':' + promptField)?.fieldType !== promptType ||
+      slots.some(([,id]) => declared.get(id + ':image')?.fieldType !== 'IMAGE')) {
+    throw fail('多角编辑 AI 应用的输入结构与已核验配置不一致')
+  }
+  // Both verified apps declare nonempty opaque defaults. Do not use those
+  // defaults, including if metadata omits "required"; preflight all five local files.
+  const files = []
+  for (const [role,nodeId] of slots) {
+    const source = images[role]
+    if (role === 'mask' && await rasterImageMime(source) !== 'image/png') throw fail('遮罩须为 PNG 图片')
+    files.push({nodeId, source, format: await runningHubImageFormat(provider, source)})
+  }
+  const payload: NodeValue[] = []
+  const uploaded = new Map<Blob,string>()
+  onProgress?.({ stage: 'upload', message: prefix(provider) + '正在上传已选多角编辑图片' })
+  for (const {nodeId,source,format} of files) {
+    signal?.throwIfAborted()
+    let fieldValue = uploaded.get(source)
+    if (!fieldValue) {
+      await params.beforeUpload?.()
+      fieldValue = await uploadPreparedBlob(provider, key, source, format, signal)
+      uploaded.set(source, fieldValue)
+    }
+    payload.push({nodeId, fieldName:'image', fieldValue})
+  }
+  payload.push({nodeId:promptId, fieldName:promptField, fieldValue:prompt})
+  return {provider,payload:{webappId:appId,nodeInfoList:payload}}
+}
+
+export async function generateRunningHubAngleEdit(params: Parameters<typeof prepareRunningHubAngleEdit>[0] & {
+  onSubmitting?: () => Promise<void>; onSubmitted?: (task: RunningHubTaskHandle) => Promise<void>; pollMs?: number
+}) {
+  const prepared = await prepareRunningHubAngleEdit(params)
+  await params.onSubmitting?.()
+  const task = await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal)
+  await params.onSubmitted?.(task)
+  return resumeRunningHubTask({ ...params, task })
+}
+
+export async function generateRunningHubMaskedEdit(params: {
+  provider: RunningHubProvider; apiKey: string; base: Blob; mask: Blob; guide?: Blob; prompt: string; signal?: AbortSignal;
+  onProgress?: Progress; beforeUpload?: () => Promise<void>; onSubmitting?: () => Promise<void>;
+  onSubmitted?: (task: RunningHubTaskHandle) => Promise<void>; pollMs?: number
+}) {
+  const { base, mask, guide } = params
+  if (!params.prompt.trim() || base === mask || guide === base || guide === mask) throw new RunningHubRejectedError('缺少修图指令或独立蒙版；未上传或提交。')
+  const prompt = [
+    guide
+      ? 'Edit image 1 only. Images 2 and 4 repeat the original canvas. Image 3 is an optional local placement and shape guide. Follow its placement inside the mask, not its colors, lines, lighting or appearance; do not copy it or add a second subject.'
+      : 'Edit image 1 only. Images 2–4 are deliberate copies of the original canvas, not different subjects or views.',
+    'Image 5 is the edit mask. White is editable, black is protected. Do not redraw anything outside it. Match the input dimensions and composition. Output one image.',
+    params.prompt.trim(),
+  ].join('\n')
+  const prepared = await prepareRunningHubAngleEdit({ ...params, prompt, images: { base, front: base, left: guide ?? base, right: base, mask } })
+  await params.onSubmitting?.()
+  const task = { ...await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal), model: RUNNINGHUB_MASK_MODEL_NAME }
+  await params.onSubmitted?.(task)
+  return resumeRunningHubTask({ ...params, task })
+}
+
 export async function submitRunningHubGeneration(prepared: PreparedRunningHubGeneration, key: string, signal?: AbortSignal): Promise<RunningHubTaskHandle> {
   const { provider, payload } = prepared
+  const app = RUNNINGHUB_APPS[provider]
+  if (payload.webappId !== app.appId && payload.webappId !== app.angleAppId) throw new RunningHubRejectedError(prefix(provider) + '应用与所选地区不匹配；未提交。')
+  if (payload.webappId === app.angleAppId && !hasCompleteRunningHubAngleBindings(payload.nodeInfoList)) {
+    throw new RunningHubRejectedError(prefix(provider) + '请显式填写五个图片槽位和编辑提示词；未提交。')
+  }
   signal?.throwIfAborted()
   let res: Response
   try {
@@ -259,7 +378,7 @@ export async function submitRunningHubGeneration(prepared: PreparedRunningHubGen
   if (!res.ok || (diagnostic.code !== 0 && !acceptedState) || !isRunningHubTaskId(taskId)) {
     throw new Error(prefix(provider) + '未收到可靠的任务编号；提交结果未知，请先核对任务记录。')
   }
-  return { provider, baseUrl: RUNNINGHUB_APPS[provider].origin, taskId, model: RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() }
+  return { provider, baseUrl: app.origin, taskId, model: payload.webappId === app.angleAppId ? RUNNINGHUB_ANGLE_MODEL_NAME : RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() }
 }
 
 export async function generateWithRunningHub(params: {

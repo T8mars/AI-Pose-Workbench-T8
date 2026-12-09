@@ -1,7 +1,6 @@
 import { frozenLabel } from '@/lib/frozenPose'
 import { poseImagePath } from '@/lib/recipeImages'
-import type { BatchProvider } from '@/lib/seedanceBatch'
-import type { RecipeState } from '@/types/gallery'
+import type { ImageProviderId, RecipeState } from '@/types/gallery'
 
 type SingleReference = {
   kind: 'portrait' | 'costume' | 'pose' | 'extra'
@@ -39,7 +38,7 @@ export function requestReferencePlan(recipe: RecipeState, stitched: boolean): Re
   return stitched && refs.length ? [...refs, { kind: 'sheet', label: '合成拼图', members: refs }] : refs
 }
 
-export type ReferenceAnchor = { provider: BatchProvider; refs: RequestReference[] }
+export type ReferenceAnchor = { provider: ImageProviderId; refs: RequestReference[] }
 
 function sameReference(left: RequestReference | undefined, right: RequestReference | undefined): boolean {
   if (!left || !right) return left === right

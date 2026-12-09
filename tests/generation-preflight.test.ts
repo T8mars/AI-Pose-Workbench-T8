@@ -44,3 +44,44 @@ test('batch guidance never displays old remote errors, and distinguishes no-rece
   assert.match(batchFailureGuidance({ ...raw, status: 'failed', failure: 'remote' }) || '', /提交新任务/)
   assert.doesNotMatch(batchFailureGuidance({ ...raw, status: 'failed' }) || '', /Bearer|prompt/)
 })
+
+const t2iJson = JSON.stringify({
+  '1': { class_type:'CLIPTextEncode', inputs:{ text: 'placeholder' } },
+  '2': { class_type:'EmptyLatentImage', inputs:{ width: 512, height: 512, batch_size: 1 } },
+  '3': { class_type:'KSampler', inputs:{ positive:['1',0], latent_image:['2',0] } },
+})
+function comfyFixture() {
+  const config = structuredClone(DEFAULT_API_CONFIG)
+  config.activeProvider = 'comfyui'
+  config.comfyuiParams = {
+    ...config.comfyuiParams, workflowJson:t2iJson, workflowPreset:'custom', promptNodeId:'1',
+    portraitNodeId:'none', costumeNodeId:'none', poseNodeId:'none', stitchedNodeId:'none',
+  }
+  return config
+}
+test('zero-reference ComfyUI is explicit: I2I remains gated and T2I requires a typed prompt', () => {
+  const config = comfyFixture()
+  assert.match(generationPreflight(config, empty, 'cup', 1).issue || '', /至少 1 张参考图/)
+  config.comfyuiParams.inputMode = 't2i'
+  assert.equal(generationPreflight(config, empty, 'cup', 1).issue, undefined)
+  assert.equal(generationPreflight(config, empty, 'cup', 1).references, 0)
+  assert.match(generationPreflight(config, empty, ' ', 1).issue || '', /填写.*提示词/)
+  assert.match(generationPreflight(config, withImage, 'cup', 1).issue || '', /不会使用参考图/)
+  config.comfyuiParams.promptNodeId = 'none'
+  assert.match(generationPreflight(config, empty, 'cup', 1).issue || '', /请选择.*提示词节点/)
+})
+test('text-only ComfyUI rejects image inputs, invalid links, and loops before submission', () => {
+  const config = comfyFixture()
+  config.comfyuiParams.inputMode = 't2i'
+  const graph = JSON.parse(t2iJson)
+  graph['4'] = {class_type:'LoadImageMask',inputs:{ image:'body.png' }}
+  config.comfyuiParams.workflowJson = JSON.stringify(graph)
+  assert.match(generationPreflight(config, empty, 'cup', 1).issue || '', /图像或蒙版输入/)
+  delete graph['4']
+  graph['2'].inputs.link = ['missing',0]
+  config.comfyuiParams.workflowJson = JSON.stringify(graph)
+  assert.match(generationPreflight(config, empty, 'cup', 1).issue || '', /无效连线/)
+  graph['2'].inputs.link = ['3',0]
+  config.comfyuiParams.workflowJson = JSON.stringify(graph)
+  assert.match(generationPreflight(config, empty, 'cup', 1).issue || '', /循环连线/)
+})

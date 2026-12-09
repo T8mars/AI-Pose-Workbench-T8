@@ -1,5 +1,6 @@
 import { GenerationResultUnavailable } from '@/lib/generationFailure'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
+import { referenceDeliveryIssue, referencePromptForRequest } from '@/lib/referenceRoles'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import { independentReferences, requestReferencePlan } from '@/lib/requestReferences'
 import { isSeedanceMediaOrigin, isSeedanceOrigin, SEEDANCE_BASE_URL, SEEDANCE_IMAGE_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH, type SeedanceOrigin } from '@/lib/seedanceEndpoints'
@@ -173,14 +174,6 @@ async function resolveReference(source: string, maxBytes: number, apiKey: string
   return data.url
 }
 
-export function promptWithPictureTags(model: string, prompt: string, imageCount: number) {
-  if (model !== 'minimax-h3-image' || !imageCount) return prompt
-  return prompt.replace(/(?:参考图|图)(一|[1-9][0-9]*)/g, (match, index: string) => {
-    const number = index === '一' ? 1 : Number(index)
-    return number <= imageCount ? `<Picture ${number}>` : match
-  })
-}
-
 async function downloadResult(url: string, signal?: AbortSignal) {
   const target = new URL(url)
   if (target.protocol !== 'https:' || target.username || target.password) throw new Error('[真真 AI] 结果链接无效')
@@ -279,7 +272,9 @@ export async function prepareSeedanceGeneration(params: SeedanceGenerationParams
   const settings = config.seedanceParams[id]
   const refs = requestReferencePlan(recipe, Boolean(params.prepareStitchedSheet))
   const imageCount = refs.length
-  const prompt = promptWithPictureTags(id, params.prompt, imageCount)
+  const issue = referenceDeliveryIssue(config, recipe)
+  if (issue) throw new SeedanceRejectedError(issue)
+  const prompt = referencePromptForRequest(config, recipe, params.prompt, { refs })
   seedancePayload(model, prompt, Array<string>(imageCount).fill('pending'), settings)
   const sheet = refs.at(-1)?.kind === 'sheet' ? await params.prepareStitchedSheet!() : undefined
   const images: string[] = []

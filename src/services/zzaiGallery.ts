@@ -1,13 +1,13 @@
-import { rasterImageMime } from '@/lib/imageFiles'
+import { portableWorkRaster } from '@/lib/workPackRaster'
 import { T8_PROJECT_URL } from '@/lib/projectLinks'
 import { SEEDANCE_BASE_URL, SEEDANCE_GALLERY_PATH, SEEDANCE_UPLOAD_BYTES, SEEDANCE_UPLOAD_PATH } from '@/lib/seedanceEndpoints'
-import type { GenerationHistoryItem } from '@/types/gallery'
 
 export const PUBLIC_GALLERY_URL = 'https://www.openzhenzhen.com/prompt-gallery'
 export const GALLERY_SOURCE = 'AI Pose Workbench'
 export type GalleryStatus = 'pending' | 'published' | 'failed' | 'draft'
 export type GalleryWork = { id: number; slug: string; title: string; status: GalleryStatus; publication_error?: string; source_name?: string }
 export type PublishFields = { title: string; prompt: string; model: string }
+export type PublicGalleryCover = Awaited<ReturnType<typeof prepareGalleryCover>>
 
 export const publicationFailures: Record<string, { label: string; retry: boolean }> = {
   content_rejected: { label: '图片未通过真真 AI 内容审核。', retry: false },
@@ -24,7 +24,7 @@ export function galleryWorkUrl(slug: string) {
 
 export function validatePublishFields({ title, prompt, model }: PublishFields) {
   if (!title.trim() || Array.from(title.trim()).length > 120) return '作品标题须为 1–120 个字符。'
-  if (!prompt.trim() || Array.from(prompt.trim()).length > 20_000) return '提示词须为 1–20,000 个字符。'
+  if (!prompt.trim() || Array.from(prompt.trim()).length > 20_000) return '公开说明须为 1–20,000 个字符。'
   if (!/^[A-Za-z0-9 ._/[\]()+:&'-]{1,128}$/.test(model.trim()) || /:\/\//.test(model)) return '请填写有效的实际模型 ID（最多 128 个字符）。'
   return ''
 }
@@ -80,33 +80,44 @@ async function request(path: string, key: string, init: RequestInit = {}) {
   return await response.json()
 }
 
-export async function getGalleryCover(item: GenerationHistoryItem, key: string, reupload = false) {
-  const original = item.provider === 'seedance' && !reupload ? publicImageUrl(item.sourceImageUrl) : undefined
-  if (original) return original
-
-  const response = await fetch(item.imageUrl, { credentials: 'omit', signal: AbortSignal.timeout(30_000) })
+// Called only by the explicit preview action. Neither the modal nor the preview
+// makes an upload. Publish uses these exact detached bytes, never an old URL.
+export async function prepareGalleryCover(source: string, signal?: AbortSignal) {
+  const url = new URL(source, location.href)
+  const trustedLocal = (url.protocol === 'http:' || url.protocol === 'https:') && url.origin === location.origin
+  const embedded = url.protocol === 'data:' || (url.protocol === 'blob:' && url.origin === location.origin)
+  if (!trustedLocal && !embedded && !publicImageUrl(source)?.startsWith('https://')) throw new Error('无法读取生成图片，请检查本地记录。')
+  const timeout = AbortSignal.timeout(30_000)
+  const response = await fetch(url.href, {
+    credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer', signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+  })
   if (!response.ok) throw new Error('无法读取生成图片，请检查本地记录。')
-  let blob = await response.blob()
-  if (blob.size > SEEDANCE_UPLOAD_BYTES) throw new Error('用于发布的图片须小于或等于 50 MB。')
-  const mime = await rasterImageMime(blob)
-  if (!mime) throw new Error('无法识别生成图片的格式。')
-  blob = blob.slice(0, blob.size, mime)
-  if (mime === 'image/gif' || mime === 'image/avif') {
-    const bitmap = await createImageBitmap(blob)
-    try {
-      const canvas = document.createElement('canvas')
-      canvas.width = bitmap.width
-      canvas.height = bitmap.height
-      const context = canvas.getContext('2d')
-      if (!context) throw new Error('图片转换失败。')
-      context.drawImage(bitmap, 0, 0)
-      const png = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/png'))
-      if (!png || png.size > SEEDANCE_UPLOAD_BYTES) throw new Error('图片转换失败或超出 50 MB。')
-      blob = png
-    } finally { bitmap.close() }
-  }
+  if (Number(response.headers.get('Content-Length')) > SEEDANCE_UPLOAD_BYTES) throw new Error('用于发布的图片须小于或等于 50 MB。')
+  // A server need not provide Content-Length; bound memory before decoding.
+  if (!response.body) throw new Error('无法读取生成图片，请检查本地记录。')
+  const reader = response.body.getReader()
+  const chunks: BlobPart[] = []
+  let bytes = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      bytes += value.length
+      if (bytes > SEEDANCE_UPLOAD_BYTES) throw new Error('用于发布的图片须小于或等于 50 MB。')
+      chunks.push(value.slice())
+    }
+  } finally { await reader.cancel().catch(() => {}) }
+  signal?.throwIfAborted()
+  const cover = await portableWorkRaster(new Blob(chunks), false, SEEDANCE_UPLOAD_BYTES)
+  signal?.throwIfAborted()
+  return cover
+}
+
+export async function uploadGalleryCover(cover: PublicGalleryCover, key: string) {
+  const { blob } = cover
+  if (blob.type !== 'image/png' || !blob.size || blob.size > SEEDANCE_UPLOAD_BYTES) throw new Error('无法识别生成图片的格式。')
   const form = new FormData()
-  form.set('file', blob, 'workbench.' + blob.type.split('/')[1])
+  form.set('file', blob, 'workbench.png')
   const upload = await request(SEEDANCE_UPLOAD_PATH, key, { method: 'POST', body: form })
   const url = publicImageUrl(upload?.url)
   if (!url) throw new Error('真真 AI 未返回可用于发布的图片地址。')

@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { Field, Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
+import { RuntimeDiagnosticsPanel } from '@/components/gallery/RuntimeDiagnosticsPanel'
 import { GalleryStoragePanel } from '@/components/gallery/GalleryStoragePanel'
 import { PersonalBackupPanel } from '@/components/gallery/PersonalBackupPanel'
 import { Button } from '@/components/ui/button'
@@ -65,7 +66,7 @@ function RunningHubCheck({ provider, apiKey }: { provider: RunningHubProvider; a
 }
 
 function SettingsPage() {
-  const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection } = useStudio()
+  const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection,lockOnStartup,setLockOnStartup } = useStudio()
   const [showKey, setShowKey] = useState(false)
   const [testingComfy, setTestingComfy] = useState(false)
   const [comfyPortDraft, setComfyPortDraft] = useState('')
@@ -112,6 +113,11 @@ function SettingsPage() {
         }
       />
 
+      <section className="rounded-xl border p-4 text-sm" aria-label={t('隐私与会话锁')}>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={lockOnStartup} onChange={e=>setLockOnStartup(e.target.checked)} />{t('新会话默认进入安全模式')}</label>
+        <p className="mt-1 text-xs text-muted-foreground">{t('私密标签会阻止公开发布和通用打包，不是加密；未标记不代表已审核。')}</p>
+      </section>
+      <RuntimeDiagnosticsPanel />
       <GalleryStoragePanel />
       <PersonalBackupPanel />
 

@@ -1,5 +1,6 @@
 import type { CostumeItem } from '@/types/gallery'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
+import { legacyFanPack, LEGACY_FAN_PACK, type FanPackInfo } from '@/lib/fanPackIndex'
 
 export const FAN_COSTUME_LABEL = 'T8粉丝套装'
 export const FAN_COSTUME_CLAIM = 'B站：T8star-Aix，充电动态领取'
@@ -15,6 +16,8 @@ const shaPattern = /^[a-f0-9]{64}$/
 
 type Row = Pick<CostumeItem, 'id' | '服装名称' | '标签' | '关键词'>
 export type FanCostume = CostumeItem & { source: 'fan'; fanDigest: string }
+export type FanStoredItem = FanCostume & { bytes: number }
+export type FanPackage = { info: FanPackInfo; items: FanStoredItem[]; originals: Map<string, Blob>; bytes: number }
 const text = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max && !/[\u0000-\u001f]/.test(value)
 
@@ -28,11 +31,11 @@ async function image(bytes: Uint8Array<ArrayBuffer>, sha: string, thumbnail: boo
     if (bitmap.width < 1 || bitmap.height < 1 || Math.max(bitmap.width, bitmap.height) > (thumbnail ? 1024 : 3000)) {
       throw new Error('image dimensions')
     }
-    return await blobToDataUrl(blob)
+    return blob
   } finally { bitmap.close() }
 }
 
-export async function decodeFanCostumes(archive: Blob): Promise<FanCostume[]> {
+export async function decodeFanPackage(archive: Blob): Promise<FanPackage> {
   if (archive.size < 22 || archive.size > MAX_FAN_ZIP) throw new Error('archive size')
   const { unzipSync } = await import('fflate')
   let rejected = false
@@ -56,7 +59,9 @@ export async function decodeFanCostumes(archive: Blob): Promise<FanCostume[]> {
       !Array.isArray(manifest.items) || !manifest.items.length || manifest.items.length > maxCount ||
       names.size !== 1 + 2 * manifest.items.length) throw new Error('unsupported manifest')
   const ids = new Set<string>()
-  const result: FanCostume[] = []
+  const result: FanStoredItem[] = []
+  const originals = new Map<string, Blob>()
+  let bytes = 0
   for (const row of manifest.items) {
     const { id, name, tags, prompt, imageSHA256, thumbSHA256 } = row ?? {}
     if (typeof id !== 'string' || !idPattern.test(id) || ids.has(id) || !text(name, 160) ||
@@ -72,9 +77,23 @@ export async function decodeFanCostumes(archive: Blob): Promise<FanCostume[]> {
       image(new Uint8Array(full), imageSHA256, false),
       image(new Uint8Array(thumb), thumbSHA256, true),
     ])
-    result.push({ ...details, source: 'fan', fanDigest: [imageSHA256,thumbSHA256,JSON.stringify(details)].join(':'),
-      分类: FAN_COSTUME_CATEGORY, 一级分类: '现实', 敏感: true, 来源: FAN_COSTUME_LABEL,
-      缩略图: thumbnail, 预览图: original, 原图: original, 检索: [id, name, FAN_COSTUME_LABEL, FAN_COSTUME_CATEGORY, ...tags].join(' ') })
+    const knownProfile = legacyFanPack(id)
+    const currentCategory = text(row.category, 60) ? row.category : text(manifest.category, 60) ? manifest.category
+      : knownProfile.id === LEGACY_FAN_PACK ? '粉丝服装' : knownProfile.category
+    const thumbnailUrl = await blobToDataUrl(thumbnail)
+    const size = original.size + thumbnailUrl.length
+    bytes += size
+    originals.set(id, original)
+    result.push({ ...details, source: 'fan', fanDigest: [imageSHA256,thumbSHA256,JSON.stringify(details)].join(':'), bytes: size,
+      分类: currentCategory, 一级分类: '现实', 敏感: true, 来源: FAN_COSTUME_LABEL,
+      缩略图: thumbnailUrl, 预览图: '', 原图: '', 检索: [id, name, FAN_COSTUME_LABEL, currentCategory, ...tags].join(' ') })
   }
-  return result
+  const legacy = legacyFanPack(result[0].id)
+  const known = legacy.id !== LEGACY_FAN_PACK && result.every((row) => legacyFanPack(row.id).id === legacy.id)
+  const seed = new TextEncoder().encode([...ids].sort().join('\n'))
+  const packId = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', seed)), x => x.toString(16).padStart(2, '0')).join('')
+  const category = text(manifest.category, 60) ? manifest.category : known ? legacy.category : '粉丝服装'
+  const info = { id: known ? legacy.id : packId, category,
+    title: known ? legacy.title : text(manifest.title, 100) ? manifest.title : '粉丝服装套装' }
+  return { info, items: result, originals, bytes }
 }

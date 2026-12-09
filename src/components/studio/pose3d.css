@@ -6,3 +6,10 @@
 .p3d-presets>div{display:flex;gap:8px;align-items:end;justify-content:space-between}.p3d-presets>div>label:first-child{flex:0 1 42%}.p3d-presets>div>label:nth-child(2){min-width:0;flex:1}
 .p3d-presets select,.p3d-presets input[type=search]{display:block;width:100%;min-width:0;border:1px solid var(--border);border-radius:5px;background:var(--background);padding:4px}
 .p3d-presets button{flex-shrink:0;background:var(--background)}.p3d-presets small{align-self:center}
+.p3d-preview-tools{position:absolute;top:8px;left:8px;right:8px;display:flex;align-items:flex-start;justify-content:space-between;gap:6px;z-index:2}
+.p3d-preview-tools [role=group]{display:flex;flex-wrap:wrap;gap:3px}
+.p3d-preview .p3d-preview-tools button{position:static;white-space:nowrap}
+.p3d-preview .p3d-preview-tools button.on{background:#174c3e;color:white}
+.p3d-project-review{background:var(--muted);padding:8px;margin-top:8px;border-radius:8px;display:grid;gap:5px;overflow-wrap:anywhere}
+.p3d-project-review img{width:100%;max-height:170px;object-fit:contain;border-radius:5px;background:var(--background)}
+.p3d-preview-info{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);border-radius:6px;background:#111d;color:#fff;padding:5px 8px;font-size:.76rem}

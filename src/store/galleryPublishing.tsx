@@ -1,6 +1,8 @@
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
-import { createGalleryWork, GalleryRequestError, getGalleryCover, getGalleryWork, publicationFailures, type GalleryStatus, type GalleryWork, type PublishFields } from '@/services/zzaiGallery'
+import { createGalleryWork, GalleryRequestError, getGalleryWork, publicationFailures, uploadGalleryCover, validatePublishFields, type GalleryStatus, type GalleryWork, type PublicGalleryCover, type PublishFields } from '@/services/zzaiGallery'
+import { outputIsPrivate } from '@/lib/manualPrivacy'
+import { readPrivacyMarks } from './useManualPrivacy'
 import { useStudio } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
@@ -24,7 +26,7 @@ interface GalleryPublishing {
   receipts: Receipts
   ready: boolean
   keyConfigured: boolean
-  submit: (item: GenerationHistoryItem, fields: PublishFields, dimensions?: { width: number; height: number }) => Promise<void>
+  submit: (item: GenerationHistoryItem, fields: PublishFields, cover: PublicGalleryCover) => Promise<void>
   refresh: (receipt: GalleryReceipt) => Promise<void>
 }
 
@@ -113,17 +115,16 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
     void track(next, key)
   }
 
-  async function submit(item: GenerationHistoryItem, fields: PublishFields, dimensions?: { width: number; height: number }) {
+  async function submit(item: GenerationHistoryItem, fields: PublishFields, cover: PublicGalleryCover) {
+    const invalid = validatePublishFields(fields)
+    if (invalid) throw new Error(invalid)
     if (!ready) throw new Error('无法使用本地发布记录，请检查浏览器存储。')
+    if (outputIsPrivate(item,await readPrivacyMarks())) throw new Error('私密成片不能公开发布。')
     if (!key) throw new Error('请先配置自己的真真 AI API Key。')
     const cooldown = (rateLimits.current.get(key) ?? 0) - Date.now()
     if (cooldown > 0) throw new GalleryRequestError(429, Math.ceil(cooldown / 1000))
 
     const prior = receipts[item.id]
-    const coverUrl = await getGalleryCover(item, key, prior?.failure === 'invalid_media').catch((error) => {
-      if (error instanceof GalleryRequestError && error.status === 429) rateLimits.current.set(key, Date.now() + (error.retryAfter || 30) * 1000)
-      throw error
-    })
     const record: GalleryReceipt = { historyId: item.id, title: fields.title.trim(), status: 'unknown', createdAt: Date.now() }
     await persist((saved) => {
       const current = saved[item.id]
@@ -133,20 +134,27 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
       return { ...saved, [item.id]: record }
     })
 
+    async function restorePreviousReceipt() {
+      await persist((saved) => {
+        if (saved[item.id]?.createdAt !== record.createdAt) return saved
+        const next = { ...saved }
+        if (prior) next[item.id] = prior
+        else delete next[item.id]
+        return next
+      })
+    }
     let work: GalleryWork
+    let createAttempted = false
     try {
-      work = await createGalleryWork(fields, coverUrl, key, dimensions)
+      if (outputIsPrivate(item, await readPrivacyMarks())) throw new Error('私密成片不能公开发布。')
+      const coverUrl = await uploadGalleryCover(cover, key)
+      if (outputIsPrivate(item, await readPrivacyMarks())) throw new Error('私密成片不能公开发布。')
+      createAttempted = true
+      work = await createGalleryWork(fields, coverUrl, key, cover)
     } catch (error) {
-      if (error instanceof GalleryRequestError && [400, 401, 403, 404, 413, 429].includes(error.status)) {
-        await persist((saved) => {
-          const next = { ...saved }
-          if (saved[item.id]?.createdAt === record.createdAt) {
-            if (prior) next[item.id] = prior
-            else delete next[item.id]
-          }
-          return next
-        })
-        if (error.status === 429) rateLimits.current.set(key, Date.now() + (error.retryAfter || 30) * 1000)
+      if (error instanceof GalleryRequestError && error.status === 429) rateLimits.current.set(key, Date.now() + (error.retryAfter || 30) * 1000)
+      if (!createAttempted || (error instanceof GalleryRequestError && [400, 401, 403, 404, 413, 429].includes(error.status))) {
+        await restorePreviousReceipt()
         throw error
       }
       // A lost create response may already have created a public work. Never replay it.

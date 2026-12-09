@@ -1,17 +1,31 @@
+import { ComfyTrialPanel } from '@/components/studio/ComfyTrialPanel'
 import { frozenLabel } from '@/lib/frozenPose'
 import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
+import { graphContainsCredentials } from '@/lib/comfyWorkflowProfiles'
+import { ComfyProfileShelf } from '@/components/studio/ComfyProfileShelf'
 import { NamedDraftShelf } from '@/components/studio/NamedDraftShelf'
+import { CreativeCardShelf } from '@/components/studio/CreativeCardShelf'
+import { CharacterAnglePanel } from '@/components/studio/CharacterAnglePanel'
+import { RunningHubAngleEdit } from '@/components/studio/RunningHubAngleEdit'
+import { characterAnglePlan } from '@/lib/characterAngles'
+import { styleCardPrompt } from '@/lib/stylePresets'
 import { PIXAI_FLASH_MODEL } from '@/services/pixai'
-import { isRunningHubProvider } from '@/lib/runningHubEndpoints'
+import { isRunningHubProvider, RUNNINGHUB_MASK_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { seedanceReferences } from '@/services/seedance'
 import { seedanceModel } from '@/services/seedanceModels'
 import { generationPreflight } from '@/lib/generationPreflight'
-import { requestReferencePlan, type ReferenceAnchor } from '@/lib/requestReferences'
+import { independentReferences, type ReferenceAnchor } from '@/lib/requestReferences'
+import { channelReferencePlan, projectReferenceRoles, referenceRoleToken } from '@/lib/referenceRoles'
+import { ReferenceGeometry, ReferenceRoleEditor } from '@/components/studio/ReferenceRoleEditor'
+import type { ReferenceKind } from '@/lib/recipeImages'
 import { ReferenceNumberWarning, RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
 import { SeedanceBatchResults } from '@/components/studio/SeedanceBatchResults'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
 import { BATCH_COUNTS, batchHasPending, isBatchProvider } from '@/lib/seedanceBatch'
+import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
+import { INPAINT_TEMPLATES_ENABLED } from '@/lib/localInpaintTemplates'
+import { EditBranchButton } from '@/components/studio/EditBranchButton'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { ReferenceComparisonDialog } from '@/components/common/ReferenceComparisonDialog'
 import { ImageViewer } from '@/components/common/ImageViewer'
@@ -61,7 +75,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
   autoDetectComfyMappings,
-  buildRecipePrompt,
+  buildStudioRecipePrompt,
   type ComfyCheckResult,
   type ComfyPresetId,
   checkComfyWorkflow,
@@ -80,7 +94,9 @@ import { useStudio } from '@/store/studioStore'
 import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
 import { planSerialRecipes, REFERENCE_SLOTS, SERIAL_ROUNDS, SerialPoolTooSmall, type RandomScope, type ReferenceSlot } from '@/lib/randomRecipe'
 import { selectCostumeView } from '@/lib/costumeSources'
-import { historyMediaStatus } from '@/lib/generationPrivacy'
+import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
+import { outputIsPrivate,recipeIsPrivate,isMarked } from '@/lib/manualPrivacy'
+import { historyMediaStatus, recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { PoseSequenceEditor } from '@/components/studio/PoseSequenceEditor'
 import { MAX_POSE_SEQUENCE, planExplicitPoseSequence, PoseSequenceError, poseSequenceKey, validPoseSequenceLength, type PoseSequenceRow } from '@/lib/poseSequence'
 import type { PoseItem } from '@/types/gallery'
@@ -109,8 +125,8 @@ export const Route = createFileRoute('/studio')({
 function StudioPage() {
   const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
-    hydrated, activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, customPoses, safeMode, poseDepthMode,
-    recipe,
+    hydrated, activeTask, resumeGeneration, comfyProfileCanSubmit, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, customPoses, safeMode, poseDepthMode,
+    recipe,privacyReady,privacyMarks,setDraftPrivate,requestUnlockNsfw,
     apiConfig,
     history,
     customPrompt,
@@ -121,7 +137,7 @@ function StudioPage() {
     generatingModel,
     generationProgress,
     generationError,
-    startGeneration,
+    startGeneration, maskedGuideReady, reattachMaskedGuide,
     setPortrait,
     setCostume,
     setPose,
@@ -138,6 +154,7 @@ function StudioPage() {
     updateQwenParams,
     updateDoubaoParams,
     updateComfyUiParams,
+    omitCharacterAngles,
     randomizeRecipe,
     randomizeSlot,
   } = useStudio()
@@ -170,8 +187,10 @@ function StudioPage() {
   const referenceErrorsRef = useRef<HTMLDivElement | null>(null)
 
   const activeProvider = apiConfig.activeProvider
-  const useBatch = isBatchProvider(activeProvider)
-  const canSerial = isRunningHubProvider(activeProvider)
+  const maskedEdit = recipe.editBranch?.target === 'mask' ? recipe.editBranch : undefined
+  const maskedGuideMissing = Boolean(maskedEdit?.guideRequired && !maskedGuideReady)
+  const useBatch = !maskedEdit && isBatchProvider(activeProvider)
+  const canSerial = !maskedEdit && isRunningHubProvider(activeProvider)
   const serial = canSerial && serialMode
   const fixedSerial = serial && serialKind === 'fixed'
   const previewRecipe = fixedSerial && poseSequence[0] ? { ...recipe, pose: poseSequence[0].pose } : recipe
@@ -190,11 +209,28 @@ function StudioPage() {
   const gptModel = gptCfg.model === 'custom' ? gptCfg.customModel.trim() : gptCfg.model
   const supportsInputFidelity = Boolean(getGptInputFidelity(gptModel, 'high') || getGptInputFidelity(gptModel, 'low'))
 
-  const activeWorkflowImages = activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson) ? Object.values(recipe.workflowImages || {}) : []
-  const defaultPrompt = seedance?.minRefs === 0 && !seedanceReferences(recipe).length
+  const anglePlan=characterAnglePlan(apiConfig,recipe,typeof window==='undefined'?'':window.location.origin)
+  const activeWorkflowImages = activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson)
+    ? Object.entries(recipe.workflowImages || {}).filter(([id])=>!anglePlan.contract.reserved.includes(id)).map(([,image])=>image) : []
+  const comfyTextOnly = activeProvider === 'comfyui' && apiConfig.comfyuiParams.inputMode === 't2i'
+  const defaultPrompt = (recipe.editBranch || comfyTextOnly || (seedance?.minRefs === 0 && !seedanceReferences(recipe).length))
     ? ''
-    : buildRecipePrompt(activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe, apiConfig.stylePreset, activeWorkflowImages)
-  const prompt = customPrompt ?? defaultPrompt
+    : buildStudioRecipePrompt(recipe, apiConfig, activeWorkflowImages)
+  const prompt = customPrompt ?? (fixedSerial && previewRecipe !== recipe ? buildStudioRecipePrompt(previewRecipe, apiConfig) : defaultPrompt)
+  const withStyle = (text:string) => styleCardPrompt(text,apiConfig.stylePreset,apiConfig.styleCardNote,customPrompt!==null)
+  const outgoingPrompt = withStyle(prompt)
+  const promptInput = useRef<HTMLTextAreaElement>(null)
+  function insertReferenceRole(role: ReferenceKind) {
+    const input = promptInput.current
+    const start = Math.min(input?.selectionStart ?? prompt.length, prompt.length)
+    const end = Math.min(input?.selectionEnd ?? start, prompt.length)
+    const token = referenceRoleToken(role)
+    setCustomPrompt(prompt.slice(0,start) + token + prompt.slice(end))
+    requestAnimationFrame(() => {
+      promptInput.current?.focus()
+      promptInput.current?.setSelectionRange(start + token.length, start + token.length)
+    })
+  }
   const [promptAnchor, setPromptAnchor] = useState<(ReferenceAnchor & { text: string }) | undefined>()
   const [recoveryTaskId, setRecoveryTaskId] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -221,6 +257,9 @@ function StudioPage() {
     const tpl = COMFYUI_WORKFLOW_TEMPLATES[preset]
     updateComfyUiParams({
       workflowPreset: preset,
+      profileId: undefined,
+      profileLocalOnly: undefined,
+      inputMode: 'i2i',
       workflowJson: JSON.stringify(tpl.workflow, null, 2),
       ...tpl.defaults,
     })
@@ -232,6 +271,9 @@ function StudioPage() {
     setCheckingComfy(true)
     setComfyCheck(null)
     try {
+      if (apiConfig.comfyuiParams.profileLocalOnly) {
+        toast.error(t('请在本地工作流配置中检查此受保护配方。'));return
+      }
       const cfg = apiConfig.providers.comfyui
       const found = await detectComfyUi(cfg.baseUrl, cfg.apiKey)
       if (!found) {
@@ -280,6 +322,9 @@ function StudioPage() {
       setComfyCheck(null)
       updateComfyUiParams({
         workflowPreset: 'custom',
+        profileId: undefined,
+        profileLocalOnly: undefined,
+        inputMode: 'i2i',
         workflowJson: text,
         ...detected,
       })
@@ -295,6 +340,7 @@ function StudioPage() {
   const handleExportComfyJson = async (original = false) => {
     try {
       const cp = apiConfig.comfyuiParams
+      if (cp.profileLocalOnly) { toast.error(t('本机 18+ 保护配方不作为普通工作流导出。')); return }
       const schemas = !original && cp.parameterOverrides?.workflowId === workflowIdentity(cp.workflowJson) ? await fetchComfyObjectInfo(providerCfg.baseUrl, providerCfg.apiKey, cp.workflowJson) : undefined
       const wf = JSON.parse(original ? cp.workflowJson : applyWorkflowOverrides(cp.workflowJson, cp.parameterOverrides, schemas))
       if (!original && cp.promptNodeId && cp.promptNodeId !== 'none' && wf[cp.promptNodeId]?.inputs) {
@@ -306,7 +352,10 @@ function StudioPage() {
           }
         }
       }
-      const blob = new Blob([JSON.stringify(wf, null, 2)], { type: 'application/json' })
+      if (graphContainsCredentials(wf)) {
+        toast.error(t('工作流含疑似密钥或带签名的链接；请移除后再保存为配置。')); return
+      }
+      const blob = new Blob([original ? cp.workflowJson : JSON.stringify(wf, null, 2)], { type: 'application/json' })
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
       a.href = url
@@ -346,26 +395,32 @@ function StudioPage() {
     }
   }
 
-  const missingReferences = activeProvider === 'comfyui' ? [
+  const missingReferences = activeProvider === 'comfyui' && !maskedEdit ? [
     { label: '人像', node: apiConfig.comfyuiParams.portraitNodeId, image: recipe.portrait },
     { label: '服装', node: apiConfig.comfyuiParams.costumeNodeId, image: recipe.costume },
     { label: '姿势', node: apiConfig.comfyuiParams.poseNodeId, image: recipe.pose },
   ].filter((slot) => slot.node && slot.node !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === slot.node && node.emptyValue === undefined) && !slot.image).map((slot) => slot.label) : activeProvider === 'pixai' ? [['人像', recipe.portrait], ['服装', recipe.costume], ['姿势', recipe.pose]].filter(([, image]) => !image).map(([label]) => String(label)) : []
 
-  const extraImages = recipe.extraImages || []
+  const blockedEdit = Boolean(safeMode && recipe.editBranch?.restricted)
+  const extraImages = (recipe.extraImages || []).filter(image => !blockedEdit || image.id !== recipe.editBranch?.referenceId)
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
   const cp = apiConfig.comfyuiParams
-  const preflight = generationPreflight(apiConfig, previewRecipe, prompt, serial ? 1 : batchCount, activeProvider === 'comfyui' ? {
+  const basePreflight = generationPreflight(apiConfig, previewRecipe, outgoingPrompt, serial ? 1 : batchCount, activeProvider === 'comfyui' ? {
     invalid: !parsedComfyNodes.valid,
     count: [recipe.portrait && cp.portraitNodeId, recipe.costume && cp.costumeNodeId, recipe.pose && cp.poseNodeId,
       hasStitchRefs && cp.stitchedNodeId].filter((id) => id && id !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === id)).length +
-      activeWorkflowImages.filter((image) => image.url).length,
+      activeWorkflowImages.filter((image) => image.url).length + anglePlan.matched.length,
   } : undefined)
-  const preflightModel = activeProvider === 'comfyui' ? t('由工作流决定')
+  const preflight = {...basePreflight,issue:anglePlan.contract.issue || basePreflight.issue}
+  const preflightModel = maskedEdit ? RUNNINGHUB_MASK_MODEL_NAME : activeProvider === 'comfyui' ? t('由工作流决定')
     : t(providerMeta.models.find((entry) => entry.value === preflight.model)?.label ?? (preflight.model || '—'))
-  const currentReferenceAnchor: ReferenceAnchor | undefined = isBatchProvider(activeProvider)
-    ? { provider: activeProvider, refs: requestReferencePlan(previewRecipe, activeProvider === 'seedance' && apiConfig.sendStitchedSheet) } : undefined
+  const outboundRefs = channelReferencePlan(apiConfig,previewRecipe)
+  const currentReferenceAnchor: ReferenceAnchor | undefined = activeProvider !== 'comfyui' ? { provider: activeProvider, refs: outboundRefs } : undefined
+  const comfyProjection = activeProvider === 'comfyui' ? projectReferenceRoles(apiConfig,previewRecipe) : {}
+  const geometryRefs = activeProvider === 'comfyui' && !maskedEdit && !comfyTextOnly
+    ? independentReferences(previewRecipe).filter(ref => (cp.stitchedNodeId && cp.stitchedNodeId !== 'none') || (ref.kind !== 'extra' && comfyProjection[ref.kind]?.nodeId))
+    : outboundRefs
   const validAnchor = customPrompt !== null && promptAnchor?.text === customPrompt ? promptAnchor : undefined
   const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null ||
     (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating) || serialPlanning
@@ -500,7 +555,7 @@ function StudioPage() {
         const needsBuiltin = poseSequence.some(row => row.pose.source !== 'upload')
         const builtin = needsBuiltin ? (await qc.ensureQueryData(posesQuery)).items : []
         const ordered = planExplicitPoseSequence(recipe, poseSequence, [...builtin, ...customPoses.items], safeMode)
-        const rows = ordered.map(next => ({ recipe: next, prompt: customPrompt ?? buildRecipePrompt(next, apiConfig.stylePreset) }))
+        const rows = ordered.map(next => ({ recipe: next, prompt: withStyle(customPrompt ?? buildStudioRecipePrompt(next, apiConfig)) }))
         for (const row of rows) {
           const issue = generationPreflight(apiConfig, row.recipe, row.prompt, 1).issue
           if (issue) { toast.error(t(issue)); return }
@@ -524,7 +579,7 @@ function StudioPage() {
         poses: poses.filter(item => !safeMode || !isNsfwPose(item)),
       }, recipe.pose?.useDepth ?? poseDepthMode)
       await seedanceBatch.drive({ serial: recipes.map(next => ({
-        recipe: next, prompt: customPrompt ?? buildRecipePrompt(next, apiConfig.stylePreset),
+        recipe: next, prompt: withStyle(customPrompt ?? buildStudioRecipePrompt(next, apiConfig)),
       })) })
     } catch (failure) {
       if (failure instanceof SerialPoolTooSmall) toast.error(t('{label}只有 {n} 个可替换项，请减少轮数或扩大换样范围。', { label: t(slotLabels[failure.slot]), n: failure.count }))
@@ -540,11 +595,15 @@ function StudioPage() {
     }
   }
 
+  const currentPrivate=recipeIsPrivate(recipe,privacyMarks)
   const handleGenerate = (hold = false) => {
-    if (activeProvider === 'comfyui') {
+    if (!maskedEdit && !comfyProfileCanSubmit) { toast.error(t('当前工作流配置尚未通过本次检查；未提交。')); return }
+    if (safeMode && recipeHasRestrictedReference(recipe)) { toast.error(t('当前安全模式限制了队列中的参考图；没有提交。')); return }
+    if (activeProvider === 'comfyui' && !maskedEdit) {
       const cp = apiConfig.comfyuiParams
       const workflowImages = recipe.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? recipe.workflowImages || {} : {}
-      const selected = [recipe.portrait ? cp.portraitNodeId : '', recipe.costume ? cp.costumeNodeId : '', recipe.pose ? cp.poseNodeId : '', ...Object.keys(workflowImages)].filter((id) => id && id !== 'none')
+      const selected = [recipe.portrait ? cp.portraitNodeId : '', recipe.costume ? cp.costumeNodeId : '', recipe.pose ? cp.poseNodeId : '',
+        ...Object.keys(workflowImages).filter(id=>!anglePlan.contract.reserved.includes(id)), ...anglePlan.matched.map(slot=>slot.id)].filter((id) => id && id !== 'none')
       const combinationError = validateReferenceCombinations(cp.workflowJson, selected)
       if (combinationError) { toast.error(combinationError); setShowAdvanced(true); return }
     }
@@ -553,27 +612,52 @@ function StudioPage() {
       requestAnimationFrame(() => referenceErrorsRef.current?.focus())
       return
     }
-    const issue = hold ? generationPreflight(apiConfig, recipe, prompt, batchCount, undefined, { requireKey: false }).issue : preflight.issue
+    const issue = hold ? generationPreflight(apiConfig, recipe, outgoingPrompt, batchCount, undefined, { requireKey: false }).issue : preflight.issue
     if (issue) { toast.error(t(issue)); return }
-    if (!useBatch) { void startGeneration(prompt); return }
+    if (maskedGuideMissing) { toast.error(t('引导图未随草稿保存，请重新选择后再生成。')); return }
+    if (!useBatch) { void startGeneration(outgoingPrompt); return }
     if (serial && !hold) { void startSerial(); return }
-    void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt, hold } })
+    void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt:outgoingPrompt, hold } })
   }
 
+  if (!privacyReady || !hydrated) return <p role="status">{t('正在读取本地隐私标签…')}</p>
+  if (safeMode && currentPrivate) return <div className="rounded-xl border p-5" role="status">
+    <p>{t('这份草稿含私密内容，请先解锁当前会话。')}</p>
+    <Button type="button" size="sm" className="mt-3" onClick={()=>requestUnlockNsfw()}>{t('解锁当前会话')}</Button>
+  </div>
   return (
     <>
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
+        <span>{t('当前草稿隐私')} · {currentPrivate?t('私密 · 仅本机'):t('未标记')}</span>
+        <Button type="button" variant="ghost" size="sm" onClick={()=>{
+          if (recipe.privateLocal && !window.confirm(t('移除本条手动私密标记？原素材上的私密标记仍然有效。'))) return
+          void setDraftPrivate(!recipe.privateLocal).catch(()=>toast.error(t('无法保存此隐私标签。')))
+        }}>{recipe.privateLocal?t('移除草稿私密标记'):t('标为私密草稿')}</Button>
+      </div>
+      {recipe.editBranch && <div className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm" role="status">
+        <span>{blockedEdit ? t('安全模式已隐藏此编辑分支的成片参考') : t('正在编辑成片分支；原成片不会改变。')}</span>
+        {!blockedEdit && INPAINT_TEMPLATES_ENABLED && maskedEdit?.template && <span className="rounded bg-muted px-2 py-1 text-xs">
+          {t(maskedEdit.template==='background'?'只换背景':'只改服装')} · {t('选区以外使用原图')}
+          {maskedEdit.targetColor && /^#[0-9a-f]{6}$/i.test(maskedEdit.targetColor) && <code className="ml-2">{maskedEdit.targetColor}</code>}
+        </span>}
+        {!blockedEdit && history.some(item => item.id === recipe.editBranch?.parentId) && <Button asChild size="sm" variant="outline"><Link to="/history" search={{ focus: recipe.editBranch.parentId }}>{t('查看原成片')}</Link></Button>}
+      </div>}
       {canUndoHistoryDraft && <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
-        <span>{t('当前草稿已从历史恢复')}</span>
+        <span>{recipe.editBranch ? t('可返回创建分支前的草稿') : t('当前草稿已从历史恢复')}</span>
         <Button type="button" variant="outline" size="sm" onClick={() => {
           if (window.confirm(t('撤销将恢复之前的草稿。当前草稿的改动将被替换，是否继续？'))) void undoHistoryDraft()
             .then(() => toast.success(t('已撤销配方恢复')))
             .catch((error) => toast.error(t(error instanceof Error ? error.message : '配方保存失败，请检查浏览器存储空间')))
-        }}>{t('撤销配方恢复')}</Button>
+        }}>{recipe.editBranch ? t('返回上一个草稿') : t('撤销配方恢复')}</Button>
       </div>}
       <PageHeader
         title={t('AI 角色合成台')}
         actions={<>
           <NamedDraftShelf />
+          <CreativeCardShelf />
+          <RunningHubAngleEdit provider={isRunningHubProvider(activeProvider) ? activeProvider : undefined}
+            keys={{ 'runninghub-cn': apiConfig.providers['runninghub-cn'].apiKey, 'runninghub-global': apiConfig.providers['runninghub-global'].apiKey }}
+            privateDraft={currentPrivate} disabled={batchControlsDisabled || hasQueuedBatch} />
           <Button variant="outline" size="sm" asChild><Link to="/history"><HistoryIcon />{t('历史记录')}</Link></Button>
           {activeProvider === 'comfyui' ? <ComfyConnectionStatus compact /> : <Button variant="outline" size="sm" asChild>
             <Link to="/settings">
@@ -615,7 +699,7 @@ function StudioPage() {
                     if (!slot) setSequencePicker(false)
                   }}
                   sequence={sequencePicker ? { count: poseSequence.length, add: addSequencePose } : undefined}
-                  canGenerate={!batchControlsDisabled && serialReady && !missingReferences.length && !preflight.issue && (!useBatch || !seedanceBatch.submissionPaused)}
+                  canGenerate={!batchControlsDisabled && serialReady && (maskedEdit || comfyProfileCanSubmit) && !missingReferences.length && !preflight.issue && (!useBatch || !seedanceBatch.submissionPaused)}
                   onGenerate={() => handleGenerate()} serial={serial} />
                 <Button
                   variant="outline"
@@ -871,6 +955,7 @@ function StudioPage() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="text-[10px] text-muted-foreground">{t('附图 #')}{idx + 1}</div>
+                        <ManualPrivacyTag kind="asset" id={img.id} />
                         <input
                           type="text"
                           value={img.name}
@@ -959,6 +1044,7 @@ function StudioPage() {
             <Field label={t('接口协议')}>
               <Select
                 value={activeProvider}
+                disabled={Boolean(maskedEdit)}
                 onValueChange={(v) => updateApiConfig({ activeProvider: v as ImageProviderId })}
               >
                 <SelectTrigger className="w-full">
@@ -974,7 +1060,31 @@ function StudioPage() {
               </Select>
             </Field>
 
-            {activeProvider === 'comfyui' ? (
+            {activeProvider === 'comfyui' && !maskedEdit && <div className="col-span-full"><ComfyProfileShelf /></div>}
+            {activeProvider === 'comfyui' && !maskedEdit && (
+              <Field label={t('工作流输入模式')}>
+                <Select value={comfyTextOnly ? 't2i' : 'i2i'} onValueChange={(mode) => {
+                  updateComfyUiParams({ inputMode: mode === 't2i' ? 't2i' : 'i2i' })
+                  setComfyCheck(null)
+                }}>
+                  <SelectTrigger className="w-full" aria-label={t('工作流输入模式')}><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="i2i">{t('图生图（需要参考图）')}</SelectItem>
+                    <SelectItem value="t2i">{t('纯文生图（不发送参考图）')}</SelectItem>
+                  </SelectContent>
+                </Select>
+                {comfyTextOnly && <p className="text-xs text-muted-foreground">{t('先导入不含图片节点的 API 工作流，选好提示词节点，再输入自己的提示词。已有参考图不会被自动删除。')}</p>}
+              </Field>
+            )}
+
+            {maskedEdit ? <Field label={t('局部修图模型')}><div className="text-sm">{RUNNINGHUB_MASK_MODEL_NAME}</div><p className="text-xs text-muted-foreground">{t('只调用所选地区的 AI 应用，不提交工作流。')}</p>
+                {maskedEdit.guideRequired && <div className="space-y-2">
+                  <p role="status" className={maskedGuideMissing ? 'text-xs text-destructive' : 'text-xs text-muted-foreground'}>{t(maskedGuideMissing?'引导图未随草稿保存，请重新选择后再生成。':'已加载引导图，点击生成才会上传。')}</p>
+                  {maskedGuideMissing && <label className="text-sm">{t('重新选择引导图（生成时上传）')}<Input type="file" accept="image/png,image/jpeg,image/webp"
+                    aria-label={t('重新选择引导图（生成时上传）')} disabled={isGenerating}
+                    onChange={e=>{const f=e.target.files?.[0]; e.target.value=''; if(f) void reattachMaskedGuide(f).catch(error=>toast.error(error.message))}} /></label>}
+                </div>}
+              </Field> : activeProvider === 'comfyui' ? (
               <Field label={t('工作流模板 (API 格式)')}>
                 <div className="space-y-2">
                   <Select
@@ -1187,7 +1297,7 @@ function StudioPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('不绑定')}</SelectItem>
-                      {parsedComfyNodes.imageNodes.map((n) => (
+                      {parsedComfyNodes.imageNodes.filter(n=>n.role!=='portrait_angle').map((n) => (
                         <SelectItem key={n.id} value={n.id} className="text-xs">
                           #{n.id} {n.title}
                         </SelectItem>
@@ -1206,7 +1316,7 @@ function StudioPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('不绑定')}</SelectItem>
-                      {parsedComfyNodes.imageNodes.map((n) => (
+                      {parsedComfyNodes.imageNodes.filter(n=>n.role!=='portrait_angle').map((n) => (
                         <SelectItem key={n.id} value={n.id} className="text-xs">
                           #{n.id} {n.title}
                         </SelectItem>
@@ -1225,7 +1335,7 @@ function StudioPage() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="none">{t('不绑定')}</SelectItem>
-                      {parsedComfyNodes.imageNodes.map((n) => (
+                      {parsedComfyNodes.imageNodes.filter(n=>n.role!=='portrait_angle').map((n) => (
                         <SelectItem key={n.id} value={n.id} className="text-xs">
                           #{n.id} {n.title}
                         </SelectItem>
@@ -1255,7 +1365,7 @@ function StudioPage() {
               </>
             )}
 
-            {activeProvider === 'comfyui' && showAdvanced && <WorkflowParameters onPreview={setZoomImageUrl} onUploadingChange={setUploadingSlot} />}
+            {activeProvider === 'comfyui' && !maskedEdit && showAdvanced && <WorkflowParameters onPreview={setZoomImageUrl} onUploadingChange={setUploadingSlot} />}
 
             {/* 展开的高级协议专属参数 */}
             {showAdvanced && (
@@ -1539,7 +1649,7 @@ function StudioPage() {
                         </SelectTrigger>
                         <SelectContent>
                           <SelectItem value="none">{t('不绑定')}</SelectItem>
-                          {parsedComfyNodes.imageNodes.map((n) => (
+                          {parsedComfyNodes.imageNodes.filter(n=>n.role!=='portrait_angle').map((n) => (
                             <SelectItem key={n.id} value={n.id} className="text-xs">
                               #{n.id} {n.title}
                             </SelectItem>
@@ -1631,7 +1741,19 @@ function StudioPage() {
               </div>
             }
           >
+            {apiConfig.styleCardNote !== undefined && <div className="rounded-lg border p-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <span>{t('已套用风格卡 · {style}',{style:t(STYLE_PRESETS[apiConfig.stylePreset]?.label || apiConfig.stylePreset)})}</span>
+                <Button type="button" variant="ghost" size="sm" onClick={()=>updateApiConfig({styleCardNote:undefined})}>{t('移除风格卡层')}</Button>
+              </div>
+              {outgoingPrompt!==prompt && <details><summary className="cursor-pointer">{t('预览风格补充')}</summary>
+                <p className="whitespace-pre-wrap break-words">{outgoingPrompt.slice(prompt.length).trim()}</p>
+              </details>}
+            </div>}
+            <ReferenceRoleEditor config={apiConfig} recipe={previewRecipe} prompt={outgoingPrompt} insert={insertReferenceRole} />
             <Textarea
+              ref={promptInput}
+              aria-label={t('提示词编辑器')}
               value={prompt}
               onChange={(e) => {
                 const text = e.target.value
@@ -1694,14 +1816,17 @@ function StudioPage() {
               {missingReferences.length > 0 && <p className="text-destructive">{t('待补参考图：{list}', { list: missingReferences.map((label) => t(label)).join(t('、')) })}</p>}
               {currentReferenceAnchor && <RequestReferenceList refs={currentReferenceAnchor.refs}
                 runningHub={isRunningHubProvider(activeProvider)} stitched={apiConfig.sendStitchedSheet} />}
+              <ReferenceGeometry refs={geometryRefs} config={apiConfig} recipe={previewRecipe} output={preflight.size} />
             </div>
+            <CharacterAnglePanel plan={anglePlan} disabled={batchControlsDisabled} onRemove={omitCharacterAngles} />
+            <ComfyTrialPanel prompt={outgoingPrompt} disabled={batchControlsDisabled || !!preflight.issue || missingReferences.length > 0} />
             {currentReferenceAnchor && customPrompt !== null && <ReferenceNumberWarning prompt={customPrompt}
               current={currentReferenceAnchor} anchor={validAnchor}
               acknowledge={() => setPromptAnchor({ ...currentReferenceAnchor, text: customPrompt })} />}
             <div className={useBatch ? 'grid gap-2 sm:grid-cols-[1fr_auto]' : ''}>
             <Button
               onClick={() => handleGenerate()}
-              disabled={batchControlsDisabled || !serialReady || (useBatch && seedanceBatch.submissionPaused)}
+              disabled={batchControlsDisabled || !serialReady || (!maskedEdit && !comfyProfileCanSubmit) || (Boolean(maskedEdit) && Boolean(preflight.issue)) || maskedGuideMissing || (useBatch && seedanceBatch.submissionPaused)}
               className="h-11 w-full text-sm font-semibold"
             >
               {(useBatch ? savingBatch || serialPlanning : isGenerating) ? (
@@ -1714,7 +1839,7 @@ function StudioPage() {
                   <SparklesIcon className="size-4" />
                   {serial ? t('开始循环 · {n} 轮', { n: effectiveRounds })
                     : useBatch && hasQueuedBatch ? t('追加生成 · {n} 张', { n: batchCount })
-                    : useBatch && batchCount > 1 ? t('生成 {n} 张', { n: batchCount }) : t('生成角色图')}
+                    : useBatch && batchCount > 1 ? t('生成 {n} 张', { n: batchCount }) : maskedEdit ? t('生成局部修图') : t('生成角色图')}
                 </>
               )}
             </Button>
@@ -1744,6 +1869,9 @@ function StudioPage() {
             {previewResult && !isGenerating && <div className="flex flex-wrap items-center gap-2">
               <Button className="min-h-11" variant="outline" onClick={() => setComparisonResult(previewResult)}>{t('对比参考')}</Button>
               <GalleryPublishButton item={previewResult} />
+              <ManualPrivacyTag kind="result" id={previewResult.id} inherited={outputIsPrivate(previewResult,privacyMarks) && !isMarked(privacyMarks,'result',previewResult.id)} />
+              <EditBranchButton item={previewResult} />
+              <LocalInpaintButton item={previewResult} />
             </div>}
             <div className="relative flex min-h-[340px] items-center justify-center overflow-hidden rounded-2xl bg-background p-4 sm:min-h-[460px]">
               {isGenerating ? (
@@ -1883,6 +2011,7 @@ function StudioPage() {
             onChange={(e) =>
               updateComfyUiParams({
                 workflowPreset: 'custom',
+                inputMode: 'i2i',
                 workflowJson: e.target.value,
               })
             }

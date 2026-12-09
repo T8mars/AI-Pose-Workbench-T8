@@ -1,9 +1,10 @@
 import type { ApiConfig, GenerationHistoryItem, ImageProviderId, RecipeState, SeedanceParams } from '@/types/gallery'
-import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
+import { recipeHasRestrictedReference } from './generationPrivacy'
 import { isRunningHubProvider, RUNNINGHUB_APPS } from './runningHubEndpoints'
 import { poseImagePath, referenceImageUrl } from './recipeImages'
 import { workflowIdentity } from './comfyWorkflowParameters'
 import { seedanceModel } from '@/services/seedanceModels'
+import { STYLE_CARD_NOTE_LIMIT } from './stylePresets'
 
 export const DRAFT_PROMPT_KEY = 'pose_atlas_draft_prompt_v1'
 export const DRAFT_OPTIONS_KEY = 'pose_atlas_draft_options_v1'
@@ -12,7 +13,7 @@ export const DRAFT_UNDO_KEY = 'pose_atlas_draft_undo_v1'
 type ModelChoice = Pick<ApiConfig['providers'][ImageProviderId], 'model' | 'customModel'>
 type ComfyEditorOptions = Pick<ApiConfig['comfyuiParams'],
   'promptNodeId' | 'portraitNodeId' | 'costumeNodeId' | 'poseNodeId' | 'stitchedNodeId' |
-  'randomizeSeed' | 'timeoutSec' | 'parameterOverrides'> & { workflowId: string }
+  'inputMode' | 'randomizeSeed' | 'timeoutSec' | 'parameterOverrides'> & { workflowId: string }
 interface EditorParameters {
   gpt?: ApiConfig['gptParams']
   gemini?: ApiConfig['geminiParams']
@@ -24,6 +25,7 @@ interface EditorParameters {
 export interface DraftOptions {
   activeProvider: ImageProviderId
   stylePreset: string
+  styleCardNote?: string
   sendStitchedSheet: boolean
   models: Partial<Record<ImageProviderId, ModelChoice>>
   seedance: Record<string, SeedanceParams | undefined>
@@ -34,6 +36,8 @@ export interface StudioDraft {
   recipe: RecipeState
   prompt: string | null
   options: DraftOptions
+  /** Private, one-level undo only. Never included in a portable draft. */
+  previousComfyProfile?: ApiConfig['comfyuiParams']
 }
 const seedanceKeys = ['resolution', 'ratio', 'format', 'quality', 'width', 'height', 'size', 'background', 'watermark', 'seed', 'negativePrompt', 'promptExtend', 'promptExtendMode'] as const
 
@@ -60,11 +64,11 @@ export function editorOptions(config: ApiConfig, full = false): DraftOptions {
     pixai: { aspectRatio: pix.aspectRatio, size: pix.size, mode: pix.mode, negativePrompt: pix.negativePrompt, seed: pix.seed },
     qwen: { size: q.size, promptExtend: q.promptExtend, watermark: q.watermark, negativePrompt: q.negativePrompt, n: q.n },
     doubao: { size: d.size, sequentialImageGeneration: d.sequentialImageGeneration, watermark: d.watermark, responseFormat: d.responseFormat },
-    comfyui: { workflowId: workflowIdentity(c.workflowJson), promptNodeId: c.promptNodeId, portraitNodeId: c.portraitNodeId,
+    comfyui: { workflowId: workflowIdentity(c.workflowJson), inputMode: c.inputMode, promptNodeId: c.promptNodeId, portraitNodeId: c.portraitNodeId,
       costumeNodeId: c.costumeNodeId, poseNodeId: c.poseNodeId, stitchedNodeId: c.stitchedNodeId, randomizeSeed: c.randomizeSeed,
       timeoutSec: c.timeoutSec, parameterOverrides: c.parameterOverrides },
   }) : undefined
-  return { parameters, activeProvider: config.activeProvider, stylePreset: config.stylePreset, sendStitchedSheet: config.sendStitchedSheet, models, seedance }
+  return { parameters, activeProvider: config.activeProvider, stylePreset: config.stylePreset, styleCardNote:config.styleCardNote, sendStitchedSheet: config.sendStitchedSheet, models, seedance }
 }
 
 /** Editor state only. Never take keys, URLs, proxy settings or workflow JSON from a history item. */
@@ -92,6 +96,7 @@ export function withEditorOptions(config: ApiConfig, options: DraftOptions): Api
     comfyuiParams: workflowId && workflowId === workflowIdentity(config.comfyuiParams.workflowJson)
       ? { ...config.comfyuiParams, ...workflowOptions } : config.comfyuiParams,
     stylePreset: typeof options.stylePreset === 'string' ? options.stylePreset : config.stylePreset,
+    styleCardNote: typeof options.styleCardNote==='string' && options.styleCardNote.length<=STYLE_CARD_NOTE_LIMIT ? options.styleCardNote : undefined,
     sendStitchedSheet: typeof options.sendStitchedSheet === 'boolean' ? options.sendStitchedSheet : config.sendStitchedSheet,
     seedanceParams: options.oneProvider ? { ...config.seedanceParams, ...nextSeedance } : nextSeedance,
   }
@@ -106,20 +111,22 @@ export function historyDraft(item: GenerationHistoryItem, config: ApiConfig, saf
   if (!choice || (provider === 'seedance' ? !seedanceModel(choice.model) : choice.model !== RUNNINGHUB_APPS[provider].appId)) {
     throw new Error('历史模型已不可用；未替换当前草稿。')
   }
-  if (safeMode && ((snap.recipe.costume && isNsfwCostume(snap.recipe.costume)) || (snap.recipe.pose && isNsfwPose(snap.recipe.pose)))) {
+  if (safeMode && recipeHasRestrictedReference(snap.recipe)) {
     throw new Error('历史配方含被安全模式隐藏的素材；未替换当前草稿。')
   }
-  const recipe: RecipeState = structuredClone({ portrait: snap.recipe.portrait ?? null, costume: snap.recipe.costume ?? null, pose: snap.recipe.pose ?? null, extraImages: snap.recipe.extraImages ?? [] })
+  const recipe: RecipeState = structuredClone({ portrait: snap.recipe.portrait ?? null, costume: snap.recipe.costume ?? null, pose: snap.recipe.pose ?? null, extraImages: snap.recipe.extraImages ?? [], privateLocal: snap.recipe.privateLocal, editBranch: snap.recipe.editBranch })
   const options = editorOptions(config)
   options.activeProvider = provider
   options.stylePreset = snap.settings.stylePreset
+  // The history prompt already includes the applied style layer as submitted.
+  options.styleCardNote = undefined
   options.sendStitchedSheet = snap.settings.sendStitchedSheet
   options.models[provider] = { model: choice.model, customModel: choice.customModel || '' }
   if (provider === 'seedance') options.seedance[choice.model] = copySeedance(snap.settings.seedanceParams?.[choice.model])
   return { recipe, options, prompt: snap.prompt }
 }
 
-export async function validateDraftImages(recipe: RecipeState, read: typeof fetch = (input, init) => fetch(input, init)) {
+export async function validateDraftImages(recipe: RecipeState, read: typeof fetch = (input, init) => fetch(input, init), strictLocal=false) {
   const refs: [string, string | undefined][] = []
   if (recipe.portrait) refs.push(['人像', recipe.portrait.原图 || recipe.portrait.缩略图])
   if (recipe.costume) refs.push(['服装', recipe.costume.预览图 || recipe.costume.原图 || recipe.costume.缩略图])
@@ -130,9 +137,9 @@ export async function validateDraftImages(recipe: RecipeState, read: typeof fetc
     if (!value || value.startsWith('blob:') || value.startsWith('//')) return label
     if (/^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z\d+/]/i.test(value)) return null
     const url = referenceImageUrl(value)
-    if (!/^\/(?:img|thumbs|assets)\//.test(url) && !/^https:\/\/[^/@]+(?:\/|$)/i.test(url)) return label
+    if (!/^\/(?:img|thumbs|assets)\//.test(url) && (strictLocal || !/^https:\/\/[^/@]+(?:\/|$)/i.test(url))) return label
     try {
-      const res = await read(url, { method: 'HEAD', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(5000) })
+      const res = await read(url, { method: 'HEAD', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(5000), ...(strictLocal?{redirect:'error'} as const:{}) })
       return res.ok && res.headers.get('content-type')?.startsWith('image/') ? null : label
     } catch { return label }
   }))
