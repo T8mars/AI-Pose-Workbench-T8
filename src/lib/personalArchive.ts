@@ -3,7 +3,7 @@ import { assetIsPrivate,isMarked,recipeIsPrivate,type PrivacyMarks } from './man
 import { frozenMetadata, readFrozen, type FrozenKind } from '@/lib/frozenPose'
 import { rasterImageMime, blobToDataUrl } from '@/lib/imageFiles'
 import { customReference, type ReferenceItems, type ReferenceKind } from '@/lib/recipeImages'
-import type { NamedDraft } from '@/lib/namedDrafts'
+import { DRAFT_NAME_LIMIT, normalizeDraftName, sameDraftName, type NamedDraft } from '@/lib/namedDrafts'
 import type { DraftOptions } from '@/lib/studioDraft'
 import { selectCostumeView } from '@/lib/costumeSources'
 import type { CostumeItem, PoseItem, RecipeState } from '@/types/gallery'
@@ -73,7 +73,7 @@ const flags = {
   pixai: ['aspectRatio','size','mode','negativePrompt','seed'],
   qwen: ['size','promptExtend','watermark','negativePrompt','n'],
   doubao: ['size','sequentialImageGeneration','watermark','responseFormat'],
-  comfyui: ['workflowId','promptNodeId','portraitNodeId','costumeNodeId','poseNodeId','stitchedNodeId','randomizeSeed','timeoutSec'],
+  comfyui: ['workflowId','inputMode','promptNodeId','portraitNodeId','costumeNodeId','poseNodeId','stitchedNodeId','randomizeSeed','timeoutSec'],
 }
 const seedanceKeys = ['resolution','ratio','format','quality','width','height','size','background','watermark','seed','negativePrompt','promptExtend','promptExtendMode']
 function editorFieldsMatch(provider: string, group: Record<string, string | number | boolean>) {
@@ -98,7 +98,9 @@ function cleanOptions(input: Partial<DraftOptions>): DraftOptions {
   const fields = Object.hasOwn(flags, activeProvider) ? flags[activeProvider as keyof typeof flags] : []
   const group = simpleFields(params?.[activeProvider], fields)
   // A complete set from the known editor schema only; / settings and workflow JSON are not portable.
-  const optionalParameters = ['negativePrompt', 'seed']
+  // Older personal archives had no mode. Keep their node settings usable.
+  if (group.inputMode !== 't2i' && group.inputMode !== 'i2i') delete group.inputMode
+  const optionalParameters = ['negativePrompt', 'seed', 'inputMode']
   const parameters = fields.length && fields.filter(key => !optionalParameters.includes(key)).every(key => Object.hasOwn(group, key))
     && editorFieldsMatch(activeProvider, group) ? { [activeProvider]: group } as DraftOptions['parameters'] : undefined
   const seedance = activeProvider === 'seedance' && idPattern.test(model)
@@ -188,13 +190,16 @@ function readRef(input: unknown): Ref | null {
     ...(ref.view && { view: cleanId(ref.view) }) }
 }
 
-export async function readPersonalZip(blob: Blob): Promise<PersonalArchive> {
+export async function readPersonalZip(blob: Blob, signal?: AbortSignal): Promise<PersonalArchive> {
+  signal?.throwIfAborted()
   if (blob.size < 22 || blob.size > MAX_ARCHIVE) throw new Error('Invalid archive size')
   const { unzipSync } = await import('fflate')
   const seen = new Set<string>()
   let total = 0
   let rejected = false
-  const files = unzipSync(new Uint8Array(await blob.arrayBuffer()), { filter(entry) {
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  signal?.throwIfAborted()
+  const files = unzipSync(bytes, { filter(entry) {
     const limit = entry.name === 'manifest.json' ? MAX_MANIFEST : /^media\/[a-f0-9]{64}$/.test(entry.name) ? MAX_IMAGE : 0
     if (!limit || entry.originalSize <= 0 || entry.originalSize > limit ||
         seen.has(entry.name) || seen.size >= MAX_ASSETS + 1 || (total += entry.originalSize) > MAX_ARCHIVE + MAX_MANIFEST) {
@@ -213,6 +218,7 @@ export async function readPersonalZip(blob: Blob): Promise<PersonalArchive> {
   const normalized = new Map<string, { data: string; width: number; height: number; bytes: number }>()
   const assets = new Map<string, Reference>()
   for (const a of input.assets) {
+    signal?.throwIfAborted()
     const kind = a?.kind
     if (!PERSONAL_KINDS.includes(kind) || !digestPattern.test(a.sha256)) throw new Error('Invalid personal asset')
     const id = cleanId(a.id), name = cleanLabel(a.name)
@@ -263,6 +269,13 @@ export type PersonalImportPlan = {
   omitted: number
 }
 
+function sameReference(kind: ReferenceKind, current: Reference, incoming: Reference) {
+  if (current.原图 !== incoming.原图) return false
+  if (kind !== 'pose') return true
+  const a = frozenMetadata(current as PoseItem), b = frozenMetadata(incoming as PoseItem)
+  return a?.kind === b?.kind && a?.angle === b?.angle
+}
+
 export function planPersonalImport(current: PersonalData, archive: PersonalArchive, catalogue: PersonalCatalog, keepEmpty = false): PersonalImportPlan {
   const result = { portrait: [...current.portrait], costume: [...current.costume], pose: [...current.pose], drafts: [...current.drafts] }
   const out = { result, added: 0, drafts: 0, duplicates: 0, conflicts: 0, missingRefs: 0, omitted: archive.manifest.omissions }
@@ -272,7 +285,7 @@ export function planPersonalImport(current: PersonalData, archive: PersonalArchi
     const table = result[a.kind] as Reference[]
     const same = table.find(item => item.id === a.id)
     if (same) {
-      if (same.原图 === row.原图) out.duplicates++
+      if (sameReference(a.kind, same, row)) out.duplicates++
       else out.conflicts++
       continue
     }
@@ -281,7 +294,9 @@ export function planPersonalImport(current: PersonalData, archive: PersonalArchi
   }
   let draftBytes = result.drafts.reduce((sum, d) => sum + d.bytes, 0)
   for (const d of archive.manifest.drafts) {
-    if (result.drafts.length >= MAX_DRAFTS || result.drafts.some(row => row.id === d.id || row.name.normalize('NFKC').trim().toLowerCase() === d.name.normalize('NFKC').trim().toLowerCase())) {
+    const name = normalizeDraftName(d.name)
+    if (!name || Array.from(name).length > DRAFT_NAME_LIMIT || result.drafts.length >= MAX_DRAFTS ||
+        result.drafts.some(row => row.id === d.id || sameDraftName(row.name, name))) {
       out.conflicts++
       continue
     }
@@ -293,7 +308,7 @@ export function planPersonalImport(current: PersonalData, archive: PersonalArchi
       if (ref.type === 'personal') {
         const existing = result[kind].find(item => item.id === ref.id)
         const imported = archive.items.get(assetKey(kind, ref.id))
-        if (!existing || !imported || existing.原图 !== imported.原图) { missing++; continue }
+        if (!existing || !imported || !sameReference(kind, existing, imported)) { missing++; continue }
         if (kind === 'pose') recipe.pose = { ...existing as PoseItem, useDepth: false }
         else if (kind === 'costume') recipe.costume = existing as CostumeItem
         else recipe.portrait = existing as ReferenceItems['portrait']
@@ -314,7 +329,7 @@ export function planPersonalImport(current: PersonalData, archive: PersonalArchi
     const bytes = new TextEncoder().encode(JSON.stringify(draft)).length
     if (bytes > MAX_DRAFT || draftBytes + bytes > MAX_DRAFT_TOTAL) { out.conflicts++; continue }
     draftBytes += bytes
-    result.drafts.push({ id: d.id, name: d.name, revision: 1, updatedAt: d.timestamp, bytes, draft })
+    result.drafts.push({ id: d.id, name, revision: 1, updatedAt: d.timestamp, bytes, draft })
     out.drafts++
   }
   return out

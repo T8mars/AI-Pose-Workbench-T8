@@ -3,7 +3,7 @@ import { Box } from 'lucide-react'
 import { useBlocker } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { useStudio } from '@/store/studioStore'
-import { knownPoseModel, persistScene, reopenScene, type Output, type ScenePose, type Rig, type PoseCapabilities, type SupportPreset } from '@/lib/pose3dSession'
+import { discardUnusedPoseScene, knownPoseModel, persistScene, reopenScene, type Output, type ScenePose, type Rig, type PoseCapabilities, type SupportPreset } from '@/lib/pose3dSession'
 import { Pose3DSupportPanel } from './Pose3DSupportPanel'
 import { Pose3DProjectPanel, downloadLocalBlob } from './Pose3DProjectPanel'
 import { exportPoseProject, inspectPoseProject, MAX_POSE_MODEL, MAX_POSE_PROJECT, poseProjectFilename, poseSha, type PoseProject } from '@/lib/pose3dProject'
@@ -48,7 +48,7 @@ export function Pose3DEntry({initial,label}:{initial?:PoseItem|null;label?:strin
  {open&&<Editor initial={item} leave={leave} use={setPose}/>}</>
 }
 
-function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>void;use:(x:PoseItem)=>void}){
+function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;leave:()=>void;use:(x:PoseItem)=>void|false}){
  const dialog=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null),file=useRef<HTMLInputElement>(null)
  const safeButton=useRef<HTMLButtonElement>(null),priorFocus=useRef<HTMLElement|null>(null)
  const rig=useRef<Rig|null>(null),engine=useRef<Engine|null>(null),model=useRef<Blob|null>(null)
@@ -64,7 +64,7 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  const [xray,setXray]=useState(false),[group,setGroup]=useState('常用'),[pending,setPending]=useState<Pending|null>(null),[preview,setPreview]=useState<PoseCaptureBundle|null>(null)
  const [outputSettings,setOutputSettings]=useState<PoseOutputSettings>(()=>poseOutputOptions(undefined))
  const [projectReview,setProjectReview]=useState<ReviewedProject|null>(null)
- const dirty=useRef(false),active=useRef(true),lost=useRef(false)
+ const dirty=useRef(false),active=useRef(true),lost=useRef(false),selectedJoint=useRef('')
  useBlocker({shouldBlockFn:()=>{if(!dirty.current)return false;say('有尚未保存的修改。请先保存，或关闭摆姿台并选择放弃修改。');return true},enableBeforeUnload:false})
  const bump=()=>{refresh(i=>i+1);setPreview(null)}
  const record=(s:ScenePose)=>{const h=history.current;h.back.push(s);if(h.back.length>36)h.back.shift();h.forward=[];dirty.current=true;bump()}
@@ -92,17 +92,23 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
   setXray(false);setSource(result.kind);setCanPose(result.supported)
   setCaps(result.capabilities??(blob?NO_CAPS:{calibrated:true,hand:{l:true,r:true}}));setDetail(result.detail||'')
   setReady(true);if(!result.supported)setOutput(o=>o==='skeleton'?'model':o)
-  setOutputSettings(poseOutputOptions(s?.outputSettings));setPreview(null);dirty.current=false
+  selectedJoint.current=sel
+  setOutputSettings(poseOutputOptions(s?.outputSettings));bump();dirty.current=false
  }
  const first=useRef(initial)
  useEffect(()=>{let stale=false;active.current=true;lost.current=false;const dlg=dialog.current!;dlg.showModal()
   const unload=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}}
   window.addEventListener('beforeunload',unload)
-  void (async()=>{try{const lib:Engine=await import(/* @vite-ignore */ moduleUrl);if(stale)return;engine.current=lib
+  // Public modules must stay native imports in both Vite dev and packaged builds.
+  void (async()=>{try{const nativeUrl=new URL(moduleUrl,window.location.href).href
+   const lib:Engine=await import(/* @vite-ignore */ nativeUrl);if(stale)return;engine.current=lib
    const r=await lib.createRig(canvas.current!,(k,v)=>{
     if(stale)return
     if(k==='begin'&&rig.current)record(rig.current.pose())
-    if(k==='select'){setPart(v);setGroup(g=>inGroup(v,g)?g:'全部')}
+    if(k==='select'){
+     if(selectedJoint.current!==v)dirty.current=true
+     selectedJoint.current=v;setPart(v);setGroup(g=>inGroup(v,g)?g:'全部')
+    }
     if(k==='status'||k==='lost')say(v)
     if(k==='lost'){lost.current=true;setReady(false);setSource('图形环境已中断');setPreview(null)}
    })
@@ -248,14 +254,22 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
    }
    if(cropped.length&&!window.confirm(cropped.join('、')+'有裁切，确定按这个画面保存吗？'))return
    const rows=await persistScene({...r.pose(),outputSettings},model.current,title,output,shots,action!=='use')
+   if(action==='use'&&(!active.current||applyPose(rows[0])===false)){
+    await discardUnusedPoseScene(rows[0].pose3dSceneId!)
+    if(active.current)say('已取消替换，原姿势未改动。可继续编辑或存为我的姿势。')
+    return
+   }
    if(!active.current)return
-   if(action==='use')use(rows[0])
    dirty.current=false
    toast.success(action==='use'?'已替换姿势参考，未提交生成':action==='five'?'五张参考已保存到自定义姿势':'已保存到自定义姿势');leave()
   }catch(e){if(active.current)say('未保存：'+why(e))}finally{if(active.current)setBusy(false)}
  }
  const r=rig.current,st=ready&&r?r.pose():null,side=part.endsWith('_l')?'l':'r'
- const select=(n:string)=>{r?.select(n);setPart(n)}
+ const select=(n:string)=>{setPreview(null);r?.select(n);setPart(n)}
+ function changeMode(next:'pose'|'camera'){
+  if(next!==mode)dirty.current=true
+  r?.mode(next);setMode(next);setPreview(null)
+ }
  const setGrouping=(g:string)=>{setGroup(g);if(!inGroup(part,g)){const wrist=g==='左手'?'hand_l':g==='右手'?'hand_r':'';const n=keys.includes(wrist)?wrist:keys.find(k=>inGroup(k,g));if(n)select(n)}}
  const selOutput=(o:Output)=>{if(o!==output){setOutput(o);dirty.current=true}}
  const setFrame=(frame:PoseFrameId)=>{setOutputSettings(previous=>({...previous,frame}));setPreview(null);dirty.current=true}
@@ -265,14 +279,23 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  const label=(n:string)=>n==='Root'?'整体根（Root）':engine.current?.label(n)||n
  const btn=(title:string,f:()=>void,selected?:boolean)=><button key={title} type="button" onClick={f} aria-pressed={selected} className={selected?'on':''}>{title}</button>
  const nudge=(i:number,fine=small)=>edit(x=>{const a=(fine ? .005 : .03)*([1,3,5].includes(i)?-1:1);x.move(part,i<2?a:0,i===2||i===3?a:0,i>=4?a:0)})
+ function dismissProjectReview(){
+  setProjectReview(null);say('已关闭工程预览，当前场景未改动。')
+  canvas.current?.focus({preventScroll:true})
+ }
+ function escape(){
+  if(pending){continueEditing();return}
+  if(busy&&ready)return
+  if(projectReview){dismissProjectReview();return}
+  if(preview){setPreview(null);canvas.current?.focus();return}
+  if(r?.cancel()){hist();return}
+  requestAction({type:'close'})
+ }
  function onKeys(e:ReactKey<HTMLDialogElement>){
   if(e.nativeEvent.isComposing||e.key==='Process')return
   if(e.key==='Escape'){
    e.preventDefault();e.stopPropagation()
-   if(pending){continueEditing();return}
-   if(preview){setPreview(null);canvas.current?.focus();return}
-   if(r?.cancel()){hist();return}
-   requestAction({type:'close'});return
+   escape();return
   }
   if(!ready||busy||pending)return
   if(e.target instanceof HTMLElement&&e.target.closest('input,textarea,select,[contenteditable=true]'))return
@@ -289,7 +312,7 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  const q=presetSearch.trim().toLowerCase()
  const visiblePresets=presets.filter(p=>(presetGroup==='全部'||p.group===presetGroup)&&(!q||[p.name,p.tags,p.group].join(' ').toLowerCase().includes(q)))
  const nextPreset=visiblePresets.find(p=>p.id===presetId)??visiblePresets[0]
- return <dialog ref={dialog} aria-labelledby="p3d-title" className="p3d" onCancel={e=>{e.preventDefault();if(pending)continueEditing();else if(preview)setPreview(null);else if(r?.cancel())hist();else requestAction({type:'close'})}} onKeyDown={onKeys}>
+ return <dialog ref={dialog} aria-labelledby="p3d-title" className="p3d" onCancel={e=>{e.preventDefault();escape()}} onKeyDown={onKeys}>
  <header><div><h2 id="p3d-title">3D 摆姿台</h2><small>{source}</small></div><button type="button" aria-label="关闭摆姿台" disabled={!!pending||busy&&ready} onClick={()=>requestAction({type:'close'})}>关闭</button></header>
  <div className="p3d-main" inert={!!pending}><div className="p3d-stage"><canvas ref={canvas} tabIndex={ready?0:-1} aria-label="3D 人体编辑视口" aria-describedby="p3d-hint" style={{pointerEvents:ready&&!busy?'auto':'none'}}/>{
  preview&&previewUrl&&<div className="p3d-preview">
@@ -312,11 +335,11 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  <Pose3DProjectPanel key={st?.source??'unready'} busy={busy} enabled={ready} importEnabled={!!r&&!lost.current} external={!!model.current}
   review={projectReview?.archive??null} canLocate={!!projectReview?.needsModel} onChoose={f=>void inspectProject(f)} onExport={include=>void saveProject(include)}
   onOpen={()=>{if(projectReview&&!projectReview.needsModel)requestAction({type:'project',review:projectReview})}}
-  onLocate={f=>void locateProjectModel(f)} onDismiss={()=>setProjectReview(null)}/>
+  onLocate={f=>void locateProjectModel(f)} onDismiss={dismissProjectReview}/>
  {initial?.pose3dSceneId&&<p className="p3d-detail">原图保留。存为我的姿势会新增副本；只有“使用此姿势”才替换合成台姿势槽。</p>}
  <fieldset disabled={busy||!ready}><legend>视角</legend><div className="p3d-row">
- {canPose&&btn('摆姿',()=>{r?.mode('pose');setMode('pose');setPreview(null)},mode==='pose')}
- {btn('观察镜头',()=>{r?.mode('camera');setMode('camera');setPreview(null)},mode==='camera')}</div>
+ {canPose&&btn('摆姿',()=>changeMode('pose'),mode==='pose')}
+ {btn('观察镜头',()=>changeMode('camera'),mode==='camera')}</div>
  <div className="p3d-row">{views.map(v=>btn(v,()=>{r?.view(v);setPreview(null)}))}</div>{btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
  {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine.current?.supportPresets??[]}/>}
  {canPose&&<><fieldset disabled={!ready||busy}><legend>姿势预设</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
@@ -330,8 +353,8 @@ function Editor({initial,leave,use}:{initial:PoseItem|null|undefined;leave:()=>v
  <div className="p3d-row"><select aria-label="关节分组" value={group} onChange={e=>setGrouping(e.target.value)}>{activeGroups.map(n=><option key={n}>{n}</option>)}</select>
  <select aria-label="选择关节" value={part} onChange={e=>select(e.target.value)}>{keys.filter(n=>inGroup(n,group)).map(n=><option key={n} value={n}>{label(n)}</option>)}</select></div>
  <div className="p3d-row" role="group" aria-label="鼠标操作">
-  {btn('移动关节',()=>{setDragTool('move');r?.mode('pose');setMode('pose')},mode==='pose'&&dragTool==='move')}
-  {btn('旋转关节',()=>{setDragTool('rotate');r?.mode('pose');setMode('pose')},mode==='pose'&&dragTool==='rotate')}
+  {btn('移动关节',()=>{setDragTool('move');changeMode('pose')},mode==='pose'&&dragTool==='move')}
+  {btn('旋转关节',()=>{setDragTool('rotate');changeMode('pose')},mode==='pose'&&dragTool==='rotate')}
  </div>
  {dragTool==='rotate'&&mode==='pose'&&<label>旋转方式 <select aria-label="鼠标旋转轴" value={dragAxis} onChange={e=>setDragAxis(e.target.value as typeof dragAxis)}>
   <option value="free">自由转动（横拖 / 竖拖）</option><option value="x">X · 俯仰（竖拖）</option><option value="y">Y · 转向（横拖）</option><option value="z">Z · 侧倾（横拖）</option>

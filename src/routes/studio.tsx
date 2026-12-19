@@ -1,3 +1,5 @@
+import { PoseIdentityGuard } from '@/components/studio/PoseIdentityGuard'
+import { PhotoDirector, SlotLock } from '@/components/studio/PhotoDirector'
 import { ComfyTrialPanel } from '@/components/studio/ComfyTrialPanel'
 import { frozenLabel } from '@/lib/frozenPose'
 import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
@@ -15,7 +17,7 @@ import { seedanceReferences } from '@/services/seedance'
 import { seedanceModel } from '@/services/seedanceModels'
 import { generationPreflight } from '@/lib/generationPreflight'
 import { independentReferences, type ReferenceAnchor } from '@/lib/requestReferences'
-import { channelReferencePlan, projectReferenceRoles, referenceRoleToken } from '@/lib/referenceRoles'
+import { channelReferencePlan, projectReferenceRoles, insertReferenceToken } from '@/lib/referenceRoles'
 import { ReferenceGeometry, ReferenceRoleEditor } from '@/components/studio/ReferenceRoleEditor'
 import type { ReferenceKind } from '@/lib/recipeImages'
 import { ReferenceNumberWarning, RequestReferenceList } from '@/components/studio/RequestReferenceList'
@@ -144,6 +146,7 @@ function StudioPage() {
     toggleRecipePoseDepth,
     addExtraImage,
     removeExtraImage,
+    moveExtraImage,
     updateExtraImageName,
     updateApiConfig,
     updateProviderConfig,
@@ -155,7 +158,7 @@ function StudioPage() {
     updateDoubaoParams,
     updateComfyUiParams,
     omitCharacterAngles,
-    randomizeRecipe,
+    photoLocks, randomizeRecipe,
     randomizeSlot,
   } = useStudio()
   const [comparisonResult, setComparisonResult] = useState<GenerationHistoryItem | null>(null)
@@ -179,7 +182,9 @@ function StudioPage() {
   const comfyFileInputRef = useRef<HTMLInputElement | null>(null)
   const slotInputRef = useRef<HTMLInputElement | null>(null)
   const uploadSlotRef = useRef<'portrait' | 'costume' | 'pose'>('portrait')
-  const [uploadingSlot, setUploadingSlot] = useState<string | null>(null)
+  const [uploadingMain, setUploadingSlot] = useState<string | null>(null)
+  const [uploadingExtras, setUploadingExtras] = useState(false)
+  const uploadingSlot = uploadingExtras ? 'extra' : uploadingMain
   const [randomizingSlot, setRandomizingSlot] = useState<ReferenceSlot | null>(null)
   const [randomScopes, setRandomScopes] = useState<Record<ReferenceSlot, RandomScope>>({ portrait: 'similar', costume: 'similar', pose: 'similar' })
   const costumeViews = recipe.costume?.views?.filter((view) => view.原图 && view.缩略图) || []
@@ -187,6 +192,12 @@ function StudioPage() {
   const referenceErrorsRef = useRef<HTMLDivElement | null>(null)
 
   const activeProvider = apiConfig.activeProvider
+  // Ignore late FileReader callbacks after switching recipes, channels or pages.
+  const readContext = useRef<object | null>(null)
+  useEffect(() => {
+    readContext.current = {}
+    return () => { readContext.current = null }
+  }, [recipe, activeProvider])
   const maskedEdit = recipe.editBranch?.target === 'mask' ? recipe.editBranch : undefined
   const maskedGuideMissing = Boolean(maskedEdit?.guideRequired && !maskedGuideReady)
   const useBatch = !maskedEdit && isBatchProvider(activeProvider)
@@ -220,15 +231,20 @@ function StudioPage() {
   const withStyle = (text:string) => styleCardPrompt(text,apiConfig.stylePreset,apiConfig.styleCardNote,customPrompt!==null)
   const outgoingPrompt = withStyle(prompt)
   const promptInput = useRef<HTMLTextAreaElement>(null)
+  function updateEditorText(text: string) {
+    const anchor = validAnchor ?? currentReferenceAnchor
+    setPromptAnchor(anchor ? { ...anchor, text } : undefined)
+    setCustomPrompt(text)
+  }
   function insertReferenceRole(role: ReferenceKind) {
     const input = promptInput.current
     const start = Math.min(input?.selectionStart ?? prompt.length, prompt.length)
     const end = Math.min(input?.selectionEnd ?? start, prompt.length)
-    const token = referenceRoleToken(role)
-    setCustomPrompt(prompt.slice(0,start) + token + prompt.slice(end))
+    const { text, caret } = insertReferenceToken(prompt, role, start, end)
+    updateEditorText(text)
     requestAnimationFrame(() => {
       promptInput.current?.focus()
-      promptInput.current?.setSelectionRange(start + token.length, start + token.length)
+      promptInput.current?.setSelectionRange(caret, caret)
     })
   }
   const [promptAnchor, setPromptAnchor] = useState<(ReferenceAnchor & { text: string }) | undefined>()
@@ -377,12 +393,17 @@ function StudioPage() {
       toast.error(t('请选择图片文件'))
       return
     }
+    const context = readContext.current
     setUploadingSlot(slot)
     try {
       const url = await fileToDataUrl(file)
       const image = new Image()
       image.src = url
       await image.decode()
+      if (context !== readContext.current) {
+        if (readContext.current) toast.error(t('配方或渠道已切换，请重新上传图片。'))
+        return
+      }
       const name = file.name.replace(/\.[^.]+$/, '') || '上传图片'
       const items = uploadedReferences(name, url, image.width, image.height, file.size)
       if (slot === 'portrait') setPortrait(items.portrait)
@@ -403,6 +424,7 @@ function StudioPage() {
 
   const blockedEdit = Boolean(safeMode && recipe.editBranch?.restricted)
   const extraImages = (recipe.extraImages || []).filter(image => !blockedEdit || image.id !== recipe.editBranch?.referenceId)
+  const canOrderExtras = extraImages.length > 1 && !recipe.editBranch && !extraImages.some(image => image.role)
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
   const cp = apiConfig.comfyuiParams
@@ -427,17 +449,29 @@ function StudioPage() {
 
 
   const processFiles = async (files: File[]) => {
+    if (!files.length) return
+    if (uploadingSlot !== null) { toast.error(t('图片处理中，请稍后再添加。')); return }
     if (activeProvider === 'pixai') { toast.error(t('PixAI 仅支持三张独立参考图，请使用各槽位的上传按钮')); return }
-    const imgFiles = files.filter((f) => f.type.startsWith('image/'))
-    if (!imgFiles.length) return
+    const context = readContext.current
+    const loaded: { name: string; url: string }[] = []
+    setUploadingExtras(true)
     try {
-      for (const file of imgFiles) {
-        const dataUrl = await fileToDataUrl(file)
-        const baseName = file.name.replace(/\.[^.]+$/, '').slice(0, 16)
-        addExtraImage({ name: baseName || '附加图', url: dataUrl })
+      for (const file of files) {
+        if (file.type && !file.type.startsWith('image/')) continue
+        try {
+          const url = await fileToDataUrl(file)
+          const name = file.name.replace(/\.[^.]+$/, '').slice(0, 16)
+          loaded.push({ name: name || '附加图', url })
+        } catch { /* A bad image must not suppress later files. */ }
+        if (context !== readContext.current) {
+          if (readContext.current) toast.error(t('配方或渠道已切换，请重新上传图片。'))
+          return
+        }
       }
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('图片读取失败'))
+      loaded.forEach(addExtraImage)
+      if (loaded.length < files.length) toast.error(t('已跳过 {n} 个非图片或无法读取的文件。', { n: files.length - loaded.length }))
+    } finally {
+      setUploadingExtras(false)
     }
   }
 
@@ -445,7 +479,7 @@ function StudioPage() {
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
+      if (e.defaultPrevented || target?.isContentEditable || target?.closest?.('input, textarea, [role="dialog"], [role="alertdialog"]')) return
       const items = Array.from(e.clipboardData?.items || [])
       const files = items
         .filter((it) => it.type.startsWith('image/'))
@@ -489,11 +523,12 @@ function StudioPage() {
   }
 
   const randomControls = (slot: ReferenceSlot, label: string) => <div className="flex basis-full flex-wrap items-center gap-2 border-t pt-2">
+    {!recipe[slot] && photoLocks[slot] && <SlotLock slot={slot} />}
     <Select value={randomScopes[slot]} onValueChange={(value) => setRandomScopes((current) => ({ ...current, [slot]: value as RandomScope }))}>
       <SelectTrigger aria-label={t('{label}换样范围', { label: t(label) })} className="min-h-11 w-24"><SelectValue /></SelectTrigger>
       <SelectContent><SelectItem value="similar">{t('同类')}</SelectItem><SelectItem value="all">{t('全部')}</SelectItem></SelectContent>
     </Select>
-    <Button type="button" variant="outline" className="min-h-11" disabled={uploadingSlot !== null || randomizingSlot !== null} onClick={() => void handleRandomSlot(slot)} aria-label={t('{label}换一个', { label: t(label) })}>
+    <Button type="button" variant="outline" className="min-h-11" disabled={photoLocks[slot] || uploadingSlot !== null || randomizingSlot !== null} onClick={() => void handleRandomSlot(slot)} aria-label={t('{label}换一个', { label: t(label) })}>
       {randomizingSlot === slot ? <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" /> : <DicesIcon className="size-4" />}{t('换一个')}
     </Button>
     <Button type="button" variant="outline" className="min-h-11" disabled={uploadingSlot !== null || randomizingSlot !== null}
@@ -504,11 +539,12 @@ function StudioPage() {
 
   const handleUploadFiles = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || [])
-    await processFiles(files)
     e.target.value = ''
+    await processFiles(files)
   }
 
   const handleDropFiles = async (e: DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer.files.length) return
     e.preventDefault()
     setIsDragging(false)
     const files = Array.from(e.dataTransfer.files || [])
@@ -537,17 +573,21 @@ function StudioPage() {
   }
 
   function addSequencePose(pose: PoseItem) {
-    if (poseSequence.length >= MAX_POSE_SEQUENCE) { toast.error(t('队列最多 10 项。')); return }
+    if (poseSequence.length >= MAX_POSE_SEQUENCE) { toast.error(t('队列最多 10 项。')); return false }
     if (poseSequence.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))) {
       toast.info(t('这个姿势和视图已加入队列。'))
-      return
+      return false
     }
     setPoseSequence(current => current.length >= MAX_POSE_SEQUENCE || current.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))
       ? current : [...current, { id: crypto.randomUUID(), pose }])
+    return true
   }
 
   const startSerial = async () => {
     if (!serialReady || serialPlanningRef.current) return
+    if (fixedSerial ? photoLocks.pose : REFERENCE_SLOTS.some(slot => serialSlots[slot] && photoLocks[slot])) {
+      toast.error('循环换样与已固定的参考冲突，请解锁或取消勾选。');return
+    }
     serialPlanningRef.current = true
     setSerialPlanning(true)
     try {
@@ -651,7 +691,7 @@ function StudioPage() {
         }}>{recipe.editBranch ? t('返回上一个草稿') : t('撤销配方恢复')}</Button>
       </div>}
       <PageHeader
-        title={t('AI 角色合成台')}
+        title={t('AI 写真创作工作台')}
         actions={<>
           <NamedDraftShelf />
           <CreativeCardShelf />
@@ -673,12 +713,14 @@ function StudioPage() {
         <div
           className="flex min-w-0 flex-col gap-4 lg:col-span-7"
           onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('Files')) return
             e.preventDefault()
             setIsDragging(true)
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDropFiles}
         >
+          {!maskedEdit && <PhotoDirector disabled={batchControlsDisabled || !!activeTask} />}
           {/* 1. 参考图组合 */}
           <Section
             title={t('1. 参考图组合')}
@@ -749,7 +791,7 @@ function StudioPage() {
                     </button>
                     <div className="flex min-h-12 min-w-0 flex-1 flex-col justify-between gap-1">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="shrink-0 text-[11px] text-muted-foreground">{t('人像')}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">{t('人像')}</span><SlotLock slot="portrait" />
                         <button
                           type="button"
                           aria-label={t('清除人像参考图')}
@@ -800,7 +842,7 @@ function StudioPage() {
                     </button>
                     <div className="flex min-h-12 min-w-0 flex-1 flex-col justify-between gap-1">
                       <div className="flex items-center justify-between gap-1">
-                        <span className="shrink-0 text-[11px] text-muted-foreground">{t('服装')}</span>
+                        <span className="shrink-0 text-[11px] text-muted-foreground">{t('服装')}</span><SlotLock slot="costume" />
                         <button
                           type="button"
                           aria-label={t('清除服装参考图')}
@@ -862,7 +904,7 @@ function StudioPage() {
                     <div className="flex min-h-12 min-w-0 flex-1 flex-col justify-between gap-1">
                       <div className="flex items-center justify-between gap-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <span className="shrink-0 text-[11px] text-muted-foreground">{t('姿势')}</span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground">{t('姿势')}</span><SlotLock slot="pose" />
                           {recipe.pose.pose3dOutput && <span className="text-[10px] text-muted-foreground">{t(frozenLabel(recipe.pose))}</span>}
                           {recipe.pose.source !== 'upload' && (
                             <div
@@ -935,7 +977,7 @@ function StudioPage() {
                     </Button>
                   </>
                 )}
-                {randomControls('pose', '姿势')}<Pose3DEntry />
+                {randomControls('pose', '姿势')}<Pose3DEntry /><PoseIdentityGuard />
               </div>
             </div>
 
@@ -946,7 +988,7 @@ function StudioPage() {
                   {extraImages.map((img, idx) => (
                     <div
                       key={img.id}
-                      className="flex items-center gap-2 rounded-xl border border-border/60 bg-background p-1.5"
+                      className="flex min-w-0 items-center gap-2 rounded-xl border border-border/60 bg-background p-1.5"
                     >
                       <img
                         src={img.url}
@@ -958,19 +1000,30 @@ function StudioPage() {
                         <ManualPrivacyTag kind="asset" id={img.id} />
                         <input
                           type="text"
+                          aria-label={t('附图 {n} 备注', { n: idx + 1 })}
                           value={img.name}
                           onChange={(e) => updateExtraImageName(img.id, e.target.value)}
                           placeholder={t('备注(如:配饰/背景)')}
                           className="w-full truncate bg-transparent text-xs font-medium outline-none focus:underline"
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => removeExtraImage(img.id)}
-                        className="rounded-full p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                      >
-                        <XIcon className="size-3.5" />
-                      </button>
+                      <div className="flex shrink-0 flex-col gap-0.5">
+                        {canOrderExtras && <button type="button" aria-label={t('前移附图 {n}', { n: idx + 1 })}
+                          disabled={idx === 0 || uploadingExtras} onClick={() => moveExtraImage(img.id, -1)}
+                          className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted disabled:opacity-30">
+                          <ChevronUpIcon className="size-4" />
+                        </button>}
+                        <button type="button" aria-label={t('移除附图 {n}', { n: idx + 1 })}
+                          onClick={() => removeExtraImage(img.id)}
+                          className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-destructive">
+                          <XIcon className="size-3.5" />
+                        </button>
+                        {canOrderExtras && <button type="button" aria-label={t('后移附图 {n}', { n: idx + 1 })}
+                          disabled={idx === extraImages.length - 1 || uploadingExtras} onClick={() => moveExtraImage(img.id, 1)}
+                          className="grid size-6 place-items-center rounded text-muted-foreground hover:bg-muted disabled:opacity-30">
+                          <ChevronDownIcon className="size-4" />
+                        </button>}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -980,21 +1033,22 @@ function StudioPage() {
               {/* 显式虚线上传/拖拽/粘贴提示区 */}
               {activeProvider !== 'pixai' && <>
               <div
-                onClick={() => fileInputRef.current?.click()}
                 className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed px-3 py-2.5 text-center transition sm:flex-row sm:justify-between ${
                   isDragging
                     ? 'border-primary bg-primary/8 text-primary'
                     : 'border-border bg-background/60 text-muted-foreground hover:border-primary/50 hover:bg-background hover:text-foreground'
                 }`}
               >
-                <div className="flex items-center gap-2 text-xs">
+                <button type="button" aria-label={t('上传附加参考图')} aria-busy={uploadingExtras}
+                  disabled={uploadingSlot !== null} onClick={() => fileInputRef.current?.click()}
+                  className="flex flex-1 items-center gap-2 text-xs disabled:opacity-50">
                   <ImagePlusIcon className="size-4 shrink-0" />
                   <span>
-                    {isDragging
+                    {uploadingExtras ? t('读取图片中…') : isDragging
                       ? t('松开鼠标添加附加参考图')
                       : t('添加附加参考图：点击上传、拖拽图片至此，或直接按 Ctrl+V / ⌘V 粘贴')}
                   </span>
-                </div>
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -1755,12 +1809,7 @@ function StudioPage() {
               ref={promptInput}
               aria-label={t('提示词编辑器')}
               value={prompt}
-              onChange={(e) => {
-                const text = e.target.value
-                const anchor = validAnchor ?? currentReferenceAnchor
-                setPromptAnchor(anchor ? { ...anchor, text } : undefined)
-                setCustomPrompt(text)
-              }}
+              onChange={(e) => updateEditorText(e.target.value)}
               rows={5}
               className="bg-background font-mono text-xs leading-relaxed"
             />

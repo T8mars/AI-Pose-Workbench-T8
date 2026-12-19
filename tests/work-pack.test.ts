@@ -59,3 +59,60 @@ test('resource filter accepts local raster URLs only and retains plain optional 
   assert.equal(safeWorkPrompt('楼梯回望\n密钥：不应保留\nBearer example-private\nF:\\私有\\目录'), '楼梯回望')
   assert.deepEqual(await workImageSize(new Blob([file])), { width: 1, height: 1 })
 })
+
+test('work package prompt stays identical in preview and round-trip at the 1600-code-point boundary', async () => {
+  const read = async () => new Blob([file])
+  const prefix = '景'.repeat(1598) + '🌿'
+  for (const separator of [' ', '\n', '\t', '\u2028', '\u2029']) {
+    const prompt = prefix + separator + '尾段'
+    assert.equal(safeWorkPrompt(prompt), prefix)
+    const zip = await exportWorkPack(result, { selected: [], safeMode: true, prompt }, { raster, read })
+    assert.equal((await inspectWorkPack(zip, true, raster, encode)).prompt, prefix)
+  }
+  assert.equal(safeWorkPrompt('上半身\u2028任务编号：1234\u2029下半身'), '上半身\n下半身')
+  // Older v1 exports retained line separators pasted from documents.
+  const zip = await exportWorkPack(result, { selected: [], safeMode: true }, { raster, read })
+  const entries = readWorkPackZip(zip)
+  const manifest = { ...parseWorkManifest(entries), prompt: '第一行\u2028第二行' }
+  entries.set('manifest.json', new TextEncoder().encode(JSON.stringify(manifest)))
+  assert.equal(parseWorkManifest(entries).prompt, manifest.prompt)
+})
+
+test('preserves named built-in model choices but omits custom and connection-specific identifiers', async () => {
+  const read = async () => new Blob([file])
+  for (const [provider, model] of [
+    ['gpt','gpt-image-2.6-flare'], ['doubao','doubao-seedream-5-0'],
+    ['qwen','qwen-image-3.0-pro'], ['gemini','gemini-3.1-flash-image-preview'], ['seedance','qwen-image-global-2.1'],
+  ] as const) {
+    const zip = await exportWorkPack({ ...result, provider, model }, { selected: [], safeMode: true }, { raster, read })
+    const record = await inspectWorkPack(zip, true, raster, encode)
+    assert.equal(record.model, model)
+    assert.equal(record.provider, provider)
+  }
+  for (const model of ['custom', 'personal-model-name', 'gpt-image-2.6-flare']) {
+    const zip = await exportWorkPack({ ...result, model }, {
+      selected: [], safeMode: true, connectionValues: ['gpt-image-2.6-flare'],
+    }, { raster, read })
+    assert.equal(parseWorkManifest(readWorkPackZip(zip)).model, 'local-work-pack')
+  }
+})
+
+test('cancelling a package operation stops before decoding the next selected reference', async () => {
+  const read = async () => new Blob([file])
+  const options = { selected: ['extra:0'], safeMode: true }
+  const zip = await exportWorkPack(result, options, { raster, read })
+  for (const direction of ['export', 'import']) {
+    const controller = new AbortController()
+    let reads = 0
+    const stop = async (blob: Blob) => {
+      reads++
+      controller.abort()
+      return raster(blob)
+    }
+    const task = direction === 'export'
+      ? exportWorkPack(result, { ...options, signal: controller.signal }, { raster: stop, read })
+      : inspectWorkPack(zip, true, stop, encode, controller.signal)
+    await assert.rejects(task, { name: 'AbortError' })
+    assert.equal(reads, 1)
+  }
+})

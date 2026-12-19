@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardVisible, currentCreativeCard, projectCreativeCard, readableCreativeCards } from '../src/lib/creativeCards'
+import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardName, creativeCardVisible, creativeDestination, currentCreativeCard, projectCreativeCard, readableCreativeCards } from '../src/lib/creativeCards'
 import { styleCardPrompt, STYLE_PRESETS } from '../src/lib/stylePresets'
 import { editorOptions, withEditorOptions } from '../src/lib/studioDraft'
 import { editNamedDrafts } from '../src/lib/namedDrafts'
@@ -87,4 +87,37 @@ test('private marks are rechecked for cards and target drafts; unsafe loaded ima
   assert.equal(projectCreativeCard({recipe:capture,options,prompt:null},card,{['draft:'+card.id]:true},false).recipe.privateLocal,true)
   assert.throws(()=>readableCreativeCards([{ ...card,ref:{...costume,原图:'https://external.invalid/tracking.png'} }]),/无法读取/)
   assert.throws(()=>appendCreativeCard(rows,{...card,id:'new'}),/同类同名/)
+})
+
+test('the workbench option cannot collide with a named draft imported as "current"', () => {
+  const targets = [undefined, {id:'current'}, {id:'draft:current'}, {id:'stale'}]
+  assert.equal(new Set(targets.map(creativeDestination)).size, targets.length)
+  assert.equal(creativeDestination(), 'current')
+})
+
+test('an imported replacement matching the old ID and revision still requires new confirmation', async () => {
+  const config = fixture()
+  const mood = await captureCreativeCard(args('style','Mood','One layer'), capture, config, {}, env)
+  const make = (prompt:string) => editNamedDrafts([], {action:'save',id:'current',name:'target',updatedAt:7,
+    draft:{recipe:capture,prompt,options:editorOptions(config,true)}})
+  const [selected] = make('alpha')
+  const replacement = make('bravo')
+  assert.equal(selected.bytes, replacement[0].bytes)
+  assert.equal(selected.revision, replacement[0].revision)
+  assert.throws(()=>applyCreativeToNamed(replacement,selected,mood,{},true,9),/其他页面/)
+  const [applied] = applyCreativeToNamed(replacement,structuredClone(replacement[0]),mood,{},true,9)
+  assert.equal(applied.draft.prompt, 'bravo')
+  assert.equal(applied.draft.options.styleCardNote, 'One layer')
+  assert.equal(replacement[0].revision, 1)
+})
+
+test('creative-card titles use the actual normalized length and are never silently truncated', async () => {
+  const config = fixture()
+  const style = (name:string) => captureCreativeCard({kind:'style',name,note:'',privateLocal:false}, capture, config, {}, env)
+  assert.equal(creativeCardName('  Ａ\u200b   B '), 'A B')
+  for (const bad of ['\u200b','\u2060\u200d','a'.repeat(41)]) await assert.rejects(style(bad),/创作卡名称/)
+  assert.equal((await style('🖼'.repeat(40))).name, '🖼'.repeat(40))
+  const saved = appendCreativeCard([],await style('Card'))
+  const duplicate = await style('Ｃa\u200brd')
+  assert.throws(()=>appendCreativeCard(saved,{...duplicate,id:'other'}),/同类同名/)
 })

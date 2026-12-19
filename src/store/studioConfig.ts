@@ -2,6 +2,7 @@ import type { ApiConfig, ImageProviderId } from '@/types/gallery'
 import { PROVIDER_META, DEFAULT_COMFY_PRESET, COMFYUI_WORKFLOW_TEMPLATES } from '@/services/aiGenerator'
 import { DEFAULT_PIXAI_PARAMS, PIXAI_MODEL, PIXAI_MODELS } from '@/services/pixai'
 import { DEFAULT_SEEDANCE_MODEL, seedanceModel } from '@/services/seedanceModels'
+import { configuredComfyPort, parseComfyPort } from '@/lib/comfyEndpoint'
 
 import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 
@@ -123,19 +124,37 @@ function migrateComfy(
   return { provider: nextProvider, params: nextParams }
 }
 
+// A previously supported model may disappear from the preset list. Preserve the
+// actual model ID as editable text instead of leaving a blank select and using
+// an invisible model for the next request.
+function editableEndpoint(id: 'gemini' | 'gpt' | 'qwen' | 'doubao', saved?: ApiConfig['providers'][typeof id]) {
+  const defaults = DEFAULT_API_CONFIG.providers[id]
+  const model = (typeof saved?.model === 'string' && saved.model.trim()) || defaults.model
+  const listed = PROVIDER_META[id].models.some(entry => entry.value === model)
+  return {
+    baseUrl: typeof saved?.baseUrl === 'string' ? saved.baseUrl : defaults.baseUrl,
+    apiKey: typeof saved?.apiKey === 'string' ? saved.apiKey : '',
+    model: listed ? model : 'custom',
+    customModel: !listed ? model : typeof saved?.customModel === 'string' ? saved.customModel : '',
+  }
+}
+
 export function mergeStoredConfig(raw: unknown): ApiConfig {
   if (!raw || typeof raw !== 'object') return DEFAULT_API_CONFIG
   const obj = raw as Partial<ApiConfig>
   const storedVer = obj.comfyuiParams?.configVersion ?? 1
+  const savedComfy = obj.providers?.comfyui
   const comfy = migrateComfy(
-    { ...DEFAULT_API_CONFIG.providers.comfyui, ...obj.providers?.comfyui },
+    { ...DEFAULT_API_CONFIG.providers.comfyui, ...savedComfy,
+      baseUrl: typeof savedComfy?.baseUrl === 'string' ? savedComfy.baseUrl : DEFAULT_API_CONFIG.providers.comfyui.baseUrl,
+      apiKey: typeof savedComfy?.apiKey === 'string' ? savedComfy.apiKey : '' },
     { ...DEFAULT_API_CONFIG.comfyuiParams, configVersion: 1, ...obj.comfyuiParams }
   )
   const previousGemini = obj.providers?.gemini
   const hadOnlyDefaultProvider = !obj.providers?.seedance && obj.activeProvider === 'gemini' &&
     !previousGemini?.apiKey && (!previousGemini?.model || previousGemini.model === DEFAULT_API_CONFIG.providers.gemini.model) &&
     (!previousGemini?.baseUrl || previousGemini.baseUrl === DEFAULT_API_CONFIG.providers.gemini.baseUrl)
-  const activeProvider = !hadOnlyDefaultProvider && obj.activeProvider && Object.hasOwn(PROVIDER_META, obj.activeProvider)
+  const activeProvider = !hadOnlyDefaultProvider && typeof obj.activeProvider === 'string' && Object.hasOwn(PROVIDER_META, obj.activeProvider)
     ? obj.activeProvider : DEFAULT_API_CONFIG.activeProvider
   // Seedance and RunningHub always use their own same-origin transports.
   // Do not overwrite the user's saved proxy preference for other channels.
@@ -147,19 +166,22 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
     ...obj,
     activeProvider,
     useProxy,
+    imagePassMode: obj.imagePassMode === 'base64' ? 'base64' : 'url',
     providers: {
       'runninghub-cn': runningHubConfig('runninghub-cn', obj.providers?.['runninghub-cn']?.apiKey),
       'runninghub-global': runningHubConfig('runninghub-global', obj.providers?.['runninghub-global']?.apiKey),
       seedance: {
         ...DEFAULT_API_CONFIG.providers.seedance,
-        apiKey: savedSeedance?.apiKey || '',
+        apiKey: typeof savedSeedance?.apiKey === 'string' ? savedSeedance.apiKey : '',
         model: seedanceModel(savedSeedance?.model || '')?.value ?? DEFAULT_SEEDANCE_MODEL.value,
       },
-      gemini: { ...DEFAULT_API_CONFIG.providers.gemini, ...obj.providers?.gemini },
-      gpt: { ...DEFAULT_API_CONFIG.providers.gpt, ...obj.providers?.gpt },
-      qwen: { ...DEFAULT_API_CONFIG.providers.qwen, ...obj.providers?.qwen },
-      doubao: { ...DEFAULT_API_CONFIG.providers.doubao, ...obj.providers?.doubao },
-      pixai: { ...DEFAULT_API_CONFIG.providers.pixai, ...obj.providers?.pixai, model: PIXAI_MODELS.some((entry) => entry.value === obj.providers?.pixai?.model) ? obj.providers!.pixai.model : PIXAI_MODEL, customModel: '' },
+      gemini: editableEndpoint('gemini', obj.providers?.gemini),
+      gpt: editableEndpoint('gpt', obj.providers?.gpt),
+      qwen: editableEndpoint('qwen', obj.providers?.qwen),
+      doubao: editableEndpoint('doubao', obj.providers?.doubao),
+      pixai: { ...DEFAULT_API_CONFIG.providers.pixai,
+        apiKey: typeof obj.providers?.pixai?.apiKey === 'string' ? obj.providers.pixai.apiKey : '',
+        model: PIXAI_MODELS.some((entry) => entry.value === obj.providers?.pixai?.model) ? obj.providers!.pixai.model : PIXAI_MODEL },
       comfyui: comfy.provider,
     },
     gptParams: { ...DEFAULT_API_CONFIG.gptParams, ...obj.gptParams },
@@ -170,4 +192,53 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
     seedanceParams: { ...obj.seedanceParams },
     comfyuiParams: comfy.params,
   }
+}
+
+/** A blank field uses the provider default. Paths support same-origin gateways. */
+export function validSettingsBaseUrl(raw: string) {
+  const value = raw.trim()
+  if (!value) return true
+  if (/[\s\\?#]/.test(value)) return false
+  if (/^\/(?!\/)/.test(value)) return value !== '/'
+  if (!/^https?:\/\/[^/]/i.test(value)) return false
+  try {
+    const url = new URL(value)
+    return !!url.hostname && !url.username && !url.password
+  } catch { return false }
+}
+
+/** Detection and Save must resolve exactly the same draft, including invalid ports. */
+export function comfySettingsAddress(baseUrl: string, draft?: string) {
+  const port = parseComfyPort(draft?.trim())
+  if (port) return port === configuredComfyPort(baseUrl) ? baseUrl : '/comfy/port/' + port
+  if (draft?.trim() || (/^\/comfy\/port(?:\/|$)/.test(baseUrl.trim()) &&
+    (draft !== undefined || !configuredComfyPort(baseUrl)))) return null
+  return baseUrl
+}
+
+/** Explicit Save retries the store's best-effort autosave and verifies the
+ * exact value. Never leak storage exceptions or connection details into UI. */
+export function saveApiSettings(config: ApiConfig, portDraft?: string, storage?: Pick<Storage, 'setItem' | 'getItem'>):
+  { ok: true; config: ApiConfig } | { ok: false; issue: 'model' | 'port' | 'address' | 'storage' } {
+  const current = config.providers[config.activeProvider]
+  if (config.activeProvider !== 'comfyui' && current.model === 'custom' && !current.customModel.trim()) {
+    return { ok: false, issue: 'model' }
+  }
+  let next = config
+  if (config.activeProvider === 'comfyui') {
+    const baseUrl = comfySettingsAddress(current.baseUrl, portDraft)
+    if (baseUrl === null) return { ok: false, issue: 'port' }
+    if (baseUrl !== current.baseUrl) {
+      next = { ...config, providers: { ...config.providers, comfyui: { ...current, baseUrl } } }
+    }
+  }
+  if (!validSettingsBaseUrl(next.providers[config.activeProvider].baseUrl)) return { ok: false, issue: 'address' }
+  try {
+    const target = storage ?? window.localStorage
+    const key = 'pose_atlas_api_config_v3'
+    const value = JSON.stringify(next)
+    target.setItem(key, value)
+    if (target.getItem(key) === value) return { ok: true, config: next }
+  } catch { /* Browser storage may be blocked or full. */ }
+  return { ok: false, issue: 'storage' }
 }

@@ -3,6 +3,7 @@ import { ArrowUpRightIcon, ImageIcon, LoaderCircleIcon, RefreshCwIcon } from 'lu
 import { useEffect, useRef, useState } from 'react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { GALLERY_STATUS_LABELS, galleryErrorMessage } from '@/lib/galleryMessages'
+import { visibleGalleryRecords } from '@/lib/galleryPublication'
 import { PageHeader } from '@/components/common/PageHeader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -17,11 +18,12 @@ export const Route = createFileRoute('/gallery')({
 })
 
 function GalleryPage() {
-  const { receipts, ready, refresh, keyConfigured } = useGalleryPublishing()
-  const { apiConfig, history } = useStudio()
+  const { receipts, ready, storageError, refresh, keyConfigured } = useGalleryPublishing()
+  const { apiConfig, history, privacyReady, privacyMarks, hydrated, safeMode } = useStudio()
   const [check, setCheck] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const records = Object.values(receipts).sort((left, right) => right.createdAt - left.createdAt)
+  const loaded = ready && privacyReady && hydrated
+  const records = visibleGalleryRecords(receipts, history, privacyMarks, safeMode, loaded)
 
   return <>
     <PageHeader title={t('真真 AI 画廊')} actions={
@@ -34,7 +36,8 @@ function GalleryPage() {
         <h2 className="text-base font-semibold">{t('本机发布记录')}</h2>
         <Button variant="outline" size="sm" asChild><Link to="/history">{t('从历史记录选择作品')}</Link></Button>
       </div>
-      {!ready ? <p role="status" className="text-sm text-muted-foreground">{t('正在读取发布记录…')}</p>
+      {storageError ? <p role="alert" className="text-sm text-destructive">{t('无法使用本地发布记录，请检查浏览器存储。')}</p>
+        : !loaded ? <p role="status" className="text-sm text-muted-foreground">{t('正在读取发布记录…')}</p>
         : !records.length ? <EmptyState icon={ImageIcon} title={t('暂无画廊发布记录')} />
           : <ul className="divide-y">
             {records.map((record) => {

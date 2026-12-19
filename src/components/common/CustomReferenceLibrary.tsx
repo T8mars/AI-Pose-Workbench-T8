@@ -1,7 +1,7 @@
 import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { assetIsPrivate } from '@/lib/manualPrivacy'
 import { useStudio } from '@/store/studioStore'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { CheckIcon, DownloadIcon, PlusIcon, SearchIcon, Trash2Icon, UploadIcon } from 'lucide-react'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
@@ -10,6 +10,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { Input } from '@/components/ui/input'
 import { t } from '@/i18n'
 import { toast } from '@/lib/notifications'
+import { surveyText } from '@/lib/photoSurveyLabels'
+
+export function LockedReferenceHint() {
+  return <p role="status" className="w-full text-xs text-muted-foreground">
+    {surveyText('此素材已固定，请先在合成台解锁再删除。', 'Unlock this reference in Studio before deleting it.',
+      'ปลดล็อกรูปอ้างอิงในสตูดิโอก่อนลบ')}
+  </p>
+}
 
 export function CustomReferenceUpload({ label, ready, upload, onOpen }: {
   label: string
@@ -23,7 +31,7 @@ export function CustomReferenceUpload({ label, ready, upload, onOpen }: {
   const [errors, setErrors] = useState<string[]>([])
 
   async function save(files: File[]) {
-    if (!files.length || busyRef.current) return
+    if (!ready || !files.length || busyRef.current) return
     onOpen()
     busyRef.current = true
     setBusy(true)
@@ -42,13 +50,13 @@ export function CustomReferenceUpload({ label, ready, upload, onOpen }: {
 
   return (
     <div className="min-w-0 max-w-full">
-      <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden
+      <input ref={input} type="file" aria-label={label} accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden
         onChange={(event) => {
           const files = Array.from(event.target.files ?? [])
           event.target.value = ''
           void save(files)
         }} />
-      <Button size="sm" variant="outline" disabled={!ready || busy} onClick={() => input.current?.click()}>
+      <Button type="button" size="sm" variant="outline" aria-busy={busy} disabled={!ready || busy} onClick={() => input.current?.click()}>
         <UploadIcon />{busy ? t('正在保存…') : label}
       </Button>
       {errors.length > 0 && (
@@ -69,17 +77,18 @@ export function ReferenceLibrarySwitcher({ custom, count, label, onChange, extra
 }) {
   return (
     <div role="group" aria-label={t('素材来源')} className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant={custom || extra?.active ? 'outline' : 'default'} aria-pressed={!custom && !extra?.active} onClick={() => onChange(false)}>{t('内置图库')}</Button>
-      <Button size="sm" variant={custom ? 'default' : 'outline'} aria-pressed={custom} onClick={() => onChange(true)}>{label} ({count})</Button>
-      {extra && <Button size="sm" variant={extra.active ? 'default' : 'outline'} aria-pressed={extra.active} onClick={extra.onClick}>{extra.label} ({extra.count})</Button>}
+      <Button type="button" size="sm" variant={custom || extra?.active ? 'outline' : 'default'} aria-pressed={!custom && !extra?.active} onClick={() => onChange(false)}>{t('内置图库')}</Button>
+      <Button type="button" size="sm" variant={custom ? 'default' : 'outline'} aria-pressed={custom} onClick={() => onChange(true)}>{label} ({count})</Button>
+      {extra && <Button type="button" size="sm" variant={extra.active ? 'default' : 'outline'} aria-pressed={extra.active} onClick={extra.onClick}>{extra.label} ({extra.count})</Button>}
     </div>
   )
 }
 
 type LocalReference = { id: string; 原图: string; 缩略图: string }
 
-export function CustomReferenceGrid<T extends LocalReference>({ items, title, selectedId, ready, error, itemName, toggle, remove, onRemoved, renderAction }: {
+export function CustomReferenceGrid<T extends LocalReference>({ items, title, selectedId, ready, error, itemName, toggle, remove, onRemoved, renderAction, uploadRevision }: {
   items: T[]
+  uploadRevision: number
   title: string
   selectedId?: string
   ready: boolean
@@ -90,20 +99,27 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
   remove: (id: string) => Promise<void>
   onRemoved: (id: string) => void
 }) {
-  const [query, setQuery] = useState('')
+  // Reset only for a successful upload in this tab, not rejected files or remote edits.
+  const [search, setSearch] = useState({ text: '', uploadRevision })
+  const query = search.uploadRevision === uploadRevision ? search.text : ''
   const [previewId, setPreviewId] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
-  const {safeMode,privacyMarks,privacyReady}=useStudio()
+  const { safeMode, privacyMarks, privacyReady, recipe, photoLocks, hydrated } = useStudio()
+  const removed = useRef(onRemoved)
+  useLayoutEffect(() => { removed.current = onRemoved }, [onRemoved])
+  const locked = (item: T) => (['costume','pose'] as const).some(key =>
+    photoLocks[key] && recipe[key]?.source === 'upload' && recipe[key].id === item.id)
   const allowed=items.filter(item=>privacyReady && (!safeMode||!assetIsPrivate(item,privacyMarks)))
   const visible = allowed.filter((item) => itemName(item).toLowerCase().includes(query.trim().toLowerCase()))
   const preview = allowed.find((item) => item.id === previewId)
+  if (previewId !== null && !preview) setPreviewId(null)
 
   async function deleteItem(item: T) {
-    if (deleting || !window.confirm(t('确定删除这张自定义素材？'))) return
+    if (!hydrated || deleting || locked(item) || !window.confirm(t('确定删除这张自定义素材？'))) return
     setDeleting(true)
     try {
       await remove(item.id)
-      onRemoved(item.id)
+      removed.current(item.id)
       setPreviewId(null)
     } catch {
       toast.error(t('删除失败'))
@@ -115,7 +131,7 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="relative max-w-md">
         <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('搜索自定义素材')} placeholder={t('搜索自定义素材')} className="pl-9" />
+        <Input value={query} onChange={(event) => setSearch({ text: event.target.value, uploadRevision })} aria-label={t('搜索自定义素材')} placeholder={t('搜索自定义素材')} className="pl-9" />
       </div>
       {!ready || !privacyReady ? (
         !error && <p role="status" className="text-sm text-muted-foreground">{t('正在读取自定义素材…')}</p>
@@ -134,7 +150,7 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
                 </button>
                 <div className="space-y-2 p-2.5">
                   <div title={name} className="line-clamp-2 min-h-8 wrap-anywhere text-xs leading-4 font-medium">{name}</div>
-                  <Button size="sm" variant={picked ? 'secondary' : 'outline'} className="w-full" aria-pressed={picked} onClick={() => toggle(item)}>
+                  <Button type="button" size="sm" disabled={deleting} variant={picked ? 'secondary' : 'outline'} className="w-full" aria-pressed={picked} onClick={() => toggle(item)}>
                     {picked ? <CheckIcon /> : <PlusIcon />}{picked ? t('已选') : t('加入配方')}
                   </Button>
                   <ManualPrivacyTag kind="asset" id={item.id} />
@@ -145,17 +161,18 @@ export function CustomReferenceGrid<T extends LocalReference>({ items, title, se
           })}
         </ul>
       )}
-      <Dialog open={Boolean(preview)} onOpenChange={(open) => { if (!open) setPreviewId(null) }}>
+      <Dialog open={Boolean(preview)} onOpenChange={(open) => { if (!open && !deleting) setPreviewId(null) }}>
         {preview && <DialogContent className="max-h-[90dvh] w-[95vw] overflow-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle className="wrap-anywhere pr-5">{itemName(preview)}</DialogTitle></DialogHeader>
           <ZoomViewport imageUrl={preview.原图} alt={itemName(preview)} className="h-[50dvh] min-h-40" />
           <div className="flex flex-wrap gap-2">
-            <Button variant={selectedId === preview.id ? 'secondary' : 'default'} aria-pressed={selectedId === preview.id}
+            <Button type="button" disabled={deleting} variant={selectedId === preview.id ? 'secondary' : 'default'} aria-pressed={selectedId === preview.id}
               onClick={() => toggle(preview)}>{selectedId === preview.id ? <CheckIcon /> : <PlusIcon />}{selectedId === preview.id ? t('已选') : t('加入配方')}</Button>
             <Button variant="outline" asChild>
               <a href={preview.原图} download={`${itemName(preview)}.${preview.原图.match(/^data:image\/(\w+)/)?.[1] || 'png'}`}><DownloadIcon />{t('下载高清原图')}</a>
             </Button>
-            <Button variant="outline" disabled={deleting} onClick={() => void deleteItem(preview)}><Trash2Icon />{t('删除素材')}</Button>
+            <Button type="button" variant="outline" disabled={!hydrated || deleting || locked(preview)} onClick={() => void deleteItem(preview)}><Trash2Icon />{t('删除素材')}</Button>
+            {locked(preview) && <LockedReferenceHint />}
           </div>
         </DialogContent>}
       </Dialog>

@@ -1,30 +1,19 @@
 import { createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
-import { createGalleryWork, GalleryRequestError, getGalleryWork, publicationFailures, uploadGalleryCover, validatePublishFields, type GalleryStatus, type GalleryWork, type PublicGalleryCover, type PublishFields } from '@/services/zzaiGallery'
+import { createGalleryWork, GalleryRequestError, getGalleryWork, publicationFailures, uploadGalleryCover, validatePublishFields, type GalleryWork, type PublicGalleryCover, type PublishFields } from '@/services/zzaiGallery'
+import { mergeGalleryWork, type GalleryReceipt, type Receipts } from '@/lib/galleryPublication'
 import { outputIsPrivate } from '@/lib/manualPrivacy'
 import { readPrivacyMarks } from './useManualPrivacy'
 import { useStudio } from '@/store/studioStore'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
 const STORAGE_KEY = 'pose_atlas_gallery_publications_v1'
-export type GalleryReceipt = {
-  historyId: string
-  title: string
-  status: GalleryStatus | 'unknown'
-  createdAt: number
-  id?: number
-  slug?: string
-  failure?: string
-}
-type Receipts = Record<string, GalleryReceipt>
-
-function withWork(receipt: GalleryReceipt, work: GalleryWork): GalleryReceipt {
-  return { ...receipt, id: work.id, title: work.title, slug: work.slug, status: work.status, failure: work.publication_error }
-}
+export type { GalleryReceipt } from '@/lib/galleryPublication'
 
 interface GalleryPublishing {
   receipts: Receipts
   ready: boolean
+  storageError: boolean
   keyConfigured: boolean
   submit: (item: GenerationHistoryItem, fields: PublishFields, cover: PublicGalleryCover) => Promise<void>
   refresh: (receipt: GalleryReceipt) => Promise<void>
@@ -36,6 +25,7 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
   const key = useStudio().apiConfig.providers.seedance.apiKey.trim()
   const [receipts, setReceipts] = useState<Receipts>({})
   const [ready, setReady] = useState(false)
+  const [storageError, setStorageError] = useState(false)
   const channelRef = useRef<BroadcastChannel | null>(null)
   const tracking = useRef(new Set<string>())
   const rateLimits = useRef(new Map<string, number>())
@@ -52,8 +42,11 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
     const refresh = () => void idbRead<Receipts>(STORAGE_KEY).then((saved) => {
       if (!active) return
       setReceipts(saved ?? {})
+      setStorageError(false)
       setReady(true)
-    }).catch(() => { /* Publication requires durable storage. */ })
+    }).catch(() => {
+      if (active) { setReady(false); setStorageError(true) }
+    })
     const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(STORAGE_KEY)
     channelRef.current = channel
     if (channel) channel.onmessage = refresh
@@ -66,19 +59,12 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
   }, [])
 
   async function updateWork(receipt: GalleryReceipt, work: GalleryWork) {
-    const next = withWork(receipt, work)
-    await persist((saved) => {
-      const current = saved[receipt.historyId]
-      // A response from an older publication must never overwrite a newer retry.
-      if (!current || current.createdAt !== receipt.createdAt || current.status === 'published' ||
-          (current.id && current.id !== work.id)) return saved
-      return { ...saved, [receipt.historyId]: next }
-    })
-    return next
+    const saved = await persist(current => mergeGalleryWork(current, receipt, work))
+    return saved[receipt.historyId]
   }
 
-  async function track(receipt: GalleryReceipt, apiKey: string) {
-    if (!receipt.id || receipt.status !== 'pending') return
+  async function track(receipt: GalleryReceipt | undefined, apiKey: string) {
+    if (!receipt?.id || receipt.status !== 'pending') return
     const identity = receipt.historyId + ':' + receipt.id
     if (tracking.current.has(identity)) return
     tracking.current.add(identity)
@@ -125,7 +111,8 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
     if (cooldown > 0) throw new GalleryRequestError(429, Math.ceil(cooldown / 1000))
 
     const prior = receipts[item.id]
-    const record: GalleryReceipt = { historyId: item.id, title: fields.title.trim(), status: 'unknown', createdAt: Date.now() }
+    const record: GalleryReceipt = { historyId: item.id, title: fields.title.trim(), status: 'unknown',
+      createdAt: Math.max(Date.now(), (prior?.createdAt ?? 0) + 1) }
     await persist((saved) => {
       const current = saved[item.id]
       if (current && (current.status !== 'failed' || !current.failure || !publicationFailures[current.failure]?.retry || current.createdAt !== prior?.createdAt)) {
@@ -164,13 +151,13 @@ export function GalleryPublishingProvider({ children }: { children: ReactNode })
       const next = await updateWork(record, work)
       void track(next, key)
     } catch {
-      const next = withWork(record, work)
-      setReceipts((saved) => ({ ...saved, [item.id]: next }))
+      const next = mergeGalleryWork({ [item.id]: record }, record, work)[item.id]
+      setReceipts(saved => mergeGalleryWork(saved, record, work))
       void track(next, key)
     }
   }
 
-  return <GalleryContext.Provider value={{ receipts, ready, keyConfigured: Boolean(key), submit, refresh }}>{children}</GalleryContext.Provider>
+  return <GalleryContext.Provider value={{ receipts, ready, storageError, keyConfigured: Boolean(key), submit, refresh }}>{children}</GalleryContext.Provider>
 }
 
 // oxlint-disable-next-line react/only-export-components

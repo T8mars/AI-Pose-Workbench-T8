@@ -1,16 +1,23 @@
 import { TrialResultReview } from '@/components/studio/ComfyTrialPanel'
 import { ExportWorkPackButton, ImportWorkPackButton } from '@/components/history/WorkPackDialogs'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
-import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
-import { useState } from 'react'
+import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, Grid2X2Icon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
 import { HISTORY_LIMIT } from '@/lib/historyRetention'
+import { historyFilter, historyRowKey } from '@/lib/historyFilters'
 import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import { outputIsPrivate,isMarked } from '@/lib/manualPrivacy'
 import { historyMediaStatus } from '@/lib/generationPrivacy'
 import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
 import { EditBranchButton } from '@/components/studio/EditBranchButton'
+import { PhotoSurvey } from '@/components/studio/PhotoSurvey'
+import { PhotoSurveyContinue } from '@/components/studio/PhotoSurveyContinue'
+import { surveyGroup } from '@/lib/photoSurvey'
+import { editableRasterHref } from '@/lib/localInpaintBrowser'
+import { localProjectImage } from '@/lib/projectGallery'
+import { surveyText as label } from '@/lib/photoSurveyLabels'
 import { GalleryPublishButton } from '@/components/common/GalleryPublishButton'
 import { EmptyState } from '@/components/common/EmptyState'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -29,7 +36,10 @@ import { t } from '@/i18n'
 import { ProjectShelfDialogs,type ShelfRequest } from '@/components/history/ProjectShelfDialogs'
 
 export const Route = createFileRoute('/history')({
-  validateSearch: (search: Record<string, unknown>): { focus?: string } => ({ focus: typeof search.focus === 'string' && search.focus.length <= 160 ? search.focus : undefined }),
+  validateSearch: (search: Record<string, unknown>): { focus?: string; survey?: string } => ({
+    focus: typeof search.focus === 'string' && search.focus.length <= 160 ? search.focus : undefined,
+    survey: typeof search.survey === 'string' && /^[a-z0-9_-]{1,160}$/i.test(search.survey) ? search.survey : undefined,
+  }),
   staticData: { title: '历史记录' },
   component: HistoryPage,
 })
@@ -38,29 +48,43 @@ type Destination = 'portrait' | 'costume' | 'pose' | 'extra'
 const LABELS = { portrait: '人像', costume: '服装', pose: '姿势', extra: '附加参考' } as const
 
 function HistoryPage() {
-  const { history: allHistory, hydrated, safeMode,privacyMarks,privacyReady, removeHistoryItem, setCustomPrompt } = useStudio()
+  const { history: allHistory, hydrated, safeMode,privacyMarks,privacyReady, removeHistoryItem, setCustomPrompt, seedanceBatch } = useStudio()
   const navigate = useNavigate()
   const history = !privacyReady ? [] : safeMode ? allHistory.filter(item => historyMediaStatus(item) !== 'restricted') : allHistory
   const [query, setQuery] = useState('')
   const [retainedOnly, setRetainedOnly] = useState(false)
+  const [checked, setChecked] = useState<string[]>([])
+  const [survey, setSurvey] = useState<{ keys: string[]; focus?: string }>()
   const [shelf,setShelf]=useState<ShelfRequest|null>(null)
-  const { focus } = Route.useSearch()
-  const [details, setDetails] = useState<string | null | undefined>(undefined)
-  const [comparing, setComparing] = useState<GenerationHistoryItem | null>(null)
+  const { focus, survey: surveyBatch } = Route.useSearch()
+  const [details, setDetails] = useState<string>()
+  const [comparing, setComparing] = useState<string | null>(null)
   const [outputIds, setOutputIds] = useState<string[]>([])
   const [openOutputPair, setOpenOutputPair] = useState<string[] | null>(null)
-  const availableOutputIds = outputIds.filter(id => history.some(item => item.id === id))
-  const outputPair = availableOutputIds.map(id => history.find(item => item.id === id)!)
+  const { visible, byKey, liveChecks, activeChecks } = historyFilter(history, query, retainedOnly, checked)
+  const byId = new Map(history.map(item => [item.id, historyRowKey(item)]))
+  const filtered = retainedOnly || Boolean(query.trim())
+  const hiddenChecks = liveChecks.length - activeChecks.length
+  const reviewKeys = liveChecks.length ? activeChecks : visible.map(historyRowKey)
+  const availableOutputIds = outputIds.filter(key => byKey.has(key))
+  const outputPair = availableOutputIds.map(key => byKey.get(key)!)
   function toggleOutput(id: string) {
     setOpenOutputPair(null)
     if (availableOutputIds.includes(id)) setOutputIds(availableOutputIds.filter(current => current !== id))
     else if (availableOutputIds.length < 2) setOutputIds([...availableOutputIds, id])
     else toast.info(t('最多对比两张，请先移除一张。'))
   }
-  const selected = history.find((item) => item.id === (details === undefined ? focus : details))
-  const visibleComparison = comparing && history.some(item => item.id === comparing.id) ? comparing : null
-  const term = query.trim().toLowerCase()
-  const visible = history.filter((item) => (!retainedOnly || item.retained) && `${item.recipeSummary} ${item.model} ${item.prompt}`.toLowerCase().includes(term))
+  const focused = focus ? history.find(item => item.id === focus) : undefined
+  const visibleComparison = comparing ? byKey.get(comparing) ?? null : null
+  const linked = !focus && !!surveyBatch && privacyReady && hydrated
+  const linkedSource = linked && history.find(row => row.batchId === surveyBatch)
+  const surveyItems = linkedSource ? surveyGroup(history, linkedSource, seedanceBatch.batches.find(row => row.id === surveyBatch))
+    : survey?.keys.flatMap(key => byKey.get(key) ?? []) ?? []
+  function openGroup(item: GenerationHistoryItem) {
+    const batch = seedanceBatch.batches.find(row => row.id === item.batchId)
+    const group = surveyGroup(history, item, batch)
+    setSurvey({ keys: group.map(historyRowKey), focus: item.id })
+  }
 
   return (
     <>
@@ -72,17 +96,32 @@ function HistoryPage() {
       </>} />
       {shelf&&<ProjectShelfDialogs key={shelf.mode} request={shelf} onClose={()=>setShelf(null)} />}
       <div className="flex min-w-0 flex-wrap items-center gap-3">
-        <div className="relative min-w-0 flex-1 sm:max-w-md">
+        <div className="relative min-w-0 basis-full sm:max-w-md sm:min-w-56 sm:flex-1">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input value={query} onChange={(event) => setQuery(event.target.value)} aria-label={t('搜索历史记录')}
             placeholder={t('搜索模型、配方或提示词')} className="pl-9" />
         </div>
         <Button type="button" variant={retainedOnly ? 'secondary' : 'outline'} aria-pressed={retainedOnly} onClick={() => setRetainedOnly(value => !value)}>{t('只看已保留')}</Button>
+        <Button type="button" disabled={!reviewKeys.length} onClick={() => setSurvey({ keys: reviewKeys })}>
+          <Grid2X2Icon />{liveChecks.length ? label('查看勾选', 'Review checked', 'ดูรูปที่เลือก') : label('整组选片', 'Photo survey', 'คัดเลือกรูป')}
+          {' ('}{reviewKeys.length}{')'}
+        </Button>
+        {!!liveChecks.length && <Button size="sm" variant="ghost" onClick={() => setChecked([])}>{label('清空勾选', 'Clear checks', 'ล้างการเลือก')}</Button>}
+        {hiddenChecks > 0 && <span className="text-xs text-muted-foreground" role="status">
+          {label('筛选外的勾选不参与本次选片', 'Checked photos outside the filter are excluded', 'ไม่รวมรูปที่เลือกไว้นอกตัวกรอง')} ({hiddenChecks})
+        </span>}
+        {filtered && <Button size="sm" variant="outline" onClick={() => { setQuery(''); setRetainedOnly(false) }}>
+          {label('重置筛选', 'Reset filters', 'รีเซ็ตตัวกรอง')}
+        </Button>}
         <span className="text-sm text-muted-foreground tabular-nums">{t('生成记录 ({n})', { n: visible.length })}</span>
       </div>
+      {(survey || linked) && <PhotoSurvey items={surveyItems} initialId={survey?.focus} close={() => {
+        setSurvey(undefined)
+        if (linked) void navigate({ to: '/history', search: {}, replace: true })
+      }} />}
       {outputPair.length > 0 && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2" aria-label={t('成片对比选择')}>
         <span className="text-sm">{t('已选成片 {n}/2', { n: outputPair.length })}</span>
-        {outputPair.map((item, i) => <Button key={item.id} size="sm" variant="secondary" onClick={() => toggleOutput(item.id)}
+        {outputPair.map((item, i) => <Button key={item.id} size="sm" variant="secondary" onClick={() => toggleOutput(historyRowKey(item))}
           className="max-w-44 justify-start truncate" aria-label={t('移除对比成片：{name}', { name: item.recipeSummary })}>
           {i ? 'B' : 'A'} · {item.recipeSummary} ×
         </Button>)}
@@ -91,13 +130,22 @@ function HistoryPage() {
       </div>}
       {history.length >= HISTORY_LIMIT - 8 && <p className="my-2 text-xs text-muted-foreground">{t('历史最多 80 张。达到上限后，最旧的未保留记录会被清理。')}</p>}
       {!hydrated || !privacyReady ? <p role="status" className="text-muted-foreground">{t('正在读取历史记录…')}</p>
-        : visible.length === 0 ? <EmptyState icon={HistoryIcon} title={term ? t('没有匹配的历史记录') : t('暂无生成记录')} />
+        : visible.length === 0 ? <EmptyState icon={HistoryIcon} title={filtered ? t('没有匹配的历史记录') : t('暂无生成记录')} />
           : <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
             {visible.map((item) => (
-              <li key={item.id} className="min-w-0 overflow-hidden rounded-lg border bg-background">
+              <li key={historyRowKey(item)} className="relative min-w-0 overflow-hidden rounded-lg border bg-background">
+                <label className="absolute top-2 left-2 flex cursor-pointer items-center gap-1.5 rounded-md border bg-background/95 px-2 py-1 text-xs shadow-sm">
+                  <input type="checkbox" className="size-4 accent-primary" checked={activeChecks.includes(historyRowKey(item))}
+                    aria-label={label('勾选成片', 'Select photo', 'เลือกรูป') + ' · ' + item.recipeSummary}
+                    onChange={e => {
+                      const key = historyRowKey(item)
+                      setChecked(e.target.checked ? [...liveChecks, key] : liveChecks.filter(row => row !== key))
+                    }} />
+                  {label('选片', 'Select', 'เลือก')}
+                </label>
                 <button type="button" aria-label={t('查看生成记录：{name}', { name: item.recipeSummary })}
                   className="block aspect-[4/5] w-full cursor-zoom-in bg-muted focus-visible:outline-2 focus-visible:outline-ring"
-                  onClick={() => setDetails(item.id)}>
+                  onClick={() => setDetails(historyRowKey(item))}>
                   <img src={item.imageUrl} alt={item.recipeSummary} loading="lazy" className="size-full object-contain" />
                 </button>
                 <div className="space-y-1.5 p-2.5">
@@ -105,33 +153,41 @@ function HistoryPage() {
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
                     <span className="max-w-full truncate font-mono" title={item.model}>{item.model}</span>
                     {historyMediaStatus(item) === 'unclassified' && <span>{t('未标记')}</span>}
-                    <time dateTime={new Date(item.createdAt).toISOString()}>{new Date(item.createdAt).toLocaleString()}</time>
+                    <HistoryTime value={item.createdAt} />
                   </div>
                   {item.snapshot?.recipe.editBranch && <div className="text-xs text-muted-foreground">
-                    {t('编辑分支')} · {history.some(entry => entry.id === item.snapshot?.recipe.editBranch?.parentId)
-                      ? <button type="button" className="underline" onClick={() => setDetails(item.snapshot!.recipe.editBranch!.parentId)}>{t('查看原成片')}</button>
+                    {t('编辑分支')} · {byId.has(item.snapshot.recipe.editBranch.parentId)
+                      ? <button type="button" className="underline" onClick={() => setDetails(byId.get(item.snapshot!.recipe.editBranch!.parentId))}>{t('查看原成片')}</button>
                       : t('原成片不在当前可见历史中')}
                   </div>}
                   <ManualPrivacyTag kind="result" id={item.id} inherited={outputIsPrivate(item,privacyMarks) && !isMarked(privacyMarks,'result',item.id)} />
                   <div className="flex flex-wrap items-center gap-1">
-                    <Button variant="outline" size="sm" onClick={() => setDetails(item.id)}><SendIcon />{t('发送')}</Button>
+                    <Button variant="outline" size="sm" onClick={() => openGroup(item)}><Grid2X2Icon />
+                      {item.batchId ? label('同批选片', 'Review batch', 'ดูชุดนี้') : label('单张选片', 'Review photo', 'ดูรูปนี้')}
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => setDetails(historyRowKey(item))}><SendIcon />{t('发送')}</Button>
                     <RetainHistoryButton item={item} />
                     <Button variant="outline" size="sm" onClick={()=>setShelf({mode:'add',historyId:item.id})}>{t('加入项目')}</Button>
                     <GalleryPublishButton item={item} />
                     <EditBranchButton item={item} compact />
                     <LocalInpaintButton item={item} compact />
-                    <Button variant={availableOutputIds.includes(item.id) ? 'secondary' : 'ghost'} size="icon-sm" aria-label={t('加入成片对比')}
-                      title={t('加入成片对比')} aria-pressed={availableOutputIds.includes(item.id)} onClick={() => toggleOutput(item.id)}><Columns2Icon /></Button>
-                    <Button variant="ghost" size="icon-sm" aria-label={t('对比参考')} title={t('对比参考')} onClick={() => setComparing(item)}><ScanSearchIcon /></Button>
+                    <Button variant={availableOutputIds.includes(historyRowKey(item)) ? 'secondary' : 'ghost'} size="icon-sm" aria-label={t('加入成片对比')}
+                      title={t('加入成片对比')} aria-pressed={availableOutputIds.includes(historyRowKey(item))} onClick={() => toggleOutput(historyRowKey(item))}><Columns2Icon /></Button>
+                    <Button variant="ghost" size="icon-sm" aria-label={t('对比参考')} title={t('对比参考')} onClick={() => setComparing(historyRowKey(item))}><ScanSearchIcon /></Button>
                     <Button variant="ghost" size="icon-sm" aria-label={t('删除此记录')} title={t('删除此记录')} onClick={() => {
-                      if (window.confirm(t('确定删除这条生成记录？'))) removeHistoryItem(item.id)
+                      if (window.confirm(t('确定删除这条生成记录？'))) removeHistoryItem(item)
                     }}><Trash2Icon /></Button>
                   </div>
                 </div>
               </li>
             ))}
           </ul>}
-      {selected && <HistoryDetails key={selected.id} item={selected} close={() => setDetails(null)} reuse={() => {
+      {hydrated && privacyReady && (details || focus) && <HistorySelection
+        key={details ? 'row:' + details : 'focus:' + focus}
+        initialKey={details ?? (focused && historyRowKey(focused))} rows={byKey} close={() => {
+        setDetails(undefined)
+        if (focus) void navigate({ to: '/history', search: {}, replace: true })
+      }} reuse={selected => {
         void readPrivacyMarks().then(marks => {
           if (outputIsPrivate(selected,marks)) return
           setCustomPrompt(selected.prompt)
@@ -146,15 +202,41 @@ function HistoryPage() {
   )
 }
 
+function HistoryTime({ value }: { value: number }) {
+  const date = new Date(value)
+  if (!Number.isFinite(value) || !Number.isFinite(date.getTime())) {
+    return <span>{label('时间未知', 'Unknown date', 'ไม่ทราบเวลา')}</span>
+  }
+  return <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>
+}
+
+// Pin the record at open time, including links from the workbench. A peer may
+// replace a pack under the same ID while its restore confirmation is open.
+function HistorySelection({ initialKey, rows, close, reuse }: {
+  initialKey?: string
+  rows: Map<string, GenerationHistoryItem>
+  close: () => void
+  reuse: (item: GenerationHistoryItem) => void
+}) {
+  const [key] = useState(initialKey)
+  const current = key && rows.get(key)
+  useEffect(() => { if (!current) close() }, [current, close])
+  return current ? <HistoryDetails item={current} close={close} reuse={() => reuse(current)} /> : null
+}
+
 function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; close: () => void; reuse: () => void }) {
   const { setPortrait, setCostume, setPose, addExtraImage, setPrivacyMark, recipe, restoreHistoryDraft, canUndoHistoryDraft, undoHistoryDraft } = useStudio()
   const navigate = useNavigate()
   const [confirmRestore, setConfirmRestore] = useState(false)
   const [restoring, setRestoring] = useState(false)
+  const pendingSend = useRef<AbortController | null>(null)
+  useLayoutEffect(() => () => pendingSend.current?.abort(), [])
+
   const snapshotProvider = item.snapshot?.settings?.activeProvider
   const canRestore = Boolean(item.snapshot?.recipe && (snapshotProvider === 'seedance' || snapshotProvider === 'runninghub-cn' || snapshotProvider === 'runninghub-global'))
 
   async function restore() {
+    if (sending || pendingSend.current || restoring) return
     setRestoring(true)
     setFeedback(null)
     try {
@@ -167,6 +249,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
     } finally { setRestoring(false) }
   }
   async function undo() {
+    if (pendingSend.current || restoring) return
     if (!window.confirm(t('撤销将恢复之前的草稿。当前草稿的改动将被替换，是否继续？'))) return
     try { await undoHistoryDraft(); toast.success(t('已撤销配方恢复')) }
     catch (error) { setFeedback({ error: true, message: t(error instanceof Error ? error.message : '配方保存失败，请检查浏览器存储空间') }) }
@@ -179,13 +262,29 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
   const selected = images.find((image) => image.id === selectedId) ?? images[0]
   const destinations = Object.keys(LABELS) as Destination[]
 
+  function cancelSend() {
+    pendingSend.current?.abort()
+    pendingSend.current = null
+    setSending(false)
+  }
+
   async function send() {
-    if (sending) return
+    if (sending || restoring || pendingSend.current) return
+    const controller = new AbortController()
+    pendingSend.current = controller
+    const { signal } = controller
+    async function markPrivate(id: string) {
+      signal.throwIfAborted()
+      await setPrivacyMark('asset', id, true)
+      if (signal.aborted) await setPrivacyMark('asset', id, false)
+    }
     setSending(true)
     setFeedback(null)
     try {
-      const privateLocal=outputIsPrivate(item,await readPrivacyMarks())
-      const response = await fetch(selected.url,privateLocal?{redirect:'error',credentials:'omit'}:undefined)
+      let privateLocal = outputIsPrivate(item, await readPrivacyMarks())
+      if (privateLocal && !editableRasterHref(selected.url) && !localProjectImage(selected.url)) throw new Error()
+      const response = await fetch(selected.url, privateLocal ? { signal, redirect: 'error', credentials: 'omit', referrerPolicy: 'no-referrer' } : { signal })
+      signal.throwIfAborted()
       if (!response.ok) throw new Error()
       const blob = await response.blob()
       const mime = await rasterImageMime(blob)
@@ -195,25 +294,39 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
       const name = selected.id === 'result' ? item.recipeSummary || selected.label : selected.label
       if (destination === 'extra') {
         const id=crypto.randomUUID()
-        if (privateLocal) await setPrivacyMark('asset',id,true)
+        privateLocal ||= outputIsPrivate(item, await readPrivacyMarks())
+        if (privateLocal) await markPrivate(id)
+        signal.throwIfAborted()
         addExtraImage({ name, url: dataUrl,id })
       }
       else {
         const bitmap = await createImageBitmap(raster)
         try {
           const references = uploadedReferences(name, dataUrl, bitmap.width, bitmap.height, blob.size)
-          if (privateLocal) await setPrivacyMark('asset',references[destination].id,true)
-          if (destination === 'portrait') setPortrait(references.portrait)
-          else if (destination === 'costume') setCostume(references.costume)
-          else setPose(references.pose)
+          privateLocal ||= outputIsPrivate(item, await readPrivacyMarks())
+          if (privateLocal) await markPrivate(references[destination].id)
+          signal.throwIfAborted()
+          const replaced = destination === 'portrait' ? setPortrait(references.portrait)
+            : destination === 'costume' ? setCostume(references.costume) : setPose(references.pose)
+          if (replaced === false) {
+            if (privateLocal) await setPrivacyMark('asset', references[destination].id, false)
+            setFeedback({ message: label('已取消替换，原参考图未变。', 'Replacement cancelled. Original reference kept.', 'ยกเลิกการแทนที่แล้ว เก็บรูปอ้างอิงเดิมไว้') })
+            return
+          }
         } finally { bitmap.close() }
       }
       setFeedback({ message: t('已发送到工作台：{slot}', { slot: t(LABELS[destination]) }) })
-    } catch { setFeedback({ error: true, message: t('无法读取这张历史图片，请检查原图是否仍可访问。') }) }
-    finally { setSending(false) }
+    } catch {
+      if (!signal.aborted) setFeedback({ error: true, message: t('无法读取这张历史图片，请检查原图是否仍可访问。') })
+    } finally {
+      if (pendingSend.current === controller && !signal.aborted) {
+        pendingSend.current = null
+        setSending(false)
+      }
+    }
   }
 
-  return <Dialog open onOpenChange={(open) => { if (!open && !sending && !restoring) close() }}>
+  return <Dialog open onOpenChange={(open) => { if (!open && !restoring) { cancelSend(); close() } }}>
     <DialogContent className="max-h-[90dvh] w-[95vw] overflow-y-auto sm:max-w-4xl">
       <DialogHeader>
         <DialogTitle className="wrap-anywhere pr-6">{t('生成记录详情')}</DialogTitle>
@@ -224,7 +337,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
         <div className="min-w-0 space-y-3">
           <div role="group" aria-label={t('本次生成的图片')} className="flex gap-2 overflow-x-auto pb-1">
             {images.map((image) => (
-              <button key={image.id} type="button" aria-pressed={image.id === selected.id} title={image.label} disabled={sending}
+              <button key={image.id} type="button" aria-pressed={image.id === selected.id} title={image.label} disabled={sending || restoring}
                 onClick={() => {
                   setFeedback(null)
                   setSelectedId(image.id)
@@ -239,7 +352,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
           {item.importedWork && <p className="text-xs text-muted-foreground">{t('只显示资料包内的参考图，不含原生成任务。')}</p>}
           {!item.snapshot && !item.importedWork && <p className="text-xs text-muted-foreground">{t('这条旧记录没有生成快照，无法确定当时的参考图。')}</p>}
           <label className="block text-sm font-medium">{t('放入位置')}
-            <select className="mt-1 h-9 w-full rounded-md border bg-background px-2" value={destination} disabled={sending}
+            <select className="mt-1 h-9 w-full rounded-md border bg-background px-2" value={destination} disabled={sending || restoring}
               onChange={(e) => { setFeedback(null); setDestination(e.target.value as Destination) }}>
               {destinations.map((slot) => <option key={slot} value={slot}>
                 {slot !== 'extra' && recipe[slot] ? t('替换{slot}', { slot: t(LABELS[slot]) }) : t(LABELS[slot])}
@@ -247,7 +360,9 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
             </select>
           </label>
           <div className="flex flex-wrap gap-2">
-            <Button disabled={sending} onClick={() => void send()}><SendIcon />{sending ? t('正在保存…') : t('发送到工作台')}</Button>
+            <Button disabled={sending || restoring} onClick={() => void send()}><SendIcon />{sending ? t('正在保存…') : t('发送到工作台')}</Button>
+            {sending && <Button type="button" variant="outline" onClick={cancelSend}>{label('取消发送', 'Cancel transfer', 'ยกเลิกการส่ง')}</Button>}
+            {selected.id === 'result' && !sending && !restoring && <PhotoSurveyContinue item={item} />}
             {selected.id === 'result' && <GalleryPublishButton item={item} />}
             <ExportWorkPackButton item={item} />
             <Button variant="outline" size="icon" title={t('下载图片')} aria-label={t('下载图片')} asChild>
@@ -261,11 +376,11 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
             <ul className="list-inside list-disc">{images.slice(1).map(image => <li key={image.id}>{image.label}</li>)}</ul>
             <p className="line-clamp-3 whitespace-pre-wrap break-all">{item.snapshot?.prompt || t('空提示词')}</p>
             <div className="flex flex-wrap gap-2">
-              <Button type="button" disabled={restoring} onClick={() => void restore()}>{t('确认恢复整套草稿')}</Button>
-              <Button type="button" variant="outline" disabled={restoring} onClick={() => setConfirmRestore(false)}>{t('取消')}</Button>
+              <Button type="button" disabled={restoring || sending} onClick={() => void restore()}>{t('确认恢复整套草稿')}</Button>
+              <Button type="button" variant="outline" disabled={restoring || sending} onClick={() => setConfirmRestore(false)}>{t('取消')}</Button>
             </div>
-          </div> : <Button type="button" variant="outline" disabled={sending} onClick={() => setConfirmRestore(true)}>{t('恢复整套草稿')}</Button>)}
-          {canUndoHistoryDraft && <Button type="button" variant="ghost" disabled={restoring} onClick={() => void undo()}>{t('撤销配方恢复')}</Button>}
+          </div> : <Button type="button" variant="outline" disabled={sending || restoring} onClick={() => setConfirmRestore(true)}>{t('恢复整套草稿')}</Button>)}
+          {canUndoHistoryDraft && <Button type="button" variant="ghost" disabled={restoring || sending} onClick={() => void undo()}>{t('撤销配方恢复')}</Button>}
           <p role={feedback?.error ? 'alert' : 'status'} className={`min-h-4 wrap-anywhere text-xs ${feedback?.error ? 'text-destructive' : 'text-muted-foreground'}`}>
             {feedback?.message}
           </p>
@@ -273,7 +388,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
             <summary className="cursor-pointer">{t('提示词')}</summary>
             <p className="my-2 max-h-36 overflow-auto whitespace-pre-wrap wrap-anywhere text-xs">{item.prompt}</p>
             {item.snapshot?.comfyTrial && <TrialResultReview trialId={item.snapshot.comfyTrial.id} offerCompare={false} />}
-            {!item.privateLocal && <Button variant="outline" size="sm" onClick={reuse}>{t('复用词')}</Button>}
+            {!item.privateLocal && <Button variant="outline" size="sm" disabled={sending || restoring} onClick={reuse}>{t('复用词')}</Button>}
           </details>}
         </div>
       </div>

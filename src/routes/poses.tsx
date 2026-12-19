@@ -66,7 +66,8 @@ function BuiltInPoses() {
   const [viewMode, setViewMode] = useState<'group' | 'single'>('group')
   const [latest, setLatest] = useState(true)
   const [query, setQuery] = useState('')
-  const [shown, setShown] = useState(60)
+  const [page, setPage] = useState(1)
+  const shown = page * (viewMode === 'single' ? 96 : 60)
   const [hoverAngles, setHoverAngles] = useState<Record<string, string>>({})
   const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem } | null>(null)
 
@@ -93,31 +94,24 @@ function BuiltInPoses() {
 
   const q = query.trim().toLowerCase()
 
-  const filteredGroups = useMemo(() => {
-    const hits = baseGroups.filter((g) => {
-      if (activeLine && g.system !== activeLine) return false
-      if (category !== 'all' && g.category !== category) return false
-      return g.items.some((it) => {
-        if (t8Only && !isT8Pose(it)) return false
-        if (angle && it.角度 !== angle) return false
-        if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
-        return true
-      })
-    })
-    return latest ? sortCatalogByDate(hits, (g) => g.items.map((item) => item.catalogAddedOn ?? '').sort().at(-1)) : hits
-  }, [baseGroups, activeLine, category, angle, q, latest, t8Only])
-
   const filteredSingles = useMemo(() => {
     const hits = baseItems.filter((it) => {
       if (t8Only && !isT8Pose(it)) return false
       if (activeLine && it.体系 !== activeLine) return false
       if (category !== 'all' && it.分类 !== category) return false
       if (angle && it.角度 !== angle) return false
-      if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系])}`.toLowerCase().includes(q)) return false
+      if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${it.角度} ${it.检索} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系, it.角度])}`.toLowerCase().includes(q)) return false
       return true
     })
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
   }, [baseItems, activeLine, category, angle, q, latest, t8Only])
+
+  // The thumbnail, quick-add button and viewer must start on the same matching pose.
+  const matched = useMemo(() => new Set(filteredSingles.map(item => item.id)), [filteredSingles])
+  const filteredGroups = useMemo(() => {
+    const hits = baseGroups.filter(group => group.items.some(item => matched.has(item.id)))
+    return latest ? sortCatalogByDate(hits, (g) => g.items.map((item) => item.catalogAddedOn ?? '').sort().at(-1)) : hits
+  }, [baseGroups, latest, matched])
 
   const resetFilters = () => {
     setLine('')
@@ -126,7 +120,8 @@ function BuiltInPoses() {
     setT8Only(false)
     setLatest(true)
     setQuery('')
-    setShown(60)
+    setHoverAngles({})
+    setPage(1)
   }
 
   // Keyboard navigation in dialog
@@ -146,20 +141,21 @@ function BuiltInPoses() {
         const nextIdx = viewer.groupIndex + dir
         if (nextIdx >= 0 && nextIdx < filteredGroups.length) {
           const nextGrp = filteredGroups[nextIdx]
-          const nextItem = nextGrp.angles[viewer.item.角度] || nextGrp.order[0]
+          const sameAngle = nextGrp.angles[viewer.item.角度]
+          const nextItem = sameAngle && matched.has(sameAngle.id) ? sameAngle : nextGrp.order.find(item => matched.has(item.id))!
           setViewer({ groupIndex: nextIdx, item: nextItem })
         }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [viewer, filteredGroups])
+  }, [viewer, filteredGroups, matched])
 
   const getActiveGroupItem = (group: PoseGroup): PoseItem => {
-    const overrideAngle = hoverAngles[group.key]
-    if (overrideAngle && group.angles[overrideAngle]) return group.angles[overrideAngle]
-    if (angle && group.angles[angle]) return group.angles[angle]
-    return group.order[0]
+    const hovered = group.angles[hoverAngles[group.key]]
+    if (hovered && matched.has(hovered.id)) return hovered
+    return group.order.find(item => item.id === recipe.pose?.id && matched.has(item.id))
+      ?? group.order.find(item => matched.has(item.id))!
   }
 
   const totalCount = viewMode === 'group' ? filteredGroups.length : filteredSingles.length
@@ -201,7 +197,7 @@ function BuiltInPoses() {
                 size="sm"
                 onClick={() => {
                   setViewMode('group')
-                  setShown(60)
+                  setPage(1)
                 }}
               >
                 {t('分组')}
@@ -211,13 +207,13 @@ function BuiltInPoses() {
                 size="sm"
                 onClick={() => {
                   setViewMode('single')
-                  setShown(96)
+                  setPage(1)
                 }}
               >
                 {t('单张')}
               </Button>
             </div>
-            <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewer(null); setShown(viewMode === 'single' ? 96 : 60) }} />
+            <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewer(null); setPage(1) }} />
       </div>
 
       {/* 体系切换药丸 */}
@@ -228,7 +224,7 @@ function BuiltInPoses() {
             setT8Only(false)
             setLine('')
             setCategory('all')
-            setShown(60)
+            setPage(1)
           }}
           className={cn(
             'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
@@ -238,7 +234,7 @@ function BuiltInPoses() {
           {t('全部')} ({baseItems.length})
         </button>
         <button type="button" aria-pressed={t8Only}
-          onClick={() => { setT8Only(!t8Only); setLine(''); setCategory('all'); setViewer(null); setShown(60) }}
+          onClick={() => { setT8Only(!t8Only); setLine(''); setCategory('all'); setViewer(null); setPage(1) }}
           className={cn('shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
             t8Only ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground hover:text-foreground')}>
           {t('T8原创')} ({baseItems.filter(isT8Pose).length})
@@ -253,7 +249,7 @@ function BuiltInPoses() {
               onClick={() => {
                 setLine(l)
                 setCategory('all')
-                setShown(60)
+                setPage(1)
               }}
               className={cn(
                 'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
@@ -271,7 +267,7 @@ function BuiltInPoses() {
               requestUnlockNsfw(() => {
                 setLine('全身单人・性感系')
                 setCategory('all')
-                setShown(60)
+                setPage(1)
               })
             }
             className="shrink-0 rounded-full border border-dashed border-rose-500/40 bg-rose-500/5 px-3.5 py-1.5 text-sm font-medium text-rose-600 transition-colors hover:bg-rose-500/10 dark:text-rose-400"
@@ -289,7 +285,7 @@ function BuiltInPoses() {
             value={query}
             onChange={(e) => {
               setQuery(e.target.value)
-              setShown(60)
+              setPage(1)
             }}
             placeholder={t('搜索姿势名称、编号 (如 P001)、分类或 ID…')}
             className="bg-background pl-9"
@@ -300,7 +296,7 @@ function BuiltInPoses() {
           value={category}
           onValueChange={(v) => {
             setCategory(v)
-            setShown(60)
+            setPage(1)
           }}
         >
           <SelectTrigger className="w-full bg-background">
@@ -321,9 +317,11 @@ function BuiltInPoses() {
             <button
               key={a || 'all'}
               type="button"
+              aria-pressed={angle === a}
               onClick={() => {
                 setAngle(a)
-                setShown(60)
+                setHoverAngles({})
+                setPage(1)
               }}
               className={cn(
                 'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
@@ -348,7 +346,7 @@ function BuiltInPoses() {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filteredGroups.slice(0, shown).map((group, gIdx) => {
             const item = getActiveGroupItem(group)
-            const picked = recipe.pose?.id === item.id
+            const picked = recipe.pose?.id === item.id && Boolean(recipe.pose.useDepth) === poseDepthMode
             return (
               <div
                 key={group.key}
@@ -406,10 +404,12 @@ function BuiltInPoses() {
                       <button
                         key={ang}
                         type="button"
+                        aria-pressed={isCurrent}
+                        disabled={!matched.has(angItem.id)}
                         onMouseEnter={() => setHoverAngles((prev) => ({ ...prev, [group.key]: ang }))}
                         onClick={() => setHoverAngles((prev) => ({ ...prev, [group.key]: ang }))}
                         className={cn(
-                          'overflow-hidden rounded-lg border p-0.5 transition',
+                          'overflow-hidden rounded-lg border p-0.5 transition disabled:opacity-30',
                           isCurrent ? 'border-primary bg-background' : 'border-transparent opacity-75 hover:opacity-100'
                         )}
                       >
@@ -431,7 +431,7 @@ function BuiltInPoses() {
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
           {filteredSingles.slice(0, shown).map((item) => {
-            const picked = recipe.pose?.id === item.id
+            const picked = recipe.pose?.id === item.id && Boolean(recipe.pose.useDepth) === poseDepthMode
             const gIdx = filteredGroups.findIndex((g) => g.items.some((x) => x.id === item.id))
             return (
               <div
@@ -483,7 +483,7 @@ function BuiltInPoses() {
 
       {shown < totalCount && (
         <div className="flex justify-center pt-2">
-          <Button variant="outline" onClick={() => setShown((s) => s + 60)}>
+          <Button variant="outline" onClick={() => setPage(current => current + 1)}>
             {t('加载更多（剩余 {n} {unit}）', { n: totalCount - shown, unit: viewMode === 'group' ? t('组') : t('张') })}
           </Button>
         </div>

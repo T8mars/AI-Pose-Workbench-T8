@@ -25,7 +25,7 @@ else {
     window.focus()
   })
   app.whenReady().then(openWorkbench).catch((error) => {
-    dialog.showErrorBox('AI Pose Workbench · T8', error.code === 'EADDRINUSE'
+    dialog.showErrorBox('AI 写真创作工作台 · T8', error.code === 'EADDRINUSE'
       ? '端口 4273 已被占用。关闭占用端口的程序后再打开工作台。'
       : '工作台启动失败。\n' + error.message)
     app.quit()
@@ -48,7 +48,7 @@ async function openWorkbench() {
 
   const versionSuffix = ' v' + app.getVersion()
   const versionedTitle = (title) => {
-    const text = title?.trim() || 'AI Pose Workbench · T8'
+    const text = title?.trim() || 'AI 写真创作工作台 · T8'
     return text.endsWith(versionSuffix) ? text : text + versionSuffix
   }
   window = new BrowserWindow({
@@ -203,7 +203,7 @@ async function checkAtStartup(owner, reserveRestart) {
       currentVersion: app.getVersion(), publicKey: UPDATE_PUBLIC_KEY, directory: folder,
       confirm: async (update) => {
         approved = await ask({
-          type: 'info', title: '发现新版 · AI Pose Workbench T8',
+          type: 'info', title: '发现新版 · AI 写真创作工作台',
           message: '发现新版 v' + update.version + '（当前 v' + app.getVersion() + '）',
           detail: update.notes + '\n\n大小约 ' + Math.ceil(update.size / 1024 / 1024) + ' MB。下载前需要你确认，旧版文件会保留。',
           buttons: ['下载更新', '暂不更新'], defaultId: 1, cancelId: 1, noLink: true,

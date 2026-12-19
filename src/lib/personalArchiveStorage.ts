@@ -32,9 +32,11 @@ export async function applyPersonalImport(archive: PersonalArchive, catalogue: P
   })
   window.dispatchEvent(new Event(PERSONAL_CHANGED))
   if (typeof BroadcastChannel !== 'undefined') {
-    const bus = new BroadcastChannel(PERSONAL_CHANGED)
-    bus.postMessage(null)
-    bus.close()
+    // Notification is advisory: the IndexedDB transaction already committed.
+    try {
+      const bus = new BroadcastChannel(PERSONAL_CHANGED)
+      try { bus.postMessage(null) } finally { bus.close() }
+    } catch { /* Other tabs can still reload the committed data. */ }
   }
   return plan
 }

@@ -29,7 +29,7 @@ export const navGroups: NavGroup[] = [
     label: '工作台',
     items: [
       { title: '图库总览', to: '/', icon: LayoutDashboardIcon },
-      { title: 'AI 角色合成台', to: '/studio', icon: SparklesIcon, badge: 'PRO' },
+      { title: 'AI 写真创作工作台', to: '/studio', icon: SparklesIcon, badge: 'PRO' },
       { title: '历史记录', to: '/history', icon: HistoryIcon },
       { title: '真真 AI 画廊', to: '/gallery', icon: ImagesIcon },
     ],

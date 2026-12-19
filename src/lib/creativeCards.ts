@@ -5,7 +5,7 @@ import { referenceImageUrl } from './recipeImages'
 import { portableWorkRaster } from './workPackRaster'
 import { editableRasterHref } from './localInpaintBrowser'
 import { blobToDataUrl } from './imageFiles'
-import { editNamedDrafts, type NamedDraft } from './namedDrafts'
+import { editNamedDrafts, normalizeDraftName, reviewedDraft, sameDraftName, type NamedDraft } from './namedDrafts'
 import { STYLE_CARD_NOTE_LIMIT, STYLE_PRESETS } from './stylePresets'
 import type { StudioDraft } from './studioDraft'
 import type { ApiConfig, CharacterAngleView, CostumeItem, PortraitItem, RecipeState } from '@/types/gallery'
@@ -13,6 +13,7 @@ import { activeCharacterViews, validCharacterViews } from './characterAngles'
 
 export const CREATIVE_CARDS_KEY='t8_creative_cards_v1'
 export const CREATIVE_CARDS_LIMIT=24
+export const CREATIVE_CARD_NAME_LIMIT=40
 const bytesLimit=50*1024*1024
 const oneCardLimit=12*1024*1024
 
@@ -27,7 +28,10 @@ export type CreativeCard=CardBase & (
 export type CaptureCreativeCard={kind:CreativeCardKind;name:string;note:string;privateLocal:boolean;views?:CharacterAngleView[]; portraitId?:string}
 
 function normalizeLabel(s:string,max:number) {
-  return Array.from(s.normalize('NFKC').replace(/[\x00-\x1f\x7f]/g,' ').trim().replace(/\s+/g,' ')).slice(0,max).join('')
+  return Array.from(creativeCardName(s)).slice(0,max).join('')
+}
+export function creativeCardName(value:string) {
+  return normalizeDraftName(value.replace(/\p{Cc}/gu,' '))
 }
 function hasAccessDetail(value:string, config:ApiConfig) {
   return graphContainsCredentials(value) || /(?:https?:\/\/|\b(?:authorization|api[_ -]?key|token|password|secret)\s*[:=])/i.test(value)
@@ -66,13 +70,13 @@ async function localCreativeRaster(source:string) {
 
 export async function captureCreativeCard(input:CaptureCreativeCard,recipe:RecipeState,config:ApiConfig,marks:PrivacyMarks,
  {id,at,encode=localCreativeRaster}:{id:string;at:number;encode?:typeof localCreativeRaster}):Promise<CreativeCard> {
-  const name=normalizeLabel(input.name,40)
-  if (!name || hasAccessDetail(name,config)) throw new Error('请输入不包含连接信息的创作卡名称。')
+  const name=creativeCardName(input.name)
+  if (!name || Array.from(name).length>CREATIVE_CARD_NAME_LIMIT || hasAccessDetail(name,config)) throw new Error('请输入不包含连接信息的创作卡名称。')
   const privateLocal=input.privateLocal || recipeIsPrivate(recipe,marks) || input.kind==='costume' && recipe.costume?.source==='fan'
   const base={id,createdAt:at,name,revision:1,bytes:0,...(privateLocal?{privateLocal:true as const}:{})}
   if (input.kind==='style') {
     const source=input.note.trim()
-    if (source.length>STYLE_CARD_NOTE_LIMIT || hasAccessDetail(source,config) || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(source)) {
+    if (source.length>STYLE_CARD_NOTE_LIMIT || hasAccessDetail(source,config) || /\p{Cc}/u.test(source.replace(/[\t\n\r]/g,''))) {
       throw new Error('风格补充过长，或包含连接信息。请只填写画面要求。')
     }
     const preset=Object.hasOwn(STYLE_PRESETS,config.stylePreset)?config.stylePreset:'realistic'
@@ -127,7 +131,7 @@ export function readableCreativeCards(value:unknown):CreativeCard[] {
 export function appendCreativeCard(previous:unknown,card:CreativeCard) {
   const before=readableCreativeCards(previous)
   if (before.length>=CREATIVE_CARDS_LIMIT) throw new Error('创作卡架已满，请先删除不再使用的卡。')
-  if (before.some(row=>row.id===card.id || row.kind===card.kind && row.name.toLocaleLowerCase()===card.name.toLocaleLowerCase())) throw new Error('已有同类同名创作卡。')
+  if (before.some(row=>row.id===card.id || row.kind===card.kind && sameDraftName(row.name,card.name))) throw new Error('已有同类同名创作卡。')
   const bytes=new TextEncoder().encode(JSON.stringify(card)).byteLength
   if (bytes>oneCardLimit || bytes+before.reduce((sum,row)=>sum+row.bytes,0)>bytesLimit) throw new Error('创作卡素材超过本机容量，请缩小图片或删除不用的卡。')
   return [{...card,bytes},...before]
@@ -155,8 +159,15 @@ export function projectCreativeCard(draft:StudioDraft,card:CreativeCard,marks:Pr
   if (creativeCardPrivate(card,marks)) result.recipe={...result.recipe,privateLocal:true}
   return result
 }
-export function applyCreativeToNamed(previous:NamedDraft[]|undefined,target:{id:string;revision:number},card:CreativeCard,marks:PrivacyMarks,safe:boolean,now:number) {
-  const found=previous?.find(row=>row.id===target.id && row.revision===target.revision)
+// A portable draft can have the literal ID "current". Keep the editor option
+// separate from stored IDs, and bind confirmation to what the user selected.
+export function creativeDestination(row?:Pick<NamedDraft,'id'>) {
+  return row ? 'draft:' + row.id : 'current'
+}
+export function applyCreativeToNamed(previous:NamedDraft[]|undefined,target:NamedDraft|Pick<NamedDraft,'id'|'revision'>,card:CreativeCard,marks:PrivacyMarks,safe:boolean,now:number) {
+  // The shelf passes its reviewed row through the store into the write transaction.
+  const found='draft' in target ? reviewedDraft(previous,target) :
+    previous?.find(row=>row.id===target.id && row.revision===target.revision)
   if (!found) throw new Error('此草稿已在其他页面更改，请重新打开后再操作。')
   if (safe && (isMarked(marks,'draft',found.id) || recipeIsPrivate(found.draft.recipe,marks) || recipeHasRestrictedReference(found.draft.recipe))) {
     throw new Error('这份草稿含私密内容，请先解锁当前会话。')

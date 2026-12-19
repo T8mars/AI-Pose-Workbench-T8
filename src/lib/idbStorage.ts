@@ -71,8 +71,30 @@ export async function idbWrite<T>(key: string, value: T): Promise<void> {
   } finally { db.close() }
 }
 
-export async function idbWriteMany(entries: readonly (readonly [string, unknown])[]): Promise<void> {
-  const db = await openDb()
+type StorageEntries = readonly (readonly [string, unknown])[]
+
+// Opening a fresh database after showing a selection can lose the write on
+// immediate navigation. Warm one editor-only connection during hydration.
+// A closed or upgrading database falls back to opening a new connection.
+export function createDraftWriter() {
+  let live = true
+  let connection: IDBDatabase | undefined
+  function close() {
+    live = false
+    connection?.close()
+    connection = undefined
+  }
+  void openDb().then(db => {
+    if (!live) { db.close(); return }
+    connection = db
+    db.onversionchange = close
+    db.onclose = close
+  }).catch(() => { /* The next actual save reports storage failures. */ })
+  return { write: (entries: StorageEntries) => idbWriteMany(entries, connection), close }
+}
+
+export async function idbWriteMany(entries: StorageEntries, connection?: IDBDatabase): Promise<void> {
+  const db = connection ?? await openDb()
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite')
@@ -81,12 +103,13 @@ export async function idbWriteMany(entries: readonly (readonly [string, unknown]
       try {
         const store = tx.objectStore(STORE_NAME)
         for (const [key, value] of entries) store.put(value, key)
+        tx.commit?.()
       } catch (error) {
         tx.abort()
         reject(error)
       }
     })
-  } finally { db.close() }
+  } finally { if (!connection) db.close() }
 }
 
 // Read and update within one transaction so a second tab cannot overwrite a newly queued job.

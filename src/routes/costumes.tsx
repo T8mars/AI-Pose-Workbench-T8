@@ -238,7 +238,7 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
   const filtered = useMemo(() => {
     const hits = categoryCostumes.filter((item) => {
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
-      if (q && !`${item.检索} ${costumeSourceId(item) === 'system' ? 'T8原创' : ''} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
+      if (q && !`${item.id} ${item.服装名称} ${item.关键词} ${item.检索} ${costumeSourceId(item) === 'system' ? 'T8原创' : ''} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
       return true
     })
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
@@ -257,7 +257,8 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
     return () => { current = false }
   }, [viewedItem])
   const inspected = viewedItem?.source === 'fan' && fullView?.id === viewedItem.id ? fullView : viewedItem
-  const currentItem = inspected ? selectCostumeView(inspected, view.itemId === inspected.id ? view.id : 'front') : null
+  const currentItem = inspected ? selectCostumeView(inspected, view.itemId === inspected.id ? view.id
+    : recipe.costume?.id === inspected.id ? recipe.costume.selectedView : 'front') : null
 
   function pickCostume(item: CostumeItem) {
     const revision = ++picking.current
@@ -421,12 +422,16 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filtered.slice(0, shown).map((item, idx) => {
             const picked = recipe.costume?.id === item.id
+            const card = picked && item.views ? selectCostumeView(item, recipe.costume?.selectedView) : item
             return (
               <div
                 key={item.id}
                 className="group flex flex-col overflow-hidden rounded-[20px] bg-muted p-2 transition hover:-translate-y-0.5 hover:shadow-md"
               >
-                <CostumeThumbnail key={item.缩略图} item={item} onOpen={() => setViewerIndex(idx)} picked={picked} onToggle={() => pickCostume(item)} />
+                <CostumeThumbnail key={card.缩略图} item={card} onOpen={() => {
+                  setView({ itemId: card.id, id: card.selectedView ?? 'front' })
+                  setViewerIndex(idx)
+                }} picked={picked} onToggle={() => pickCostume(card)} />
 
                 <div className="flex flex-1 flex-col justify-between px-1.5 pt-2.5 pb-1">
                   <div>

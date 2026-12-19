@@ -37,6 +37,12 @@ export async function reopenScene(id:string){
  if(!blob&&scene.source!=='builtin')throw Error('本机缺少场景使用的 GLB，原参考图未改动。')
  return {scene,blob}
 }
+/** Only for a fresh, unpublished use-only capture rejected by the recipe slot.
+ * Never discard the content-addressed model: earlier scenes may share it. */
+export async function discardUnusedPoseScene(id:string){
+ const key=sceneKey(id)
+ await idbUpdateMany([key],()=>({writes:[],deletes:[key],result:true}))
+}
 export async function persistScene(scene:ScenePose,blob:Blob|null,title:string,output:Output,shots:{angle:string;url:string;width?:number;height?:number}[],save:boolean){
  const id=crypto.randomUUID(),sk=sceneKey(id),mk=modelKey(scene.source)
  const rows:PoseItem[]=shots.map(({angle,url,width,height})=>{

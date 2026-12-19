@@ -1,4 +1,5 @@
 import { ZoomViewport } from '@/components/common/ZoomViewport'
+import { LockedReferenceHint } from '@/components/common/CustomReferenceLibrary'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import {
@@ -15,7 +16,7 @@ import {
   Trash2Icon,
   UploadIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { isMaintainedPortrait, isT8Portrait, portraitsQuery } from '@/api/gallery'
 import { CatalogOrder } from '@/components/common/CatalogOrder'
@@ -45,7 +46,7 @@ const CUSTOM_FACE_SECTION = CUSTOM_REFERENCE_SECTIONS.portrait
 
 function PortraitsPage() {
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
-  const { recipe, togglePortrait, setPortrait, customFaces } = useStudio()
+  const { recipe, togglePortrait, setPortrait, customFaces, photoLocks, hydrated } = useStudio()
   const uploadRef = useRef<HTMLInputElement>(null)
   const [uploading, setUploading] = useState(false)
   const [uploadErrors, setUploadErrors] = useState<string[]>([])
@@ -57,7 +58,11 @@ function PortraitsPage() {
   const [latest, setLatest] = useState(true)
   const [query, setQuery] = useState('')
   const [shown, setShown] = useState(60)
-  const [viewerIndex, setViewerIndex] = useState<number | null>(null)
+  const [viewerId, setViewerId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const selectedFace = recipe.portrait?.source === 'upload' ? recipe.portrait.id : undefined
+  const latestFace = useRef({ selectedFace, setPortrait })
+  useLayoutEffect(() => { latestFace.current = { selectedFace, setPortrait } }, [selectedFace, setPortrait])
 
   const styleOptions = useMemo(() => {
     const sub = portraits.filter((p) => (!section || (section === 't8' ? isT8Portrait(p) : p.分区 === section)) && (!hair || p.发长 === hair))
@@ -73,13 +78,21 @@ function PortraitsPage() {
       if (hair && item.发长 !== hair) return false
       if (styleName !== 'all' && item.发型名称 !== styleName) return false
       if (onlyHot && !item.热门) return false
-      if (q && !`${item.检索} ${isT8Portrait(item) ? 'T8原创' : ''} ${localSearchText([item.分区, item.发长, item.发型名称, item.标题])}`.toLowerCase().includes(q)) return false
+      if (q && !`${item.id} ${item.发型名称} ${item.标题} ${item.检索} ${isT8Portrait(item) ? 'T8原创' : ''} ${localSearchText([item.分区, item.发长, item.发型名称, item.标题])}`.toLowerCase().includes(q)) return false
       return true
     })
     return latest && section !== CUSTOM_FACE_SECTION ? sortCatalogByDate(hits, (item) => item.catalogAddedOn, (a, b) => Number(isMaintainedPortrait(b)) - Number(isMaintainedPortrait(a))) : hits
   }, [portraits, section, hair, styleName, onlyHot, q, customFaces.items, latest])
 
+  // A peer tab can prepend or delete a face while this dialog is open.
+  const index = viewerId === null ? -1 : filtered.findIndex(item => item.id === viewerId)
+  const viewerIndex = index < 0 ? null : index
   const currentItem = viewerIndex !== null ? filtered[viewerIndex] : null
+  const locked = photoLocks.portrait && !!selectedFace && selectedFace === currentItem?.id
+  function setViewerIndex(next: number | null) {
+    setViewerId(next === null ? null : filtered[next]?.id ?? null)
+  }
+  if (viewerIndex === null && viewerId !== null) setViewerId(null)
 
   function openCustomFaces() {
     setSection(CUSTOM_FACE_SECTION)
@@ -105,17 +118,17 @@ function PortraitsPage() {
   }
 
   useEffect(() => {
-    if (viewerIndex === null || !filtered.length) return
+    if (viewerIndex === null || !filtered.length || deleting) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowRight') {
-        setViewerIndex((viewerIndex + 1) % filtered.length)
+        setViewerId(filtered[(viewerIndex + 1) % filtered.length].id)
       } else if (e.key === 'ArrowLeft') {
-        setViewerIndex((viewerIndex - 1 + filtered.length) % filtered.length)
+        setViewerId(filtered[(viewerIndex - 1 + filtered.length) % filtered.length].id)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [viewerIndex, filtered.length])
+  }, [viewerIndex, filtered, deleting])
 
   return (
     <>
@@ -134,6 +147,7 @@ function PortraitsPage() {
           </Button>
           <Button
             variant={onlyHot ? 'default' : 'outline'}
+            aria-pressed={onlyHot}
             size="sm"
             onClick={() => {
               if (section === CUSTOM_FACE_SECTION) setSection('')
@@ -152,15 +166,17 @@ function PortraitsPage() {
       <div className="flex gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:pb-0">
         <button
           type="button"
+          aria-pressed={!section && !hair && !onlyHot && styleName === 'all'}
           onClick={() => {
             setSection('')
             setHair('')
             setStyleName('all')
+            setOnlyHot(false)
             setShown(60)
           }}
           className={cn(
             'shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors',
-            section === '' && hair === ''
+            !section && !hair && !onlyHot && styleName === 'all'
               ? 'bg-primary text-primary-foreground'
               : 'bg-muted text-muted-foreground hover:text-foreground'
           )}
@@ -249,10 +265,10 @@ function PortraitsPage() {
           }}
         >
           <SelectTrigger className="w-full bg-background">
-            <SelectValue placeholder={t('全部 51 款日系发型')} />
+            <SelectValue placeholder={t('发型款式')} />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="all">{t('全部 51 款日系发型')}</SelectItem>
+            <SelectItem value="all">{t('全部')} · {t('发型款式')} ({styleOptions.length})</SelectItem>
             {styleOptions.map((s) => (
               <SelectItem key={s} value={s}>
                 {term(s)}
@@ -353,7 +369,7 @@ function PortraitsPage() {
       )}
 
       {/* 人像大图弹窗 */}
-      <Dialog open={viewerIndex !== null} onOpenChange={(o) => !o && setViewerIndex(null)}>
+      <Dialog open={viewerIndex !== null} onOpenChange={(o) => !o && !deleting && setViewerIndex(null)}>
         <DialogContent className="max-h-[90dvh] w-[95vw] max-w-4xl overflow-y-auto p-0 sm:max-w-4xl">
           {currentItem && viewerIndex !== null && (() => {
             const picked = recipe.portrait?.id === currentItem.id
@@ -364,7 +380,7 @@ function PortraitsPage() {
                   <Button
                     variant="secondary"
                     size="icon"
-                    aria-label={t('上一张图片')} className="absolute top-1/2 left-3 min-h-11 min-w-11 -translate-y-1/2 rounded-full shadow"
+                    disabled={deleting} aria-label={t('上一张图片')} className="absolute top-1/2 left-3 min-h-11 min-w-11 -translate-y-1/2 rounded-full shadow"
                     onClick={() => setViewerIndex((viewerIndex - 1 + filtered.length) % filtered.length)}
                   >
                     <ChevronLeftIcon className="size-4" />
@@ -372,7 +388,7 @@ function PortraitsPage() {
                   <Button
                     variant="secondary"
                     size="icon"
-                    aria-label={t('下一张图片')} className="absolute top-1/2 right-3 min-h-11 min-w-11 -translate-y-1/2 rounded-full shadow"
+                    disabled={deleting} aria-label={t('下一张图片')} className="absolute top-1/2 right-3 min-h-11 min-w-11 -translate-y-1/2 rounded-full shadow"
                     onClick={() => setViewerIndex((viewerIndex + 1) % filtered.length)}
                   >
                     <ChevronRightIcon className="size-4" />
@@ -422,7 +438,7 @@ function PortraitsPage() {
                   </div>
 
                   <div className="flex flex-col gap-2">
-                    <Button onClick={() => togglePortrait(currentItem)} variant={picked ? 'secondary' : 'default'}>
+                    <Button disabled={deleting} onClick={() => togglePortrait(currentItem)} variant={picked ? 'secondary' : 'default'}>
                       {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}
                       {picked ? t('已在角色配方中（点击移除）') : t('加入角色配方')}
                     </Button>
@@ -440,12 +456,14 @@ function PortraitsPage() {
                         </a>
                       </Button>
                     </div>
-                    {currentItem.source === 'upload' && <Button variant="outline" size="sm" onClick={() => {
-                      if (!window.confirm(t('确定删除这张自定义脸谱？'))) return
+                    {locked && <LockedReferenceHint />}
+                    {currentItem.source === 'upload' && <Button variant="outline" size="sm" disabled={!hydrated || locked || deleting} onClick={() => {
+                      if (locked || deleting || !window.confirm(t('确定删除这张自定义脸谱？'))) return
+                      setDeleting(true)
                       void customFaces.remove(currentItem.id).then(() => {
-                        if (picked) setPortrait(null)
+                        if (latestFace.current.selectedFace === currentItem.id) latestFace.current.setPortrait(null)
                         setViewerIndex(null)
-                      }).catch(() => toast.error(t('删除失败')))
+                      }).catch(() => toast.error(t('删除失败'))).finally(() => setDeleting(false))
                     }}><Trash2Icon />{t('删除脸谱')}</Button>}
                   </div>
                 </div>

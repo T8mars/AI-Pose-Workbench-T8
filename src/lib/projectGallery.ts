@@ -1,3 +1,4 @@
+import { localIdentity as projectSourceKey } from './localIdentity'
 import type { GenerationHistoryItem, GenerationSnapshot, RecipeState, WorkPackSlot } from '@/types/gallery'
 import { outputIsPrivate,isMarked,type PrivacyMarks } from './manualPrivacy'
 import { historyMediaStatus } from './generationPrivacy'
@@ -7,16 +8,18 @@ import { blobToDataUrl } from './imageFiles'
 import { editorOptions, type StudioDraft } from './studioDraft'
 import { poseImagePath, referenceImageUrl, uploadedReferences } from './recipeImages'
 import { activeCharacterViews } from './characterAngles'
-import { isRunningHubProvider,RUNNINGHUB_APPS } from './runningHubEndpoints'
 import { mergeStoredConfig,DEFAULT_API_CONFIG } from '@/store/studioConfig'
+import { PROVIDER_META } from '@/services/aiGenerator'
 
 export const PROJECT_GALLERY_KEY='t8_project_gallery_v1'
 export const PROJECT_GALLERY_CHANNEL='t8_project_gallery_v1'
 export const PROJECT_LIMIT=40
+export const PROJECT_NAME_LIMIT=40
 export const PROJECT_ASSET_LIMIT=240
 const SINGLE_LIMIT=26*1024*1024
 const STORAGE_LIMIT=256*1024*1024
-const publicRhIds=new Set<string>(Object.values(RUNNINGHUB_APPS).map(app=>app.appId))
+const catalogModel=(provider:GenerationHistoryItem['provider'],model:string)=>
+  model!=='custom' && PROVIDER_META[provider].models.some(option=>option.value===model)
 const empty = ():ProjectIndex=>({revision:0,projects:[],assets:[]})
 export type Project = { id:string; name:string; createdAt:number; picks:{assetId:string;addedAt:number}[] }
 export type ProjectAssetEntry = { id:string; source:string; sourceDate:number; provider:GenerationHistoryItem['provider']; title:string;
@@ -26,13 +29,7 @@ export type ProjectAsset = { entry:ProjectAssetEntry; output:GenerationHistoryIt
 
 export const projectAssetKey=(id:string)=>'t8_project_asset_' + id
 
-// An internal linkage, never a verbatim source task ID (which may contain an endpoint).
-// Including the ID's length and two independent hashes also avoids matching on a basename.
-export function projectSourceKey(id:string) {
-  let a=2166136261,b=5381
-  for(let i=0;i<id.length;i++){const c=id.charCodeAt(i);a=Math.imul(a^c,16777619);b=Math.imul(b,33)^c}
-  return id.length + '-' + (a>>>0).toString(16) + '-' + (b>>>0).toString(16)
-}
+export { projectSourceKey }
 
 export function readProjectIndex(value:unknown):ProjectIndex {
   if(value===undefined) return empty()
@@ -55,7 +52,7 @@ function safeText(value:unknown,connections:readonly string[]) {
 
 export function newProject(index:ProjectIndex,name:string,id:string,now:number,connections:readonly string[]) {
   const clean=safeText(name,connections)
-  if(!clean || Array.from(clean).length>40) throw new Error('项目名称须为 1–40 字，不包含连接地址或凭据。')
+  if(!clean || Array.from(clean).length>PROJECT_NAME_LIMIT) throw new Error('项目名称须为 1–40 字，不包含连接地址或凭据。')
   if(index.projects.length>=PROJECT_LIMIT) throw new Error('本机项目数量已达上限。')
   if(index.projects.some(project=>project.id===id || project.name.toLowerCase()===clean.toLowerCase())) throw new Error('已有同名项目。')
   return {...index,revision:index.revision+1,projects:[...index.projects,{id,name:clean,createdAt:now,picks:[]}]}
@@ -84,22 +81,23 @@ async function freezeRaster(url:string) {
   return {url:await blobToDataUrl(image.blob),width:image.width,height:image.height,bytes:image.blob.size}
 }
 
-function knownLocalRefs(recipe:RecipeState) {
+function knownLocalRefs(recipe:RecipeState,provider:GenerationHistoryItem['provider']) {
   const entries: Array<{slot:WorkPackSlot;url:string}>=[]
   if(recipe.portrait)entries.push({slot:'portrait',url:recipe.portrait.原图||recipe.portrait.缩略图})
   if(recipe.costume)entries.push({slot:'costume',url:recipe.costume.预览图||recipe.costume.原图||recipe.costume.缩略图})
   if(recipe.pose)entries.push({slot:'pose',url:poseImagePath(recipe.pose)})
   for(const r of recipe.extraImages||[])entries.push({slot:'extra',url:r.url})
-  for(const r of Object.values(recipe.workflowImages||{}))entries.push({slot:'workflow',url:r.url})
+  // Switching channels can leave dormant node images in the editor recipe.
+  if(provider==='comfyui')for(const r of Object.values(recipe.workflowImages||{}))entries.push({slot:'workflow',url:r.url})
   return entries
 }
 
-function optionsTextIsSafe(value:unknown,connections:readonly string[],key=''):boolean {
+function optionsTextIsSafe(value:unknown,connections:readonly string[],registeredModel?:string,key=''):boolean {
   if(value===undefined || value===null || typeof value==='boolean' || typeof value==='number')return true
-  if(typeof value==='string')return value==='' || (key==='model'&&publicRhIds.has(value)) ||
+  if(typeof value==='string')return value==='' || (key==='model'&&registeredModel===value) ||
     (key==='workflowId' && /^\d+-[\da-f]+-[\da-f]+$/.test(value)) || Boolean(safeText(value,connections))
   return !Array.isArray(value) && typeof value==='object' && Object.entries(value).every(([k,v])=>
-    (k.length<=80 && /^[a-z\d_.:-]+$/i.test(k) && !['__proto__','prototype','constructor'].includes(k) && optionsTextIsSafe(v,connections,k)))
+    (k.length<=80 && /^[a-z\d_.:-]+$/i.test(k) && !['__proto__','prototype','constructor'].includes(k) && optionsTextIsSafe(v,connections,registeredModel,k)))
 }
 
 async function freezeDraft(snap:GenerationSnapshot, source:GenerationHistoryItem, refs:{slot:WorkPackSlot;imageUrl:string}[],
@@ -108,12 +106,18 @@ async function freezeDraft(snap:GenerationSnapshot, source:GenerationHistoryItem
   const provider=snap.settings.activeProvider
   if(provider!==source.provider || !Object.hasOwn(DEFAULT_API_CONFIG.providers,provider))return undefined
   const selected=snap.models?.[provider]
-  const publicRh=isRunningHubProvider(provider)&&selected?.model===RUNNINGHUB_APPS[provider].appId
-  if(!selected || (!publicRh&&!safeText(selected.model,connections)) || (selected.customModel && !safeText(selected.customModel,connections)))return undefined
+  const registered=selected&&catalogModel(provider,selected.model)
+  // A catalog model ID can be longer than the credential detector's limit.
+  // Only match exact registered IDs; never exempt custom models or free text.
+  if(!selected || (!registered&&(provider==='seedance'||!safeText(selected.model,connections))) ||
+    (selected.customModel && !safeText(selected.customModel,connections)))return undefined
   const prompt=safeText(snap.prompt,connections)
   if(!prompt && snap.prompt.trim())return undefined
   const config=mergeStoredConfig({...snap.settings,providers:{[provider]:{model:selected.model,customModel:selected.customModel}}})
   const options=editorOptions(config,true)
+  // A one-provider project is not a legacy Gemini-only installation. Preserve
+  // the validated snapshot channel even when its selected model was the default.
+  options.activeProvider=provider
   options.models={[provider]:{model:selected.model,customModel:selected.customModel||''}}
   if(provider==='seedance') options.seedance={[selected.model]:options.seedance[selected.model]}
   else options.seedance={}
@@ -122,11 +126,11 @@ async function freezeDraft(snap:GenerationSnapshot, source:GenerationHistoryItem
   options.parameters=only?Object.fromEntries([only]):undefined
   options.oneProvider=true
   options.styleCardNote=undefined
-  if(!optionsTextIsSafe(options,connections))return undefined
+  if(!optionsTextIsSafe(options,connections,registered?selected.model:undefined))return undefined
   const restore:RecipeState={portrait:null,costume:null,pose:null,extraImages:[],...(privateLocal?{privateLocal:true as const}:{})}
   const compatibleWorkflow=provider==='comfyui'?options.parameters?.comfyui?.workflowId:undefined
   if(provider==='comfyui'&&!compatibleWorkflow)return undefined
-  const workflowKeys=Object.keys(snap.recipe.workflowImages||{})
+  const workflowKeys=provider==='comfyui'?Object.keys(snap.recipe.workflowImages||{}):[]
   if(workflowKeys.length>0 && snap.recipe.workflowImagesIdentity!==compatibleWorkflow)return undefined
   let workflowPos=0
   for(const ref of refs){
@@ -158,11 +162,12 @@ export async function freezeProjectAsset(source:GenerationHistoryItem,id:string,
   const image=await raster(source.imageUrl)
   const hidden=outputIsPrivate(source,marks)||historyMediaStatus(source)==='restricted'
   const authorPrivate=outputIsPrivate(source,marks)
-  const title=safeText(source.recipeSummary,connections).slice(0,80)||'项目成片'
+  const title=Array.from(safeText(source.recipeSummary,connections)).slice(0,80).join('')||'项目成片'
   const pinnedProvider=Object.hasOwn(DEFAULT_API_CONFIG.providers,source.provider)?source.provider:'comfyui'
-  const output:GenerationHistoryItem={id,createdAt:source.createdAt,provider:pinnedProvider,model:safeText(source.model,connections)||'local-work-pack',
+  const model=catalogModel(pinnedProvider,source.model) ? source.model : safeText(source.model,connections)||'local-work-pack'
+  const output:GenerationHistoryItem={id,createdAt:source.createdAt,provider:pinnedProvider,model,
     recipeSummary:title,imageUrl:image.url,prompt:safeText(source.prompt,connections),...(hidden?{privateLocal:true as const}:{})}
-  const wanted=source.snapshot?.recipe?knownLocalRefs(source.snapshot.recipe):source.importedWork?.refs.map(x=>({slot:x.slot,url:x.imageUrl}))||[]
+  const wanted=source.snapshot?.recipe?knownLocalRefs(source.snapshot.recipe,source.provider):source.importedWork?.refs.map(x=>({slot:x.slot,url:x.imageUrl}))||[]
   const refs:{slot:WorkPackSlot;imageUrl:string}[]=[]
   let reusable=wanted.length<=12
   const cache=new Map<string,string>()

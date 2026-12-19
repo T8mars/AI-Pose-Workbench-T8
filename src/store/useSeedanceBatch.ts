@@ -1,5 +1,5 @@
 import { beginSubmission } from '@/lib/restartSafety'
-import { jobIsPrivate } from '@/lib/manualPrivacy'
+import { jobIsPrivate, recipeIsPrivate } from '@/lib/manualPrivacy'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import { editBranchIssue } from '@/lib/editBranch'
 import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
@@ -8,7 +8,12 @@ import { validPoseSequenceLength } from '@/lib/poseSequence'
 import { GenerationResultUnavailable, RunningHubReferenceLayoutError } from '@/lib/generationFailure'
 import { taskStamp, type TaskMilestone } from '@/lib/taskDiagnostics'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { advanceBatchSubmission, authorizeBatchItems, batchHasPending, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, canDispatchBatchSubmission, editBatchItems, holdSerialAfter, isBatchProvider, nextBatchJob, pauseBatchSubmissions, requeueRunningHubCapacity, restoreBatch, seedanceQueue, serialHead, type BatchItem, type BatchProvider, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue } from '@/lib/seedanceBatch'
+import {
+  advanceBatchSubmission, appendBatch, authorizeBatchItems, authorizedQueueIds, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, discardBatchTracking,
+  canDispatchBatchSubmission, checkBatchIntent, createPhotoBatch, editBatchItems, holdSerialAfter, isBatchProvider, nextBatchJob,
+  batchLookupFailure, pauseBatchSubmissions, preparationKey, requeueRunningHubCapacity, restoreBatch, seedanceQueue, serialHead, skipBatchItem, skipUnsent,
+  type BatchItem, type BatchProvider, type PhotoBatchPlan, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue,
+} from '@/lib/seedanceBatch'
 import { snapshotGeneration } from '@/lib/generationSnapshot'
 import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
@@ -19,6 +24,8 @@ import { isSeedanceTaskId, prepareSeedanceGeneration, resumeSeedanceTask, Seedan
 import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gallery'
 
 type BatchCommand = {
+  director?: PhotoBatchPlan
+  skipUnsent?: string
   create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
   serial?: Array<{ recipe: RecipeState; prompt: string }>
   fixedPoseSequence?: boolean
@@ -31,6 +38,7 @@ type BatchCommand = {
   recover?: { itemId: string; taskId: string }
   discard?: string
   submit?: string[]
+  onAuthorized?: (ids: string[]) => void
   manual?: boolean
 }
 type Notice = { submit?: { ids: string[]; confirmation: string }; resume?: string[] }
@@ -46,11 +54,11 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   const [progress, setProgress] = useState<Record<string, GenerationProgress>>({})
   // Already fetched raster data only. Do not depend on the same storage that failed,
   // and do not save vendor URLs or credentials in this rescue view.
-  const [rescueImages, setRescueImages] = useState<Record<string, string>>({})
+  const [rescues, setRescues] = useState<Record<string, { taskId: string; provider: BatchProvider; image: string }>>({})
   const fetchedResults=useRef(new Map<string,{taskId:string;provider:BatchProvider;result:GenerationHistoryItem}>())
   function clearRescue(id: string) {
     fetchedResults.current.delete(id)
-    setRescueImages(previous => {
+    setRescues(previous => {
       if (!(id in previous)) return previous
       const next = { ...previous }
       delete next[id]
@@ -58,11 +66,13 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     })
   }
   const savingDraft = useRef(false)
+  const confirming = useRef(new Set<string>())
   const mounted = useRef(false)
   const channel = useRef<BroadcastChannel | null>(null)
   const tracking = useRef<AbortController | null>(null)
   const stopPreparations = useRef<(() => void) | null>(null)
   const eligible = useRef(new Map<string, Set<string>>())
+  const [liveGrants, setLiveGrants] = useState(() => new Set<string>())
   const recoverable = useRef(new Set<string>())
   const revision = useRef(0)
   const wake = useRef<(() => void) | null>(null)
@@ -103,6 +113,8 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   }
 
   function requestWork(notice: Notice = {}) {
+    const grant = notice.submit?.confirmation
+    if (grant) setLiveGrants(previous => new Set(previous).add(grant))
     if (notice.submit) for (const id of notice.submit.ids) {
       const tokens = eligible.current.get(id) ?? new Set<string>()
       tokens.add(notice.submit.confirmation)
@@ -143,7 +155,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         const attempted = new Set<string>()
 
         const prepare = (batch: SeedanceBatch, item: BatchItem, apiKey: string) => {
-          const cacheKey = batch.serial ? item.id : batch.id
+          const cacheKey = preparationKey(batch, item)
           const cached = preparations.get(cacheKey)
           if (cached?.apiKey === apiKey) return cached.work
           {
@@ -205,6 +217,11 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           try {
             if (!remote) {
               releaseSubmission = await beginSubmission()
+              if (!releaseSubmission && !signal.aborted && job.confirmation) {
+                await patchItem(job.id, { confirmation: undefined }, 'queued', job.confirmation)
+                setError('正在安全重启，暂不提交新任务。')
+                return
+              }
               if (!releaseSubmission || signal.aborted || !job.confirmation) return
               const confirmation = job.confirmation
               let advanced = false
@@ -260,22 +277,27 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               if (unsavedImage && !imageSaved) {
                 const raster = unsavedImage
                 if (fetched && /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/.test(raster)) {
-                  fetchedResults.current.set(job.id,{taskId:remote.taskId,provider:remote.provider,result:fetched})
-                  setRescueImages(previous => ({ ...previous, [job.id]: raster }))
+                  const receipt = { taskId: remote.taskId, provider: remote.provider }
+                  fetchedResults.current.set(job.id, { ...receipt, result: fetched })
+                  setRescues(previous => ({ ...previous, [job.id]: { ...receipt, image: raster } }))
                 }
                 // Even when the queue's small status update also fails, revoke this
                 // window's authorizations for all later rows of this serial batch.
-                if (batch.serial) {
-                  const index = batch.items.findIndex(item => item.id === job.id)
-                  for (const item of batch.items.slice(index + 1)) eligible.current.delete(item.id)
+                if (batch.serial || batch.director) {
+                  const group = job.confirmation ?? job.attemptGroup
+                  for (const item of batch.items) {
+                    if (batch.serial || !group) eligible.current.delete(item.id)
+                    else eligible.current.get(item.id)?.delete(group)
+                  }
                 }
               }
               const terminal = failure instanceof SeedanceTerminalError || failure instanceof RunningHubTerminalError
-              await patchItem(job.id, {
-                task: remote, status: terminal ? 'failed' : signal.aborted ? 'running' : 'attention',
-                error: undefined, failure: terminal ? 'remote' : signal.aborted ? undefined
-                  : unsavedImage && !imageSaved ? 'save' : failure instanceof GenerationResultUnavailable ? 'download' : 'query',
-              })
+              const local = fetchedResults.current.get(job.id)
+              const unsaved = job.failure === 'save' || (!imageSaved && Boolean(unsavedImage)) ||
+                (local?.taskId === remote.taskId && local.provider === remote.provider)
+              await patchItem(job.id, { task: remote, error: undefined, ...batchLookupFailure({
+                terminal, aborted: signal.aborted, unsaved, download: failure instanceof GenerationResultUnavailable,
+              }) })
             } else if (sending && !(failure instanceof SeedanceRejectedError || failure instanceof RunningHubRejectedError)) {
               await patchItem(job.id, { status: 'unknown', error: undefined, failure: undefined })
             } else if (signal.aborted || (failure instanceof DOMException && failure.name==='PrivateQueueStop')) {
@@ -289,7 +311,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
                 sendingClaimed ? undefined : job.confirmation)
             }
           } finally {
-            if (batch.serial) preparations.delete(job.id)
+            if (batch.serial || batch.director) preparations.delete(job.id)
             releaseSubmission?.()
             setProgress((previous) => {
               if (!(job.id in previous)) return previous
@@ -352,8 +374,13 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     }
   }
 
-  async function drive(command: BatchCommand = {}) {
+  async function drive(command: BatchCommand = {}): Promise<boolean | void> {
     if (!enabled || !ready) return
+    // Two clicks in one frame can arrive before React disables the button.
+    // Avoid blocking unrelated pages, other jobs or receipt queries.
+    const claims = command.submit ?? (command.retry ? [command.retry] : [])
+    if (claims.some(id => confirming.current.has(id))) return
+    for (const id of claims) confirming.current.add(id)
     setError('')
     try {
       if (command.saveFetched) {
@@ -365,7 +392,8 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           const stored=await read()
           const batch=stored.batches.find(row=>row.items.some(item=>item.id===id))
           const item=batch?.items.find(row=>row.id===id)
-          if (!batch || !item || item.status!=='attention' || item.task?.taskId!==local.taskId || item.task.provider!==local.provider) {
+          if (!batch || !item || !(item.status==='attention' || (item.status==='failed' && item.failure==='remote')) ||
+            item.task?.taskId!==local.taskId || item.task.provider!==local.provider) {
             throw new Error('原任务已变更，请先核对当前状态。')
           }
           const marks=await readPrivacyMarks()
@@ -375,24 +403,57 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           }
           try { await saveResult(local.result) }
           catch { throw new Error('本机仍无法保存，已有成片保留在本窗口。') }
-          if(await patchItem(id,{status:'done',resultId:id,error:undefined,failure:undefined},'attention',undefined,'save'))clearRescue(id)
+          if(await patchItem(id,{status:'done',resultId:id,error:undefined,failure:undefined},item.status,undefined,'save'))clearRescue(id)
         })
         return
       }
-      if (command.stopSerial) {
-        await update(stored => editBatchItems(stored, (item, batch) => batch.serial &&
-          batch.id === command.stopSerial && (item.status === 'queued' || item.status === 'preparing')
-          ? { ...item, status: 'failed', confirmation: undefined, error: '已放弃本地跟踪' } : item))
+      if (command.stopSerial || command.skipUnsent) {
+        await update(stored => command.skipUnsent ? skipBatchItem(stored, command.skipUnsent, queue) :
+          editBatchItems(stored, (item, batch) => (batch.serial || batch.director) && batch.id === command.stopSerial &&
+            (item.status === 'queued' || item.status === 'preparing') ? skipUnsent(item) : item))
         requestWork()
         return
       }
       if (command.resumeSerial) {
-        const fresh = await read()
-        const batch = fresh.batches.find(entry => entry.serial && entry.id === command.resumeSerial)
+        const batch = queue.batches.find(entry => entry.serial && entry.id === command.resumeSerial)
         if (batch && serialHead(batch)?.status === 'queued') {
           await drive({ submit: batch.items.filter(item => item.status === 'queued').map(item => item.id) })
         }
         return
+      }
+      if (command.director) {
+        const provider = config.activeProvider
+        const plan = command.director
+        if (savingDraft.current) return
+        if (!isBatchProvider(provider)) throw new Error('写真批次支持真真 AI 和 RunningHub。')
+        if (!plan.hold && !config.providers[provider].apiKey.trim()) throw new Error('请先配置当前渠道的 API Key。')
+        if (plan.serial && policyRef.current.legacyProvider === provider) throw new Error('请先处理当前渠道的旧任务。')
+        savingDraft.current = true
+        setEnqueueing(true)
+        let release: (() => void) | undefined
+        try {
+          if (!plan.hold) {
+            release = await beginSubmission()
+            if (!release) throw new Error('正在安全重启，暂不提交新任务。')
+          }
+          const marks = await readPrivacyMarks()
+          for (const { recipe } of plan.rows) {
+            if (recipeIsPrivate(recipe, marks) || (policyRef.current.safeMode && recipeHasRestrictedReference(recipe))) {
+              throw new Error('写真计划包含私密或当前受限素材；没有提交。')
+            }
+            if (recipe.editBranch?.target === 'mask') throw new Error('局部修图不支持写真批次。')
+          }
+          const batch = await createPhotoBatch(plan, (recipe, prompt) =>
+            snapshotGeneration(recipe, config, prompt, { keepRemoteReferences: plan.hold }))
+          await update(stored => appendBatch(stored, batch, plan.hold, queue))
+          const confirmation = batch.items[0].confirmation
+          if (confirmation) announce({ submit: { ids: batch.items.map(item => item.id), confirmation } })
+          return true
+        } finally {
+          release?.()
+          savingDraft.current = false
+          setEnqueueing(false)
+        }
       }
       if (command.serial) {
         const provider = config.activeProvider
@@ -419,15 +480,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               id: crypto.randomUUID(), status: 'queued', confirmation, ...(i > 0 ? { variant } : {}),
             })),
           }
-          await update(stored => {
-            if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
-            if (stored.batches.some(entry => batchProvider(entry) === provider &&
-              (entry.serial ? batchHasPending(entry) : entry.items.some(job => ['attention', 'unknown'].includes(job.status))))) {
-              throw new Error('请先处理当前 RunningHub 任务，再开始循环。')
-            }
-            const finished = stored.batches.filter(entry => !batchHasPending(entry)).slice(-19)
-            return { ...stored, paused: false, batches: [...stored.batches.filter(entry => batchHasPending(entry) || finished.includes(entry)), batch] }
-          })
+          await update(stored => appendBatch(stored, batch, false, queue))
           announce({ submit: { ids: batch.items.map(item => item.id), confirmation } })
         } finally {
           release?.()
@@ -460,11 +513,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             summary: [recipe.portrait?.标题, recipe.costume?.服装名称, recipe.pose?.姿势名称].filter(Boolean).join(' + ') || '自定义合成',
             items: Array.from({ length: count }, () => ({ id: crypto.randomUUID(), status: 'queued', confirmation })),
           }
-          await update((stored) => {
-            if (!hold && stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
-            const finished = stored.batches.filter((entry) => !batchHasPending(entry)).slice(-19)
-            return { ...stored, paused: hold ? stored.paused : false, batches: [...stored.batches.filter((entry) => batchHasPending(entry) || finished.includes(entry)), batch] }
-          })
+          await update(stored => appendBatch(stored, batch, Boolean(hold), queue))
           if (confirmation) announce({ submit: { ids: batch.items.map((item) => item.id), confirmation } })
         } finally {
           release?.()
@@ -486,13 +535,14 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             const row=batch?.items.find(item=>item.id===id)
             return !row || !batch || !jobIsPrivate(id,(row.variant?.snapshot??batch.snapshot).recipe,diskMarks)
           }))
-          const authorized = authorizeBatchItems(stored, allowed, confirmation)
+          if (allowed.size !== ids.size) throw new Error('私密队列项仅保存在本机；没有上传或重新提交。')
+          const authorized = authorizeBatchItems(stored, ids, confirmation, queue)
           return authorized !== stored && authorized.paused ? { ...authorized, paused: false } : authorized
         })
         const authorized = next.batches.flatMap((batch) => batch.items.filter((item) => item.confirmation === confirmation).map((item) => item.id))
-        if (authorized.length) announce({ submit: { ids: authorized, confirmation } })
-        else if ([...ids].some(id=>next.batches.some(row=>row.items.some(item=>item.id===id && jobIsPrivate(id,(item.variant?.snapshot??row.snapshot).recipe,diskMarks))))) {
-          setError('私密队列项仅保存在本机；没有上传或重新提交。')
+        if (authorized.length) {
+          announce({ submit: { ids: authorized, confirmation } })
+          command.onAuthorized?.(authorized)
         }
         return
       }
@@ -502,22 +552,31 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         await update((stored) => requeueRunningHubCapacity(stored, id))
         return
       }
-      const id = command.retry || command.recover?.itemId || command.discard
+      if (command.discard) {
+        const id = command.discard
+        const next = await update(stored => discardBatchTracking(stored, id, queue))
+        if (next.batches.some(batch => batch.items.some(item => item.id === id && item.abandoned))) clearRescue(id)
+        requestWork()
+        return
+      }
+      const id = command.retry || command.recover?.itemId
       let edited = false
       const confirmation = command.retry && crypto.randomUUID()
       const next = await update((stored) => ({
-        ...stored, paused: command.manual && !command.discard ? false : stored.paused,
+        ...stored, paused: command.manual ? false : stored.paused,
         batches: stored.batches.map((batch) => ({
           ...batch, items: batch.items.map((item) => {
             if (item.id !== id) return item
-            if (command.discard && (['queued', 'attention', 'unknown'].includes(item.status) || (stored.paused && item.status === 'running'))) {
-              return { ...item, status: 'failed', confirmation: undefined, task: undefined, error: '已放弃本地跟踪', failure: undefined }
-            }
             if (command.retry && item.status === 'failed' && !item.error?.startsWith('已放弃')) {
+              checkBatchIntent(stored, queue, new Set([item.id]))
+              const local = fetchedResults.current.get(item.id)
+              if (local && item.task?.taskId === local.taskId && item.task.provider === local.provider) {
+                throw new Error('成片暂存在本窗口。请先另存，关闭页面后只能按原任务查询。')
+              }
               if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
               if (!providerConfigs.current[batchProvider(batch)].apiKey.trim()) throw new Error('请先配置所选任务对应渠道的 API Key。')
               edited = true
-              return { ...item, status: 'queued', confirmation, error: undefined, failure: undefined, task: undefined, resultId: undefined, referenceBindings: undefined,milestones:undefined }
+              return { ...item, status: 'queued', confirmation, attemptGroup: confirmation, error: undefined, failure: undefined, task: undefined, resultId: undefined, referenceBindings: undefined,milestones:undefined }
             }
             if (command.recover && item.status === 'unknown') {
               const { taskId } = command.recover
@@ -537,20 +596,26 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         })),
       }))
       const items = next.batches.flatMap((batch) => batch.items)
-      if (command.discard && items.some(item => item.id === command.discard && item.error === '已放弃本地跟踪')) clearRescue(command.discard)
       announce({
         submit: command.retry && edited && confirmation ? { ids: [command.retry], confirmation } : undefined,
-        resume: command.manual && !id ? items.filter((item) => item.status === 'attention' && (!command.resume || command.resume === item.id)).map((item) => item.id) : [],
+        resume: command.recover ? [command.recover.itemId] : command.manual && !id
+          ? items.filter((item) => item.status === 'attention' && (!command.resume || command.resume === item.id)).map((item) => item.id) : [],
       })
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : '无法处理批次')
+    } finally {
+      for (const id of claims) confirming.current.delete(id)
     }
   }
 
   async function setSubmissionPaused(paused: boolean) {
     try {
-      await update((previous) => paused ? pauseBatchSubmissions(previous) : { ...previous, submissionPaused: false })
-      if (paused) { eligible.current.clear(); stopPreparations.current?.() }
+      await update(previous => {
+        if (paused) return pauseBatchSubmissions(previous)
+        checkBatchIntent(previous, queue)
+        return { ...previous, submissionPaused: false }
+      })
+      if (paused) { eligible.current.clear(); setLiveGrants(new Set()); stopPreparations.current?.() }
       requestWork()
     } catch { setError('暂停状态保存失败，任务编号仍可查询。') }
   }
@@ -588,5 +653,16 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
   }, [ready, enabled, seedanceKey, domesticKey, overseasKey, policy.legacyProvider])
   useEffect(() => () => { tracking.current?.abort(); wake.current?.() }, [])
 
-  return { batches: queue.batches, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, rescueImages, drive, setSubmissionPaused }
+  const authorizedIds = authorizedQueueIds(queue, liveGrants)
+  // The same local row can be retried from a different window. Never show a
+  // previous attempt's image or save-only controls for a replacement receipt.
+  const rescueImages: Record<string, string> = {}
+  for (const batch of queue.batches) for (const item of batch.items) {
+    const local = rescues[item.id]
+    if (local && item.task?.taskId === local.taskId && item.task.provider === local.provider &&
+      (item.status === 'running' || item.status === 'attention' || item.failure === 'remote')) {
+      rescueImages[item.id] = local.image
+    }
+  }
+  return { batches: queue.batches, authorizedIds, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, rescueImages, drive, setSubmissionPaused }
 }

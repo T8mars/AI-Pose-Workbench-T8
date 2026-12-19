@@ -40,6 +40,19 @@ export function requestReferencePlan(recipe: RecipeState, stitched: boolean): Re
 
 export type ReferenceAnchor = { provider: ImageProviderId; refs: RequestReference[] }
 
+/** Keep core slots and edit-branch source bindings outside the reorder controls. */
+export function moveExtraReference(recipe: RecipeState, id: string, direction: -1 | 1): RecipeState {
+  const images = recipe.extraImages
+  if (!images || recipe.editBranch || images.some(item => item.role)) return recipe
+  const index = images.findIndex(item => item.id === id)
+  const target = index + direction
+  if (index < 0 || target < 0 || target >= images.length) return recipe
+  const extraImages = images.slice()
+  extraImages[index] = images[target]
+  extraImages[target] = images[index]
+  return { ...recipe, extraImages }
+}
+
 function sameReference(left: RequestReference | undefined, right: RequestReference | undefined): boolean {
   if (!left || !right) return left === right
   if (left.kind === 'sheet' || right.kind === 'sheet') {

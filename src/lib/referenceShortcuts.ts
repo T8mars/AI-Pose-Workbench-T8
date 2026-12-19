@@ -18,7 +18,7 @@ function cleanList(value: unknown, limit: number, kind: ReferenceKind): Referenc
   const keys = new Set<string>()
   const normalized: ReferenceShortcut[] = []
   for (const entry of value) {
-    if (!entry || typeof entry.id !== 'string' || !entry.id || entry.id.length > 180 ||
+    if (!entry || typeof entry.id !== 'string' || !entry.id.trim() || entry.id.length > 180 ||
         (entry.source !== 'builtin' && entry.source !== 'custom' && !(kind === 'costume' && entry.source === 'fan')) ||
         keys.has(shortcutKey(entry))) continue
     const item = { id: entry.id, source: entry.source }
@@ -37,15 +37,37 @@ export function normalizeReferenceShortcuts(input?: Partial<ReferenceShortcuts>)
   return { portrait: slot('portrait'), costume: slot('costume'), pose: slot('pose') }
 }
 
+export class StarCapacityError extends Error {
+  readonly oldest: string
+  constructor(oldest: string) {
+    super('Star limit reached: ' + REFERENCE_STARS_LIMIT)
+    this.oldest = oldest
+  }
+}
+
+// Persist the intended button state, not a blind toggle against a newer tab's data.
+// Callers without an explicit state keep the original single-click API.
 export function updateReferenceShortcuts(input: ReferenceShortcuts | undefined,
-  kind: ReferenceKind, field: keyof SlotShortcuts, entry: ReferenceShortcut) {
+  kind: ReferenceKind, field: keyof SlotShortcuts, entry: ReferenceShortcut,
+  desired?: boolean, replaceOldest?: string) {
   const data = normalizeReferenceShortcuts(input)
-  if (cleanList([entry], 1, kind).length === 0) return data
+  const [clean] = cleanList([entry], 1, kind)
+  if (!clean) return data
   const list = data[kind][field]
-  const absent = list.every(item => shortcutKey(item) !== shortcutKey(entry))
-  const others = list.filter(item => shortcutKey(item) !== shortcutKey(entry))
-  data[kind][field] = (field === 'recent' || absent ? [entry, ...others] : others)
-    .slice(0, field === 'recent' ? REFERENCE_RECENTS_LIMIT : REFERENCE_STARS_LIMIT)
+  const key = shortcutKey(clean)
+  const others = list.filter(item => shortcutKey(item) !== key)
+  if (field === 'recent') {
+    data[kind].recent = [clean, ...others].slice(0, REFERENCE_RECENTS_LIMIT)
+    return data
+  }
+  const hasStar = others.length !== list.length
+  if (desired === hasStar) return data
+  if (!hasStar && list.length >= REFERENCE_STARS_LIMIT) {
+    const oldest = shortcutKey(list[list.length - 1])
+    if (replaceOldest !== oldest) throw new StarCapacityError(oldest)
+    others.pop()
+  }
+  data[kind].starred = hasStar ? others : [clean, ...others]
   return data
 }
 

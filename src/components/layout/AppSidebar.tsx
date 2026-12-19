@@ -35,8 +35,8 @@ export function AppSidebar() {
                   <LayersIcon className="size-4" />
                 </div>
                 <div className="grid flex-1 text-left leading-tight">
-                  <span className="truncate text-sm font-semibold">POSE &amp; CHARACTER</span>
-                  <span className="truncate text-xs text-muted-foreground">{t('AI 角色三合一参考台')}</span>
+                  <span className="truncate text-sm font-semibold">T8 PHOTO STUDIO</span>
+                  <span className="truncate text-xs text-muted-foreground">{t('AI 写真创作工作台')}</span>
                 </div>
               </Link>
             </SidebarMenuButton>

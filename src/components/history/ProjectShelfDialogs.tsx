@@ -5,7 +5,7 @@ import { Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle } from 
 import { Input } from '@/components/ui/input'
 import { ExportWorkPackButton } from './WorkPackDialogs'
 import { attachProjectHistory,createProject,detachProjectWork,readCleanup,readGallery,readProjectWork,type CleanupPreview } from '@/lib/projectStorage'
-import { entryIsPrivate,PROJECT_GALLERY_CHANNEL,type ProjectAsset,type ProjectIndex } from '@/lib/projectGallery'
+import { entryIsPrivate,PROJECT_GALLERY_CHANNEL,PROJECT_NAME_LIMIT,projectSourceKey,type ProjectAsset,type ProjectIndex } from '@/lib/projectGallery'
 import { useStudio } from '@/store/studioStore'
 import { toast } from '@/lib/notifications'
 import { t } from '@/i18n'
@@ -22,7 +22,7 @@ function dayMatches(at:number,day:string){
 }
 
 export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onClose:()=>void}) {
-  const {apiConfig,safeMode,privacyReady,privacyMarks,restoreProjectDraft,cleanTemporaryHistory}=useStudio()
+  const {apiConfig,history,safeMode,privacyReady,privacyMarks,restoreProjectDraft,cleanTemporaryHistory}=useStudio()
   const navigate=useNavigate()
   const [index,setIndex]=useState<ProjectIndex|null>(null)
   const [projectId,setProjectId]=useState('')
@@ -30,6 +30,7 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
   const [search,setSearch]=useState('')
   const [day,setDay]=useState('')
   const [selected,setSelected]=useState<ProjectAsset|null>(null)
+  const [restoreId,setRestoreId]=useState<string>()
   const [loadingAsset,setLoadingAsset]=useState(false)
   const [preview,setPreview]=useState<CleanupPreview|null>(null)
   const [checked,setChecked]=useState<string[]>([])
@@ -40,8 +41,19 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
   const [cleaned,setCleaned]=useState<number>()
   const clean=request.mode==='clean'
   const add=request.mode==='add'
+  const nameLength=Array.from(name.trim().normalize('NFKC')).length
+  const tooLong=nameLength>PROJECT_NAME_LIMIT
 
   const fail=(e:unknown)=>setError(t(e instanceof Error?e.message:'项目操作失败。'))
+
+  function selectProject(id:string) {
+    setProjectId(id)
+    setSelected(null)
+    setRestoreId(undefined)
+    setSearch('')
+    setDay('')
+    setError('')
+  }
 
   useEffect(()=>{
     let mounted=true
@@ -53,7 +65,7 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
           if(mounted){setPreview(local);setStorage(space)}
         } else {
           const list=await readGallery()
-          if(mounted)setIndex(list)
+          if(mounted)setIndex(previous=>previous&&previous.revision>list.revision?previous:list)
         }
       } catch(e){if(mounted)fail(e)}
     }
@@ -70,12 +82,22 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
   }
 
   const chosen=index?.projects.find(p=>p.id===projectId)||index?.projects[0]
-  const allowedPicks=chosen?.picks.flatMap(pick=>{
+  const source=add?history.find(row=>row.id===request.historyId):undefined
+  const sourceKey=source&&projectSourceKey(source.id)
+  const query=search.trim().normalize('NFKC').toLowerCase()
+  const visiblePicks=chosen?.picks.flatMap(pick=>{
     const asset=index?.assets.find(entry=>entry.id===pick.assetId)
-    if(!asset||!privacyReady||(safeMode&&entryIsPrivate(asset,privacyMarks))||!dayMatches(pick.addedAt,day)||
-       !asset.title.toLowerCase().includes(search.trim().toLowerCase()))return []
+    if(!asset||!privacyReady||(safeMode&&entryIsPrivate(asset,privacyMarks)))return []
     return [{...pick,asset}]
   })||[]
+  const alreadyAdded=source&&visiblePicks.some(({asset})=>asset.source===sourceKey&&asset.sourceDate===source.createdAt)
+  const titles=new Map<string,number>()
+  for(const {asset} of visiblePicks)titles.set(asset.title,(titles.get(asset.title)||0)+1)
+  const allowedPicks=visiblePicks.flatMap((pick,position)=>{
+    const title=pick.asset.title
+    const label=(titles.get(title)||0)>1?title+' #'+(position+1):title
+    return dayMatches(pick.addedAt,day)&&label.normalize('NFKC').toLowerCase().includes(query)?[{...pick,label}]:[]
+  })
   const viewable=selected && privacyReady && allowedPicks.some(x=>x.asset.id===selected.entry.id)
     && (!safeMode||!entryIsPrivate(selected.entry,privacyMarks)) ? selected:null
   const total=preview?.rows.filter(x=>checked.includes(x.id)).reduce((n,x)=>n+x.bytes,0)||0
@@ -133,34 +155,40 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
         {index&&<>
           <form className="flex items-end gap-2" onSubmit={event=>{event.preventDefault();void operation(async()=>{
             const id=await createProject(name,connectionValues)
-            setIndex(await readGallery());setProjectId(id);setName('');setSelected(null)
+            setIndex(await readGallery());selectProject(id);setName('')
           })}}>
-            <label className="flex-1 space-y-1 text-sm"><span>{t('项目名称')}</span><Input aria-label={t('项目名称')} value={name} maxLength={80} disabled={busy} onChange={e=>setName(e.target.value)} /></label>
-            <Button type="submit" size="sm" disabled={busy||!name.trim()}>{t('新建项目')}</Button>
+            <label className="min-w-0 flex-1 space-y-1 text-sm">
+              <span>{t('项目名称')} · {nameLength}/{PROJECT_NAME_LIMIT}</span>
+              <Input aria-label={t('项目名称')} aria-invalid={tooLong} value={name} maxLength={PROJECT_NAME_LIMIT*2}
+                disabled={busy} onChange={e=>{setName(e.target.value);setError('')}} />
+            </label>
+            <Button type="submit" size="sm" disabled={busy||!privacyReady||!nameLength||tooLong}>{t('新建项目')}</Button>
           </form>
+          {tooLong&&<p role="alert" className="text-sm text-destructive">{t('项目名称须为 1–40 字，不包含连接地址或凭据。')}</p>}
           {chosen&&<label className="space-y-1 text-sm"><span>{t('选择项目')}</span>
             <select aria-label={t('选择项目')} className="block w-full rounded border bg-background p-2" disabled={busy} value={chosen.id}
-              onChange={e=>{setProjectId(e.target.value);setSelected(null)}}>
+              onChange={e=>selectProject(e.target.value)}>
               {index.projects.map(x=><option key={x.id} value={x.id}>{x.name}</option>)}
             </select>
           </label>}
-          {add?<Button type="button" size="sm" disabled={!chosen||busy} onClick={()=>void operation(async()=>{
+          {add?<Button type="button" size="sm" disabled={!chosen||busy||!privacyReady||alreadyAdded} onClick={()=>void operation(async()=>{
             await attachProjectHistory(chosen!.id,request.historyId,safeMode,connectionValues)
             toast.success(t('成片已加入本机项目'))
             onClose()
-          })}>{t('保存此成片')}</Button>:chosen&&<>
+          })}>{alreadyAdded?t('成片已加入本机项目'):t('保存此成片')}</Button>:chosen&&<>
             <div className="grid gap-2 sm:grid-cols-2">
-              <Input type="search" value={search} aria-label={t('搜索项目选片')} placeholder={t('搜索项目选片')} onChange={e=>setSearch(e.target.value)} />
-              <label className="flex items-center gap-2 text-xs"><span>{t('加入日期')}</span><Input type="date" value={day} aria-label={t('加入日期')} onChange={e=>setDay(e.target.value)} /></label>
+              <Input type="search" value={search} aria-label={t('搜索项目选片')} placeholder={t('搜索项目选片')} onChange={e=>{setSearch(e.target.value);setRestoreId(undefined)}} />
+              <label className="flex items-center gap-2 text-xs"><span className="shrink-0">{t('加入日期')}</span><Input type="date" value={day} aria-label={t('加入日期')} onChange={e=>{setDay(e.target.value);setRestoreId(undefined)}} /></label>
             </div>
             {!allowedPicks.length&&<p className="text-sm text-muted-foreground">{t('没有可显示的项目选片。')}</p>}
             <ul className="max-h-40 divide-y overflow-auto">
-              {allowedPicks.map(({asset,addedAt})=><li key={asset.id}>
-                <Button type="button" variant="ghost" size="sm" className="w-full justify-start truncate" disabled={busy||loadingAsset}
-                  aria-label={t('查看项目选片：{name}',{name:asset.title})} onClick={()=>void operation(async()=>{
-                    setLoadingAsset(true)
+              {allowedPicks.map(({asset,addedAt,label})=><li key={asset.id}>
+                <Button type="button" variant="ghost" size="sm" className="w-full min-w-0 justify-start aria-pressed:bg-muted" disabled={busy||loadingAsset}
+                  aria-pressed={viewable?.entry.id===asset.id} title={label}
+                  aria-label={t('查看项目选片：{name}',{name:label})} onClick={()=>void operation(async()=>{
+                    setLoadingAsset(true);setRestoreId(undefined);setSelected(null)
                     try{setSelected(await readProjectWork(chosen.id,asset.id,safeMode))}finally{setLoadingAsset(false)}
-                  })}>{asset.title} · {new Date(addedAt).toLocaleDateString()} · {format(asset.bytes)}</Button>
+                  })}><span className="min-w-0 truncate">{asset.title}</span>{label.slice(asset.title.length)} · {new Date(addedAt).toLocaleDateString()} · {format(asset.bytes)}</Button>
               </li>)}
             </ul>
             {viewable&&<div className="space-y-2 rounded border p-2">
@@ -169,12 +197,8 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
               <div className="flex flex-wrap gap-1">
                 <Button size="sm" variant="outline" asChild><a href={viewable.output.imageUrl} download="t8-project-image.png">{t('下载图片')}</a></Button>
                 <ExportWorkPackButton item={viewable.output} />
-                {viewable.draft&&<Button size="sm" disabled={busy} onClick={()=>void operation(async()=>{
-                  await restoreProjectDraft(chosen.id,viewable.entry.id)
-                  onClose()
-                  await navigate({to:'/studio'})
-                  toast.success(t('项目配方已恢复；未提交生成。'))
-                })}>{t('恢复项目配方')}</Button>}
+                {viewable.draft && restoreId!==viewable.entry.id && <Button size="sm" disabled={busy}
+                  onClick={()=>setRestoreId(viewable.entry.id)}>{t('恢复项目配方')}</Button>}
                 <Button size="sm" variant="ghost" disabled={busy} onClick={()=>{
                   if(!window.confirm(t('移出此项目？其他项目的选片与历史记录不会删除。')))return
                   void operation(async()=>{
@@ -183,6 +207,20 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
                   })
                 }}>{t('移出此项目')}</Button>
               </div>
+              {viewable.draft && restoreId===viewable.entry.id && <div className="space-y-2 rounded-lg bg-muted p-3 text-sm">
+                <p>{t('将替换当前参考图、提示词、渠道、模型和生图参数；不会改变密钥或提交生成。')}</p>
+                <p className="wrap-anywhere text-xs">{viewable.entry.title} · {viewable.output.model}</p>
+                <p className="line-clamp-3 whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">{viewable.draft.prompt || t('空提示词')}</p>
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" disabled={busy} onClick={()=>setRestoreId(undefined)}>{t('取消')}</Button>
+                  <Button size="sm" disabled={busy} onClick={()=>void operation(async()=>{
+                    await restoreProjectDraft(chosen.id,viewable.entry.id)
+                    onClose()
+                    await navigate({to:'/studio'})
+                    toast.success(t('项目配方已恢复；未提交生成。'))
+                  })}>{t('确认恢复整套草稿')}</Button>
+                </div>
+              </div>}
             </div>}
           </>}
         </>}

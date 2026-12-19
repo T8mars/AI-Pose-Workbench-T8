@@ -1,7 +1,7 @@
 {
   "name": "ai-pose-gallery-zh",
   "private": true,
-  "version": "2.3.3",
+  "version": "2.4.8",
   "type": "module",
   "scripts": {
     "assets:sync": "node scripts/sync-gallery-assets.mjs",
@@ -10,6 +10,7 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "test": "tsx --test tests/*.test.ts tests/*.test.mjs",
+    "desktop:local": "npm run build && node scripts/package-desktop.mjs --dir",
     "desktop:build": "npm run build && node scripts/package-desktop.mjs",
     "desktop:sign-release": "node scripts/sign-desktop-release.mjs",
     "desktop:main-archive": "python scripts/package-main-archive.py",

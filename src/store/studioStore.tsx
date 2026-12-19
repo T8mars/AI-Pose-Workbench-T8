@@ -1,3 +1,4 @@
+import { noLocks, photoSlots, type Locks, type PhotoSlot } from '@/lib/photoPlan'
 import type { inspectWorkPack } from '@/lib/workPack'
 import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardVisible, CREATIVE_CARDS_KEY, currentCreativeCard, projectCreativeCard,
   readableCreativeCards, type CaptureCreativeCard } from '@/lib/creativeCards'
@@ -11,7 +12,7 @@ import { DEFAULT_SEEDANCE_MODEL } from '@/services/seedanceModels'
 import { isSeedanceOrigin, SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { DEFAULT_API_CONFIG, mergeStoredConfig, shouldEnableProxyByDefault } from './studioConfig'
 import { migrateActiveTask, taskHistoryId, TASK_STORAGE_KEY as TASK_KEY, type ActiveTask } from '@/lib/generationTask'
-import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { createContext, type ReactNode, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
 import {
@@ -30,8 +31,9 @@ import { useFanCostumes } from '@/store/useFanCostumes'
 import { useCustomReferences } from './useCustomReferences'
 import { useReferenceShortcuts } from './useReferenceShortcuts'
 import { shortcutKey, type ReferenceShortcut } from '@/lib/referenceShortcuts'
+import { moveExtraReference } from '@/lib/requestReferences'
 import { COMFY_STASH_KEY, comfyProfileReady, makeComfyProfilePermit, profileGraphIssue, switchWorkflowReferences, type ComfyProfilePermit, type WorkflowProfile, type WorkflowStash } from '@/lib/comfyWorkflowProfiles'
-import { idbRead, idbUpdate, idbUpdateMany, idbWrite, idbWriteMany } from '@/lib/idbStorage'
+import { createDraftWriter, idbRead, idbUpdate, idbUpdateMany, idbWrite, idbWriteMany } from '@/lib/idbStorage'
 import { DRAFT_OPTIONS_KEY, DRAFT_PROMPT_KEY, DRAFT_UNDO_KEY, editorOptions, historyDraft, validateDraftImages, withEditorOptions, type DraftOptions, type StudioDraft } from '@/lib/studioDraft'
 import { parseParameterWorkflow, workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { effectiveOutputPrivacy, isMarked, outputIsPrivate, privateLocalIssue, PRIVACY_MARKS_KEY, recipeIsPrivate, safeModeOnStart, startupLocked, STARTUP_LOCK_KEY, UNLOCK_SESSION_KEY, type PrivacyKind, type PrivacyMarks } from '@/lib/manualPrivacy'
@@ -45,7 +47,7 @@ import { durableImage, snapshotGeneration } from '@/lib/generationSnapshot'
 import { beginSubmission, listenForDesktopRestart, reserveSingleGeneration } from '@/lib/restartSafety'
 import { confirmedTrialDiff, trialEnvironmentIssue, trialSettings, type TrialChoice } from '@/lib/comfyTrial'
 import { recipeBackup } from '@/lib/recipeImages'
-import { addHistoryRecord, retainHistoryRecord } from '@/lib/historyRetention'
+import { addHistoryRecord, HistoryEntryChanged, removeHistoryRecord, retainHistoryRecord } from '@/lib/historyRetention'
 import { randomSlot, type RandomScope, type ReferencePools, type ReferenceSlot } from '@/lib/randomRecipe'
 import {
   buildStudioRecipePrompt,
@@ -153,17 +155,21 @@ interface StudioContextValue {
   adoptComfyTrial: (historyId:string) => Promise<void>
   trialStatus: {id:string; phase:'preparing'|'A'|'B'|'complete'|'interrupted' } | null
   refreshStitchPreview: () => Promise<void>
-  setPortrait: (item: PortraitItem | null) => void
-  setCostume: (item: CostumeItem | null) => void
-  setPose: (item: PoseItem | null) => void
+  setPortrait: (item: PortraitItem | null) => false | void
+  setCostume: (item: CostumeItem | null) => false | void
+  setPose: (item: PoseItem | null) => false | void
   togglePortrait: (item: PortraitItem) => void
   toggleCostume: (item: CostumeItem) => void
   togglePose: (item: PoseItem) => void
   addExtraImage: (item: { name: string; url: string; id?: string }) => void
   removeExtraImage: (id: string) => void
+  moveExtraImage: (id: string, direction: -1 | 1) => void
   updateExtraImageName: (id: string, name: string) => void
   setWorkflowImage: (nodeId: string, image: ExtraReferenceImage | null, identity: string) => void
   clearRecipe: () => void
+  photoLocks: Locks
+  setPhotoLocks: (locks:Locks)=>void
+  applyPhoto: (row:RecipeState,prompt:string)=>Promise<void>
   randomizeRecipe: (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => void
   randomizeSlot: (slot: ReferenceSlot, scope: RandomScope, pools: ReferencePools, expectedId?: string | null) => void
   updateApiConfig: (patch: Partial<ApiConfig>) => void
@@ -177,8 +183,8 @@ interface StudioContextValue {
   updateComfyUiParams: (patch: Partial<ComfyUiParams>) => void
   addHistory: (item: Omit<GenerationHistoryItem, 'id' | 'createdAt'>) => void
   importWork: (item: Awaited<ReturnType<typeof inspectWorkPack>>) => Promise<void>
-  retainHistoryItem: (id: string, retained: boolean) => Promise<void>
-  removeHistoryItem: (id: string) => void
+  retainHistoryItem: (item: GenerationHistoryItem, retained: boolean) => Promise<void>
+  removeHistoryItem: (item: GenerationHistoryItem) => void
   cleanTemporaryHistory: (preview:CleanupPreview,ids:string[])=>Promise<void>
   restoreProjectDraft: (projectId:string,assetId:string)=>Promise<void>
 }
@@ -231,6 +237,21 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const [ageGateOpen, setAgeGateOpen] = useState(false)
   const pendingUnlockCbRef = useRef<(() => void) | null>(null)
   const [poseDepthMode, setPoseDepthModeState] = useState<boolean>(() => Boolean(recipe.pose?.useDepth))
+  const [photoLocks, setLocks] = useState<Locks>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('t8_photo_locks_v1') || '{}')
+      return {portrait:saved.portrait===true,costume:saved.costume===true,pose:saved.pose===true}
+    } catch {return noLocks}
+  })
+  const lockRef=useRef(photoLocks)
+  const setPhotoLocks=(locks:Locks)=>{
+    lockRef.current=locks
+    setLocks(locks)
+    try {localStorage.setItem('t8_photo_locks_v1',JSON.stringify(locks))} catch {toast.error('固定设置仅在本次使用中有效')}
+  }
+  function canReplace(k:PhotoSlot){
+    return !lockRef.current[k] || !recipe[k] || window.confirm('此参考已固定，仍要手动替换或移除吗？')
+  }
   const randomContext = useRef({ recipe, safeMode, poseDepthMode })
   useEffect(() => { randomContext.current = { recipe, safeMode, poseDepthMode } }, [recipe, safeMode, poseDepthMode])
 
@@ -243,6 +264,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setComfyProfilePermit(passed ? makeComfyProfilePermit(checked) : undefined)
   }
   const draftWrites = useRef<Promise<void>>(Promise.resolve())
+  const draftWriter = useRef<ReturnType<typeof createDraftWriter> | null>(null)
+  useEffect(() => {
+    const writer = createDraftWriter()
+    draftWriter.current = writer
+    return () => { draftWriter.current = null; writer.close() }
+  }, [])
   const restoringDraft = useRef(false)
   const [previewUrl, setPreviewUrl] = useState<string>(() => {
     try {
@@ -327,7 +354,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [])
 
   function writeDraft(draft: StudioDraft, previous?: StudioDraft | null) {
-    const write = draftWrites.current.catch(() => {}).then(() => idbWriteMany([
+    const persist = draftWriter.current?.write ?? idbWriteMany
+    const write = draftWrites.current.catch(() => {}).then(() => persist([
       [RECIPE_KEY, draft.recipe], [DRAFT_PROMPT_KEY, draft.prompt], [DRAFT_OPTIONS_KEY, draft.options],
       ...(previous === undefined ? [] : [[DRAFT_UNDO_KEY, previous] as const]),
     ]))
@@ -340,7 +368,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     void writeDraft({ recipe, prompt: customPrompt, options: editorOptions(apiConfig) })
       .catch(() => toast.error(t('配方保存失败，请检查浏览器存储空间')))
   })
-  useEffect(() => {
+  // Queue the write before a selected thumbnail is painted and a new page can open.
+  useLayoutEffect(() => {
     if (idbHydrated) saveEditor()
   }, [recipe, customPrompt, apiConfig, idbHydrated])
 
@@ -590,12 +619,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const setPortrait = (portrait: PortraitItem | null) => setRecipe((r) => ({ ...r, portrait, characterAngles:undefined }))
+  const setPortrait = (portrait: PortraitItem | null) => canReplace('portrait') && setRecipe((r) => ({ ...r, portrait, characterAngles:undefined }))
   const omitCharacterAngles=()=>setRecipe(r=>({...r,characterAngles:undefined}))
-  const setCostume = (costume: CostumeItem | null) => setRecipe((r) => ({ ...r, costume }))
-  const setPose = (pose: PoseItem | null) => setRecipe((r) => ({ ...r, pose }))
+  const setCostume = (costume: CostumeItem | null) => canReplace('costume') && setRecipe((r) => ({ ...r, costume }))
+  const setPose = (pose: PoseItem | null) => canReplace('pose') && setRecipe((r) => ({ ...r, pose }))
 
   const setPoseDepthMode = (val: boolean) => {
+    if(recipe.pose&&recipe.pose.source!=='upload'&&!!recipe.pose.useDepth!==val&&!canReplace('pose'))return false
     setPoseDepthModeState(val)
     setRecipe((r) => {
       if (!r.pose || r.pose.source === 'upload' || Boolean(r.pose.useDepth) === val) return r
@@ -605,21 +635,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const toggleRecipePoseDepth = () => {
     const next = !(recipe.pose?.useDepth ?? poseDepthMode)
-    setPoseDepthMode(next)
+    if(setPoseDepthMode(next)===false)return
     toast.success(next ? t('已切换姿势图为：深度图 (Depth)') : t('已切换姿势图为：素体白模'))
   }
 
   const togglePortrait = (item: PortraitItem) => {
+    if(!canReplace('portrait'))return
     const remove = recipe.portrait?.id === item.id
     setRecipe((r) => ({ ...r, portrait: remove ? null : item, characterAngles:undefined }))
     toast.success(remove ? t('已移除人像') : t('已选人像：{name}', { name: portraitStyle(item) }))
   }
   const toggleCostume = (item: CostumeItem) => {
+    if(!canReplace('costume'))return
     const remove = recipe.costume?.id === item.id && (recipe.costume.selectedView || 'front') === (item.selectedView || 'front')
     setRecipe((r) => ({ ...r, costume: remove ? null : item }))
     toast.success(remove ? t('已移除服装') : t('已选服装：{name}', { name: costumeName(item) }))
   }
   const togglePose = (item: PoseItem) => {
+    if(!canReplace('pose'))return
     const useDepth = item.source === 'upload' ? false : (item.useDepth ?? poseDepthMode)
     const remove = recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === useDepth
     setRecipe((r) => ({ ...r, pose: remove ? null : { ...item, useDepth } }))
@@ -640,6 +673,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       extraImages: [...(r.extraImages || []), newImg],
     }))
     toast.success(t('已添加附加参考图'))
+  }
+
+  const moveExtraImage = (id: string, direction: -1 | 1) => {
+    setRecipe(current => moveExtraReference(current, id, direction))
   }
 
   const removeExtraImage = (id: string) => {
@@ -689,11 +726,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [activeComfyParams, idbHydrated])
 
   const clearRecipe = () => {
+    if(photoSlots.some(k=>lockRef.current[k]&&recipe[k])&&!window.confirm('包含已固定的参考，确认清空并解锁吗？'))return
+    setPhotoLocks(noLocks)
     setRecipe({ portrait: null, costume: null, pose: null, extraImages: [] })
     toast.success(t('已清空配方'))
   }
 
   const randomizeRecipe = (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => {
+    if(photoSlots.every(k=>lockRef.current[k])){toast.info('三项参考均已固定');return}
     const posePool = safeMode ? (pools.poses || []).filter((p) => !isNsfwPose(p)) : pools.poses || []
     const upstreamCostumes = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
     const costumePool = upstreamCostumes.length ? upstreamCostumes
@@ -702,13 +742,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
     setRecipe((prev) => ({
       ...prev,
-      portrait: portraitPool.length
+      characterAngles:lockRef.current.portrait || !portraitPool.length ? prev.characterAngles : undefined,
+      portrait: !lockRef.current.portrait && portraitPool.length
         ? portraitPool[Math.floor(Math.random() * portraitPool.length)]
         : prev.portrait,
-      costume: costumePool.length
+      costume: !lockRef.current.costume && costumePool.length
         ? costumePool[Math.floor(Math.random() * costumePool.length)]
         : prev.costume,
-      pose: posePool.length
+      pose: !lockRef.current.pose && posePool.length
         ? { ...posePool[Math.floor(Math.random() * posePool.length)], useDepth: poseDepthMode }
         : prev.pose,
     }))
@@ -716,6 +757,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const randomizeSlot = (slot: ReferenceSlot, scope: RandomScope, pools: ReferencePools, expectedId?: string | null) => {
+    if(lockRef.current[slot]){toast.info("请先解锁此参考");return}
     const current = randomContext.current
     if (expectedId !== undefined && (current.recipe[slot]?.id ?? null) !== expectedId) {
       toast.info(t('参考已更改，本次换样已取消'))
@@ -788,9 +830,20 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const persistHistory = (update: (current: GenerationHistoryItem[]) => GenerationHistoryItem[]) => {
     const write = historyWrites.current.catch(() => {}).then(async () => {
-      const next = await idbUpdate<GenerationHistoryItem[]>(HISTORY_KEY, (saved) => update(saved ?? historyRef.current))
+      let stale: HistoryEntryChanged | undefined
+      const next = await idbUpdate<GenerationHistoryItem[]>(HISTORY_KEY, saved => {
+        const current = saved ?? historyRef.current
+        try { return update(current) }
+        catch (error) {
+          if (!(error instanceof HistoryEntryChanged)) throw error
+          // Refresh this tab from the same transaction without a put or rebroadcast.
+          stale = error
+          return current
+        }
+      })
       historyRef.current = next
       setHistory(next)
+      if (stale) throw stale
       historyChannel.current?.postMessage(null)
     })
     historyWrites.current = write
@@ -809,9 +862,12 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return addHistoryRecord(current, { ...item, createdAt: Date.now(), recipeSummary: t('本地资料包作品') })
     })
   }
-  const retainHistoryItem = (id: string, retained: boolean) => persistHistory(current => retainHistoryRecord(current, id, retained))
-  const removeHistoryItem = (id: string) => {
-    void persistHistory((current) => current.filter((x) => x.id !== id)).then(() => toast.success(t('已删除该条记录'))).catch(() => toast.error(t('删除失败')))
+  const retainHistoryItem = (item: GenerationHistoryItem, retained: boolean) =>
+    persistHistory(current => retainHistoryRecord(current, item.id, retained, item.createdAt))
+  const removeHistoryItem = (item: GenerationHistoryItem) => {
+    void persistHistory(current => removeHistoryRecord(current, item))
+      .then(() => toast.success(t('已删除该条记录')))
+      .catch(error => toast.error(t(error instanceof HistoryEntryChanged ? error.message : '删除失败')))
   }
   const cleanTemporaryHistory=(preview:CleanupPreview,ids:string[])=>{
     const work=historyWrites.current.catch(()=>{}).then(async()=>{
@@ -829,10 +885,11 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ((!activeTask && !isGenerating) || isRunningHubProvider(legacyProvider)),
     (item) => persistHistory((previous) => addHistoryRecord(previous, item)),
     { safeMode, legacyProvider: isRunningHubProvider(legacyProvider) ? legacyProvider : undefined })
-  const customFaces = useCustomReferences('portrait')
-  const customCostumes = useCustomReferences('costume')
+  const libraryAccess = { safeMode, ready: manualPrivacy.ready, marks: manualPrivacy.marks }
+  const customFaces = useCustomReferences('portrait', libraryAccess)
+  const customCostumes = useCustomReferences('costume', libraryAccess)
   const fanCostumes = useFanCostumes()
-  const customPoses = useCustomReferences('pose')
+  const customPoses = useCustomReferences('pose', libraryAccess)
   const shortcuts = useReferenceShortcuts()
   const lastSelection = useRef<Partial<Record<ReferenceSlot, string>> | null>(null)
   const logRecentSelection = useEffectEvent(() => {
@@ -840,10 +897,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     for (const slot of ['portrait', 'costume', 'pose'] as const) {
       const item = recipe[slot]
       if (!item) continue
-      if (item.source === 'upload') {
-        const items: readonly { id: string }[] = { portrait: customFaces.items, costume: customCostumes.items, pose: customPoses.items }[slot]
-        if (items.some(row => row.id === item.id)) selections[slot] = { id: item.id, source: 'custom' }
-      } else selections[slot] = { id: item.id, source: item.source === 'fan' ? 'fan' : 'builtin' }
+      selections[slot] = { id: item.id, source: item.source === 'upload' ? 'custom' : item.source === 'fan' ? 'fan' : 'builtin' }
     }
     const previous = lastSelection.current
     lastSelection.current = Object.fromEntries(Object.entries(selections).map(([slot, entry]) => [slot, shortcutKey(entry)]))
@@ -851,12 +905,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (previous === null) return
     for (const slot of ['portrait', 'costume', 'pose'] as const) {
       const selected = selections[slot]
-      if (selected && shortcutKey(selected) !== previous[slot]) void shortcuts.update(slot, 'recent', selected).catch(() => {})
+      if (!selected || shortcutKey(selected) === previous[slot]) continue
+      // Visibility changes, delayed hydration and switching safe mode are not user selections.
+      if (selected.source === 'custom') {
+        const items = { portrait: customFaces.items, costume: customCostumes.items, pose: customPoses.items }[slot]
+        if (!items.some(item => item.id === selected.id)) continue
+      }
+      void shortcuts.update(slot, 'recent', selected).catch(() => {})
     }
   })
   useEffect(() => {
     if (idbHydrated) logRecentSelection()
-  }, [idbHydrated, recipe.portrait, recipe.costume, recipe.pose, customFaces.items, customCostumes.items, customPoses.items])
+  }, [idbHydrated, recipe.portrait, recipe.costume, recipe.pose])
 
 
   const refreshStitchPreview = async () => {
@@ -1206,9 +1266,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         togglePose,
         addExtraImage,
         removeExtraImage,
+        moveExtraImage,
         updateExtraImageName,
         setWorkflowImage,
         clearRecipe,
+        photoLocks, setPhotoLocks,
+        applyPhoto: (next,prompt) => applyDraft(current => {
+          if(current.safeMode && (recipeHasRestrictedReference(next)||recipeIsPrivate(next,manualPrivacy.marks))) throw Error('请先检查素材的隐私设置')
+          return {recipe:next,prompt,options:{...editorOptions(current.apiConfig,true),styleCardNote:undefined}}
+        }),
         randomizeRecipe,
         randomizeSlot,
         updateApiConfig,

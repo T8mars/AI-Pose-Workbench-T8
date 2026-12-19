@@ -12,7 +12,7 @@ export function RetainHistoryButton({ item }: { item: GenerationHistoryItem }) {
   return <Button type="button" size="sm" variant={item.retained ? 'secondary' : 'outline'} aria-pressed={Boolean(item.retained)}
     disabled={saving} onClick={async () => {
       setSaving(true)
-      try { await retainHistoryItem(item.id, !item.retained) }
+      try { await retainHistoryItem(item, !item.retained) }
       catch (error) { toast.error(t(error instanceof Error ? error.message : '历史记录保存失败')) }
       finally { setSaving(false) }
     }}>

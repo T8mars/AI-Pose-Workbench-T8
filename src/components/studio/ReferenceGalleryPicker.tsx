@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckIcon, ImageIcon, ImagesIcon, LoaderCircleIcon, PersonStandingIcon, SearchIcon, ShirtIcon, StarIcon, UserRoundIcon } from 'lucide-react'
 import { Tabs } from 'radix-ui'
-import { useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { EmptyState } from '@/components/common/EmptyState'
 import { ReferenceLibrarySwitcher } from '@/components/common/CustomReferenceLibrary'
@@ -18,7 +18,7 @@ import { selectCostumeView } from '@/lib/costumeSources'
 import { CUSTOM_REFERENCE_SECTIONS, type ReferenceKind, poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { cn } from '@/lib/utils'
 import { assetIsPrivate } from '@/lib/manualPrivacy'
-import { resolveShortcuts, shortcutKey, type ShortcutMode, type ShortcutSource } from '@/lib/referenceShortcuts'
+import { REFERENCE_STARS_LIMIT, StarCapacityError, resolveShortcuts, shortcutKey, type ShortcutMode, type ShortcutSource } from '@/lib/referenceShortcuts'
 import { useStudio } from '@/store/studioStore'
 import type { CostumeItem, PortraitItem, PoseItem } from '@/types/gallery'
 
@@ -47,9 +47,10 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
   onGenerate?: () => void
   canGenerate?: boolean
   serial?: boolean
-  sequence?: { count: number; add: (pose: PoseItem) => void }
+  sequence?: { count: number; add: (pose: PoseItem) => boolean }
 }) {
   const { recipe } = useStudio()
+  const [loadingCostume, setLoadingCostume] = useState(false)
   const slot = openSlot ?? 'portrait'
   const [sources, setSources] = useState<Record<ReferenceKind, GallerySource>>({ portrait: 'builtin', costume: 'builtin', pose: 'builtin' })
   const [filters, setFilters] = useState<Partial<Record<GalleryFilterKey, GalleryFilter>>>({})
@@ -67,7 +68,7 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
           <ImagesIcon className="size-3.5" />{t('从图库选择')}
         </Button>
       </DialogTrigger>
-      <DialogContent className="flex h-[min(88dvh,50rem)] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[min(66rem,calc(100%-2rem))]">
+      <DialogContent className="flex h-[min(92dvh,50rem)] flex-col gap-0 overflow-y-auto rounded-2xl p-0 sm:max-w-[min(66rem,calc(100%-2rem))]">
         <div className="flex shrink-0 items-center gap-3 border-b px-4 py-4 pr-12 sm:px-6 sm:pr-14">
           <div className="hidden size-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary sm:grid">
             <ImagesIcon className="size-5" />
@@ -77,7 +78,7 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
             <DialogDescription className="mt-1 text-xs">{t(sequence ? '点击姿势会加入队列，不会替换当前配方。' : '点击图片填入对应的配方槽位。')}</DialogDescription>
           </div>
         </div>
-        <Tabs.Root value={slot} onValueChange={(value) => onOpenSlot(value as ReferenceKind)} className="flex min-h-0 flex-1 flex-col">
+        <Tabs.Root value={slot} onValueChange={(value) => onOpenSlot(value as ReferenceKind)} className="flex min-h-56 flex-1 flex-col">
           <Tabs.List aria-label={t('素材类型')} className="mx-4 mt-3 grid shrink-0 grid-cols-3 gap-1 rounded-xl bg-muted p-1 sm:mx-6">
             {SLOTS.filter(entry => !sequence || entry.kind === 'pose').map(({ kind, label, icon: Icon }) => (
               <Tabs.Trigger key={kind} value={kind}
@@ -88,18 +89,19 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
               </Tabs.Trigger>
             ))}
           </Tabs.List>
-          <Tabs.Content key={slot} value={slot} className="flex min-h-0 flex-1 flex-col outline-none">
+          <Tabs.Content key={slot} value={slot} className="flex min-h-0 flex-1 flex-col overflow-y-auto outline-none">
             <GalleryPanel slot={slot} source={source} mode={mode} filter={filters[filterKey] ?? DEFAULT_FILTER} addPose={sequence?.add}
+              onLoading={setLoadingCostume} disabled={disabled || !openSlot}
               onMode={next => setModes(previous => ({ ...previous, [slot]: next }))}
               onSource={next => setSources(previous => ({ ...previous, [slot]: next }))}
               onFilter={patch => setFilters(previous => ({ ...previous, [filterKey]: { ...(previous[filterKey] ?? DEFAULT_FILTER), ...patch } }))} />
           </Tabs.Content>
         </Tabs.Root>
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t bg-muted/35 px-4 py-3 sm:px-6">
-          <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{sequence ? t('已加入 {n} 个姿势', { n: sequence.count }) : t('已选参考 {n}/3', { n: selected })}</span>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-muted/35 px-4 py-3 sm:px-6">
+          <span aria-live="polite" className="text-xs text-muted-foreground tabular-nums">{loadingCostume ? t('正在加载图库…') : sequence ? t('已加入 {n} 个姿势', { n: sequence.count }) : t('已选参考 {n}/3', { n: selected })}</span>
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <DialogClose asChild><Button type="button" size="sm" variant="outline" className="min-w-16">{t('完成')}</Button></DialogClose>
-            {onGenerate && !sequence && <DialogClose asChild><Button type="button" size="sm" disabled={!canGenerate} onClick={onGenerate}>
+            <DialogClose asChild><Button type="button" size="sm" variant="outline" disabled={loadingCostume} className="min-w-16">{t('完成')}</Button></DialogClose>
+            {onGenerate && !sequence && <DialogClose asChild><Button type="button" size="sm" disabled={loadingCostume || disabled || !canGenerate} onClick={onGenerate}>
               {t(serial ? '完成并开始循环' : '完成并生成')}
             </Button></DialogClose>}
           </div>
@@ -109,8 +111,10 @@ export function ReferenceGalleryPicker({ disabled, openSlot, onOpenSlot, onGener
   )
 }
 
-function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, addPose }: {
-  addPose?: (pose: PoseItem) => void
+function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, addPose, onLoading, disabled }: {
+  onLoading: (loading: boolean) => void
+  disabled: boolean
+  addPose?: (pose: PoseItem) => boolean
   slot: ReferenceKind
   source: GallerySource
   mode: ShortcutMode
@@ -159,42 +163,107 @@ function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, 
   const categories = useMemo(() => !browse || custom ? [] : [...new Set(entries.map((entry) => entry.category).filter(Boolean))], [entries, browse, custom])
   const category = categories.includes(savedCategory) ? savedCategory : 'all'
   const filtersActive = query.length > 0 || category !== 'all' || (browse && !custom && order !== 'catalog')
-  const normalized = query.trim().toLocaleLowerCase(lang)
+  const normalized = query.normalize('NFKC').trim().toLocaleLowerCase(lang)
   const activity = shortcuts.data[slot]
   const stars = new Set(activity.starred.map(shortcutKey))
   const matches = useMemo(() => {
-    const filtered = entries.filter((entry) => (category === 'all' || entry.category === category) &&
-      (!normalized || [entry.title, entry.detail, entry.search, entry.category, entry.item.id].join(' ').toLocaleLowerCase(lang).includes(normalized)))
+    const words = normalized.split(/\s+/).filter(Boolean)
+    const filtered = entries.filter(entry => {
+      if (category !== 'all' && entry.category !== category) return false
+      if (!words.length) return true
+      const text = [entry.title, entry.detail, entry.search, entry.category, entry.item.id]
+        .join(' ').normalize('NFKC').toLocaleLowerCase(lang)
+      return words.every(word => text.includes(word))
+    })
     if (mode !== 'browse') return resolveShortcuts(filtered, activity[mode], entryRef)
     return !custom && order === LATEST_GALLERY_ORDER ? newestCatalogEntries(filtered) : filtered
   }, [entries, category, lang, normalized, mode, activity, custom, order])
-  const pending = !privacyReady || (browse ? fan ? !fanCostumes.ready : custom ? !local.ready && !local.error : remote.isPending
-    : (!shortcuts.ready && !shortcuts.error) || (activity[mode as 'recent'|'starred'].length > 0 && matches.length === 0 && remote.isPending))
-  const failed = !browse ? shortcuts.error ? t('无法读取最近使用和星标。') : ''
-    : fan ? '' : custom ? local.error : remote.isError ? t('图库加载失败') : ''
+  // A shortcut list may combine three sources. An unrelated source failure must
+  // not hide working cards, or be presented as an empty favorites list.
+  const needed = (key: GallerySource) => mode === 'browse' ? source === key : activity[mode].some(ref => ref.source === key)
+  const wantBuiltin = needed('builtin')
+  const wantLocal = needed('custom')
+  const wantFan = slot === 'costume' && !safeMode && needed('fan')
+  const readError = !browse && shortcuts.error
+  const waiting = (wantBuiltin && remote.isPending) || (wantLocal && !local.ready && !local.error) ||
+    (wantFan && !fanCostumes.ready)
+  const pending = !privacyReady || (!browse && !shortcuts.ready && !readError) || (!matches.length && waiting && !readError)
+  const failed = readError ? t('无法读取最近使用和星标。') : wantLocal && local.error ? local.error :
+    wantFan && fanCostumes.failed ? t('未能读取本地套装，可用 ZIP 重新导入。') :
+    wantBuiltin && remote.isError ? t('图库加载失败') : ''
+  const retry = readError ? shortcuts.refresh : wantLocal && local.error ? local.retry :
+    wantFan && fanCostumes.failed ? fanCostumes.retry : remote.refetch
+
+  const revision = useRef(0)
+  const writing = useRef(new Set<string>())
+  async function changeStar(entry: Entry) {
+    const ref = entryRef(entry)
+    const key = shortcutKey(ref)
+    if (writing.current.has(key)) return
+    const view = revision.current
+    writing.current.add(key)
+    try {
+      const desired = !stars.has(key)
+      try {
+        await shortcuts.update(slot, 'starred', ref, desired)
+      } catch (error) {
+        if (!(error instanceof StarCapacityError)) throw error
+        if (revision.current !== view) return
+        if (window.confirm(t('每类最多 {n} 个星标。要用当前素材替换最早添加的星标吗？', { n: REFERENCE_STARS_LIMIT }))) {
+          await shortcuts.update(slot, 'starred', ref, true, error.oldest)
+        }
+      }
+    } catch {
+      toast.error(t('无法保存星标。'))
+    } finally {
+      writing.current.delete(key)
+    }
+  }
 
   function resetScroll() {
     setShown(PAGE_SIZE)
     if (scroll.current) scroll.current.scrollTop = 0
   }
 
-  const revision = useRef(0)
-  const safe = useRef(safeMode)
-  safe.current = safeMode
+  // A high-resolution pack read can finish after dismissal, a tab switch or
+  // a privacy change. Invalidate it on the commit, before any late callback.
+  useLayoutEffect(() => () => {
+    revision.current++
+    onLoading(false)
+  }, [onLoading, disabled, source, mode, safeMode, privacyReady, privacyMarks, recipe.costume, fanCostumes.items])
+
+  function sameSelection(entry: Entry) {
+    const current = recipe[entry.kind]
+    if (!current || current.id !== entry.item.id || addPose) return false
+    const origin = current.source === 'upload' ? 'custom' : current.source === 'fan' ? 'fan' : 'builtin'
+    return origin === entry.source && (entry.kind !== 'pose' || !!recipe.pose?.useDepth === (entry.source !== 'custom' && poseDepthMode))
+  }
+
   function pick(entry: Entry) {
+    if (disabled || !privacyReady) return
     const selection = ++revision.current
+    onLoading(false)
+    // Re-selecting an active portrait must not erase its auxiliary views.
+    if (sameSelection(entry)) return
     if (entry.kind === 'portrait') setPortrait(entry.item)
     else if (entry.kind === 'costume') {
-      // Re-selecting a costume keeps any view the user has already chosen in the recipe.
-      if (recipe.costume?.id === entry.item.id) return
       if (entry.item.source !== 'fan') setCostume(selectCostumeView(entry.item))
-      else void fanFullCostume(entry.item).then(full => {
-        if (selection === revision.current && !safe.current) setCostume(selectCostumeView(full))
-      }, () => toast.error(t('无法读取服装高清原图，请重新导入套装包。')))
+      else if (!safeMode) {
+        onLoading(true)
+        void fanFullCostume(entry.item).then(full => {
+          if (selection !== revision.current) return
+          onLoading(false)
+          setCostume(selectCostumeView(full))
+        }, () => {
+          if (selection !== revision.current) return
+          onLoading(false)
+          toast.error(t('无法读取服装高清原图，请重新导入套装包。'))
+        })
+      }
     } else {
-      const useDepth = entry.item.source !== 'upload' && (recipe.pose?.useDepth ?? poseDepthMode)
+      const useDepth = entry.item.source !== 'upload' && poseDepthMode
       if (addPose) {
-        addPose({ ...entry.item, useDepth })
+        if (!addPose({ ...entry.item, useDepth })) return
         void shortcuts.update('pose','recent',entryRef(entry)).catch(() => {})
       }
       else setPose({ ...entry.item, useDepth })
@@ -207,7 +276,7 @@ function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, 
         <Button type="button" key={key} size="sm" variant={mode === key ? 'secondary' : 'ghost'} aria-pressed={mode === key}
           onClick={() => { onMode(key); resetScroll() }}>{t(label)}</Button>)}
     </div>
-    <div className="grid shrink-0 gap-2 px-4 py-3 sm:flex sm:items-center sm:px-6">
+    <div className="grid min-w-0 shrink-0 gap-2 px-4 py-3 sm:px-6 lg:flex lg:items-center">
       {browse && <ReferenceLibrarySwitcher custom={custom} count={local.items.length} label={t(CUSTOM_REFERENCE_SECTIONS[slot])} onChange={(value) => {
         onSource(value ? 'custom' : 'builtin')
         resetScroll()
@@ -215,7 +284,7 @@ function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, 
         onSource('fan'); resetScroll()
       } } : undefined} />}
       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-32 flex-1">
           <SearchIcon aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input className="pl-9" value={query} aria-label={t('搜索图库')} placeholder={t('搜索图库')}
             onChange={(event) => { onFilter({ query: event.target.value }); resetScroll() }} />
@@ -245,13 +314,14 @@ function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, 
         }}>{t('清除筛选')}</Button>}
       </div>
     </div>
-    <div ref={scroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-t bg-muted/20 px-4 pt-4 pb-5 sm:px-6">
+    <div ref={scroll} className="min-h-44 flex-1 overflow-y-auto border-t bg-muted/20 px-4 pt-4 pb-5 sm:px-6">
+      {failed && <div className="flex flex-wrap items-center justify-center gap-2 py-4 text-sm">
+        <p role="alert">{failed}</p>
+        <Button variant="outline" size="sm" onClick={() => void retry()}>{t('重试')}</Button>
+      </div>}
       {pending ? <p role="status" className="flex justify-center gap-2 py-12 text-sm text-muted-foreground">
         <LoaderCircleIcon className="size-4 animate-spin" />{t('正在加载图库…')}
-      </p> : failed ? <div className="flex flex-col items-center gap-3 py-12 text-sm">
-        <p role="alert">{failed}</p>
-        {!custom && <Button variant="outline" size="sm" onClick={() => void remote.refetch()}>{t('重试')}</Button>}
-      </div> : matches.length === 0 ? (
+      </p> : failed && (readError || !matches.length) ? null : matches.length === 0 ? (
         <div className="space-y-2">
           <EmptyState icon={ImagesIcon} title={query.trim() ? t('没有找到匹配的素材') : mode === 'recent' ? t('暂无最近使用的素材') : mode === 'starred' ? t('暂无可见的星标素材') : custom ? t('暂无自定义素材') : t('没有找到匹配的素材')} />
           {fan && fanCostumes.ready && !fanCostumes.failed && !fanCostumes.items.length &&
@@ -261,9 +331,9 @@ function GalleryPanel({ slot, source, mode, filter, onMode, onSource, onFilter, 
       ) : <>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {matches.slice(0, shown).map((entry) => <GalleryCard key={shortcutKey(entryRef(entry))} entry={entry}
-            selected={!addPose && recipe[slot]?.id === entry.item.id} onPick={() => pick(entry)}
+            selected={sameSelection(entry)} onPick={() => pick(entry)}
             starred={stars.has(shortcutKey(entryRef(entry)))} starReady={shortcuts.ready}
-            toggleStar={() => void shortcuts.update(slot,'starred',entryRef(entry)).catch(() => toast.error(t('无法保存星标。')))} />)}
+            toggleStar={() => void changeStar(entry)} />)}
         </div>
         {shown < matches.length && <div className="mt-4 flex justify-center">
           <Button size="sm" variant="outline" onClick={() => setShown((previous) => previous + PAGE_SIZE)}>{t('加载更多')}</Button>
@@ -286,6 +356,7 @@ function GalleryCard({ entry, selected, onPick, starred, starReady, toggleStar }
       <div className="relative grid aspect-4/5 place-items-center overflow-hidden bg-muted">
         <ImageIcon aria-hidden="true" className="absolute size-5 text-muted-foreground/60" />
         <img src={referenceImageUrl(entry.thumbnail)} alt="" loading="lazy" decoding="async"
+          onLoad={(event) => { event.currentTarget.hidden = false }}
           onError={(event) => { event.currentTarget.hidden = true }}
           className={cn('relative size-full bg-muted', entry.kind === 'portrait' ? 'object-cover' : 'object-contain')} />
         {selected && <span className="absolute top-2 right-2 grid size-6 place-items-center rounded-full bg-primary text-primary-foreground shadow-sm">
@@ -299,7 +370,7 @@ function GalleryCard({ entry, selected, onPick, starred, starReady, toggleStar }
     </button>
     {starReady && <Button type="button" size="icon-sm" variant="outline" aria-pressed={starred}
       aria-label={t(starred ? '取消星标：{name}' : '星标：{name}', { name: entry.title })}
-      title={t(starred ? '取消星标' : '星标')} onClick={toggleStar}
+      title={t(starred ? '取消星标' : '星标')} onClick={event => { if (event.detail < 2) toggleStar() }}
       className="absolute top-2 left-2 shadow-xs">
       <StarIcon aria-hidden="true" className={starred ? 'fill-amber-400 text-amber-600' : ''} />
     </Button>}

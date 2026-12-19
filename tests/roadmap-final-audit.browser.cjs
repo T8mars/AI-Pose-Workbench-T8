@@ -264,12 +264,12 @@ async function queueAndRetention(browser) {
       assert.equal(await modal.getByText('Qwen Image 2.1 编辑',{exact:true}).count(),1)
       return modal
     }
-    const second=await drawer(twin,'提交回执待核对')
+    const second=await drawer(twin,'回执未知：先核对渠道，不要重发')
     await page.reload()
-    const first=await drawer(page,'提交回执待核对')
+    const first=await drawer(page,'回执未知：先核对渠道，不要重发')
     assert.equal(submit,1)
-    await first.getByRole('link',{name:/查看任务详情/}).click()
-    await second.getByRole('link',{name:/查看任务详情/}).click()
+    await first.getByRole('link',{name:/核对原任务编号/}).click()
+    await second.getByRole('link',{name:/核对原任务编号/}).click()
     assert.equal(await page.getByRole('button',{name:'重试',exact:true}).count(),0)
     await twin.getByRole('textbox',{name:'已确认的任务编号'}).fill(original)
     await twin.getByRole('button',{name:'按编号恢复（只查询）'}).click()
@@ -277,7 +277,7 @@ async function queueAndRetention(browser) {
     assert.equal(submit,1)
     const owner=queries[0]
     const survivor=owner===page?twin:page
-    const modal=await drawer(survivor,'正在跟踪')
+    const modal=await drawer(survivor,'已接单，正在查询')
     await modal.getByText(original,{exact:true}).waitFor()
     assert.equal(await modal.getByRole('button',{name:'复制任务编号',exact:true}).count(),1)
     await survivor.evaluate(() => { navigator.clipboard.writeText = async s => { window.__copiedReceipt = s } })

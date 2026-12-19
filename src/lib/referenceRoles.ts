@@ -8,6 +8,24 @@ export const REFERENCE_ROLES = Object.keys(REFERENCE_ROLE_LABELS) as ReferenceKi
 const rolePattern = /\[\[ref:(portrait|costume|pose)\]\]/g
 export function referenceRoleToken(role: ReferenceKind) { return '[[ref:' + role + ']]' }
 
+/** Clicking inside an existing marker must not split it into two unusable fragments. */
+export function insertReferenceToken(prompt: string, role: ReferenceKind, start: number, end: number) {
+  return insertPromptToken(prompt, referenceRoleToken(role), start, end)
+}
+
+export function insertPromptToken(prompt: string, token: string, start: number, end: number) {
+  for (const match of prompt.matchAll(/\[\[ref:(?:portrait|costume|pose)\]\]|\{\{[^{}\r\n]+\}\}/g)) {
+    const right = match.index + match[0].length
+    if (start === end && match.index < start && start < right) {
+      start = end = right
+      break
+    }
+    if (match.index < start && start < right) start = match.index
+    if (match.index < end && end < right) end = right
+  }
+  return { text: prompt.slice(0, start) + token + prompt.slice(end), caret: start + token.length }
+}
+
 type RoleProjection = {
   index?: number
   nodeId?: string

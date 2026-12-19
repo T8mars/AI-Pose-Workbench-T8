@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { addProjectAsset,entryIsPrivate,freezeProjectAsset,jsonFootprint,newProject,projectSourceKey,readProjectIndex,removeProjectPick } from '../src/lib/projectGallery'
 import { applyHistoryCleanup,previewHistoryCleanup,type CleanupInputs } from '../src/lib/projectStorage'
 import { DEFAULT_API_CONFIG } from '../src/store/studioConfig'
+import { PROVIDER_META } from '../src/services/aiGenerator'
 import { RUNNINGHUB_APPS } from '../src/lib/runningHubEndpoints'
 import type { GenerationHistoryItem,GenerationSnapshot,RecipeState } from '../src/types/gallery'
 
@@ -32,6 +33,22 @@ test('archive keeps a safe RunningHub recipe without the pasted endpoint, privat
   assert.equal(pinned.entry.source,projectSourceKey(src.id))
   assert.doesNotMatch(JSON.stringify(pinned),/private\.invalid|credential-must-not-copy|raw-secret-body|apiKey|sourceImageUrl/)
   assert.equal(entryIsPrivate(pinned.entry,{['result:'+src.id]:true}),true)
+})
+
+test('long public catalog IDs remain restorable without exempting arbitrary strings or credentials',async()=>{
+  const raster=async()=>({url:data,width:8,height:8,bytes:32})
+  const model='zhenzhen-image-gk-v2-edit'
+  const snap=snapshot()
+  snap.settings={...snap.settings,activeProvider:'seedance'}
+  snap.models.seedance={model,customModel:''}
+  const row=pick('sample',{provider:'seedance',model,snapshot:snap})
+  const saved=await freezeProjectAsset(row,'asset-a',{},[],raster)
+  assert.equal(saved.draft?.options.models.seedance?.model,model)
+  assert.equal(saved.output.model,model)
+  snap.models.seedance.customModel='token=example-secret'
+  assert.equal((await freezeProjectAsset(row,'asset-b',{},[],raster)).draft,undefined)
+  snap.models.seedance={model:model+'-unknown',customModel:''}
+  assert.equal((await freezeProjectAsset(row,'asset-c',{},[],raster)).draft,undefined)
 })
 
 test('one frozen asset is shared by two projects; dropping one reference never deletes the other',async()=>{
@@ -74,4 +91,57 @@ test('cleanup does not select pinned, retained, branch/source, active-task or pr
 test('estimated JSON footprint counts Unicode, base64 payload and escaping',()=>{
   const row={a:'快😀\n"\\',image:data,arr:[12,undefined,true],absent:undefined}
   assert.equal(jsonFootprint(row),new TextEncoder().encode(JSON.stringify(row)).byteLength)
+})
+
+test('built-in PixAI, Doubao and Gemini choices retain restorable project drafts for the correct provider only', async()=>{
+  const raster=async()=>({url:data,width:8,height:8,bytes:32})
+  for(const provider of ['pixai','doubao','gemini'] as const){
+    for(const {value:model} of PROVIDER_META[provider].models){
+      if(model==='custom')continue
+      const snap=snapshot()
+      snap.settings={...snap.settings,activeProvider:provider}
+      snap.models[provider]={model,customModel:''}
+      const saved=await freezeProjectAsset(pick('source',{provider,model,snapshot:snap}),'art',{},[],raster)
+      assert.equal(saved.output.model,model)
+      assert.equal(saved.draft?.options.models[provider]?.model,model)
+      assert.equal(saved.draft?.options.activeProvider,provider)
+    }
+  }
+  const snap=snapshot()
+  snap.settings={...snap.settings,activeProvider:'gpt'}
+  const model=PROVIDER_META.pixai.models[0].value
+  snap.models.gpt={model,customModel:''}
+  const wrong=await freezeProjectAsset(pick('other',{provider:'gpt',model,snapshot:snap}),'art',{},[],raster)
+  assert.equal(wrong.draft,undefined)
+  assert.equal(wrong.output.model,'local-work-pack')
+})
+
+test('switching away from a workflow excludes its dormant nodes without dropping active supplementary references', async()=>{
+  const idle='data:image/png;base64,SUQ='
+  const snap=snapshot({portrait:null,costume:null,pose:null,workflowImagesIdentity:'inactive',
+    workflowImages:{a:{id:'a',name:'旧节点',url:idle}},extraImages:[{id:'b',name:'背景',url:data}]})
+  snap.settings={...snap.settings,activeProvider:'gpt'}
+  const reads:string[]=[]
+  const saved=await freezeProjectAsset(pick('active',{provider:'gpt',model:providers.gpt.model,snapshot:snap}),'art',{},[],async url=>{
+    reads.push(url)
+    return {url,width:8,height:8,bytes:32}
+  })
+  assert.ok(saved.draft)
+  assert.equal(saved.draft.recipe.workflowImages,undefined)
+  assert.equal(saved.draft.recipe.extraImages?.[0].url,data)
+  assert.deepEqual(saved.output.importedWork?.refs.map(ref=>ref.slot),['extra'])
+  assert.ok(!reads.includes(idle))
+})
+
+test('project and pick labels count Unicode code points and normalize full-width text before comparing',async()=>{
+  const original='🌿'.repeat(40)
+  const first=newProject(readProjectIndex(undefined),original,'first',date,[])
+  assert.equal(first.projects[0].name,original)
+  assert.throws(()=>newProject(first,original+'尾','second',date,[]),/40/)
+  const next=newProject(first,'ＡＢＣ','second',date,[])
+  assert.throws(()=>newProject(next,' abc ','third',date,[]),/同名/)
+  const title='夏'.repeat(79)+'🌿'
+  const saved=await freezeProjectAsset(pick('source',{recipeSummary:title+'尾'}),'art',{},[],async()=>({url:data,width:8,height:8,bytes:32}))
+  assert.equal(saved.entry.title,title)
+  assert.equal(saved.output.recipeSummary,title)
 })

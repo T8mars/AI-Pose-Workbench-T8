@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ArrowUpRightIcon, ImagesIcon, LoaderCircleIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { t } from '@/i18n'
 import { GALLERY_STATUS_LABELS, galleryErrorMessage } from '@/lib/galleryMessages'
 import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
-import { galleryWorkUrl, prepareGalleryCover, publicationFailures, validatePublishFields, type PublicGalleryCover } from '@/services/zzaiGallery'
+import { galleryWorkUrl, prepareGalleryCover, publicationFailures, validatePublishFields, type PublicGalleryCover, type PublishFields } from '@/services/zzaiGallery'
 import { useGalleryPublishing, type GalleryReceipt } from '@/store/galleryPublishing'
 import { outputIsPrivate } from '@/lib/manualPrivacy'
 import { useStudio } from '@/store/studioStore'
@@ -17,50 +17,54 @@ import type { GenerationHistoryItem } from '@/types/gallery'
 export function GalleryPublishButton({ item }: { item: GenerationHistoryItem }) {
   const {privacyMarks,privacyReady}=useStudio()
   if (!privacyReady || outputIsPrivate(item,privacyMarks)) return null
-  return <PublishableGalleryButton item={item} />
+  return <PublishableGalleryButton key={item.id} item={item} />
 }
 
 function PublishableGalleryButton({ item }: { item: GenerationHistoryItem }) {
-  const [open, setOpen] = useState(false)
+  // Keep text only for this mounted result. Closing always drops the detached PNG
+  // and changing the source never carries over a preview or a confirmation.
+  const [editor, setEditor] = useState<{ source: string; open: boolean; draft?: PublishFields }>()
+  const current = editor?.source === item.imageUrl ? editor : undefined
   const { receipts } = useGalleryPublishing()
   const receipt = receipts[item.id]
   const label = receipt?.status === 'published' ? '查看画廊作品' : receipt ? '画廊发布状态' : '发到画廊'
-  return <Dialog open={open} onOpenChange={setOpen}>
+  return <Dialog open={current?.open ?? false} onOpenChange={open => setEditor({ source: item.imageUrl, open, draft: current?.draft })}>
     <DialogTrigger asChild>
       <Button type="button" size="sm" variant="outline" aria-label={t(label)} title={t(label)}>
         <ImagesIcon />{t(label)}
       </Button>
     </DialogTrigger>
-    {open && <GalleryPublishContent item={item} receipt={receipt} />}
+    {current?.open && <GalleryPublishContent item={item} receipt={receipt}
+      draft={current.draft} setDraft={draft => setEditor({ ...current, draft })} />}
   </Dialog>
 }
 
-function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem; receipt?: GalleryReceipt }) {
-  const { keyConfigured, ready, submit, refresh } = useGalleryPublishing()
-  const [title, setTitle] = useState(() => receipt?.title || '')
-  const [prompt, setPrompt] = useState('')
-  const [model, setModel] = useState(() => {
-    const saved = item.model || ''
-    if (isRunningHubProvider(item.provider)) {
-      const { appId, angleAppId } = RUNNINGHUB_APPS[item.provider]
-      const qwenAppModels = [RUNNINGHUB_MODEL_NAME, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, appId, angleAppId]
-      if (qwenAppModels.includes(saved.trim())) return 'qwen-image-global-2.1'
-    }
-    return saved
-  })
+function galleryModel(item: GenerationHistoryItem) {
+  const saved = item.model || ''
+  if (isRunningHubProvider(item.provider)) {
+    const { appId, angleAppId } = RUNNINGHUB_APPS[item.provider]
+    const qwenAppModels = [RUNNINGHUB_MODEL_NAME, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, appId, angleAppId]
+    if (qwenAppModels.includes(saved.trim())) return 'qwen-image-global-2.1'
+  }
+  return saved
+}
+
+function GalleryPublishContent({ item, receipt, draft, setDraft }: {
+  item: GenerationHistoryItem; receipt?: GalleryReceipt; draft?: PublishFields; setDraft: (next: PublishFields) => void
+}) {
+  const { keyConfigured, ready, storageError, submit, refresh } = useGalleryPublishing()
+  const fields = draft ?? { title: receipt?.title || '', prompt: '', model: galleryModel(item) }
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [cover, setCover] = useState<PublicGalleryCover | null>(null)
   const [previewUrl, setPreviewUrl] = useState('')
+  const objectUrl = useRef('')
   const preparation = useRef<AbortController | null>(null)
   const [preparing, setPreparing] = useState(false)
-  useEffect(() => () => preparation.current?.abort(), [])
-  useEffect(() => {
-    if (!cover) return
-    const url = URL.createObjectURL(cover.blob)
-    setPreviewUrl(url)
-    return () => URL.revokeObjectURL(url)
-  }, [cover])
+  useEffect(() => () => {
+    preparation.current?.abort()
+    if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+  }, [])
   const locked = useRef(false)
   const failure = receipt?.failure ? publicationFailures[receipt.failure] : undefined
   const publicUrl = receipt?.status === 'published' && receipt.slug ? galleryWorkUrl(receipt.slug) : undefined
@@ -81,7 +85,13 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
     preparation.current = controller
     setPreparing(true)
     setError('')
-    try { setCover(await prepareGalleryCover(item.imageUrl, controller.signal)) }
+    try {
+      const prepared = await prepareGalleryCover(item.imageUrl, controller.signal)
+      controller.signal.throwIfAborted()
+      objectUrl.current = URL.createObjectURL(prepared.blob)
+      setPreviewUrl(objectUrl.current)
+      setCover(prepared)
+    }
     catch (cause) { if (!controller.signal.aborted) setError(galleryErrorMessage(cause)) }
     finally {
       if (preparation.current === controller) preparation.current = null
@@ -89,9 +99,8 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
     }
   }
 
-  function confirm(event: FormEvent) {
-    event.preventDefault()
-    const fields = { title, prompt, model }
+  function confirm() {
+    if (!canPublish || !keyConfigured || !ready || busy) return
     const invalid = validatePublishFields(fields)
     if (invalid) { setError(t(invalid)); return }
     if (cover && previewUrl) void run(() => submit(item, fields, cover))
@@ -114,19 +123,22 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
           <p className="text-xs text-muted-foreground">{t('仅在点击预览后读取图片；如果原图保存在远端，可能需要下载。确认发布前不上传任何图片。')}</p>
         </div>}
       </div>}
-      <form onSubmit={confirm} className="min-w-0 space-y-3">
+      {/* A public action must never be an implicit submit from a text input. */}
+      <div className="min-w-0 space-y-3">
+        {storageError ? <p role="alert" className="text-sm text-destructive">{t('无法使用本地发布记录，请检查浏览器存储。')}</p>
+          : !ready && <p role="status">{t('正在读取发布记录…')}</p>}
         {canPublish ? <>
           <label className="block space-y-1 text-sm font-medium">
             <span>{t('作品标题')}</span>
-            <Input value={title} onChange={(event) => setTitle(event.target.value)} required disabled={busy} />
+            <Input value={fields.title} onChange={(event) => setDraft({ ...fields, title: event.target.value })} required disabled={busy} />
           </label>
           <label className="block space-y-1 text-sm font-medium">
             <span>{t('公开说明（必填）')}</span>
-            <Textarea className="min-h-20" value={prompt} onChange={(event) => setPrompt(event.target.value)} required disabled={busy} />
+            <Textarea className="min-h-20" value={fields.prompt} onChange={(event) => setDraft({ ...fields, prompt: event.target.value })} required disabled={busy} />
           </label>
           <label className="block space-y-1 text-sm font-medium">
             <span>{t('实际模型 ID')}</span>
-            <Input value={model} onChange={(event) => setModel(event.target.value)} required disabled={busy} />
+            <Input value={fields.model} onChange={(event) => setDraft({ ...fields, model: event.target.value })} required disabled={busy} />
           </label>
         </> : <p className="wrap-anywhere text-sm font-medium">{receipt?.title}</p>}
 
@@ -140,7 +152,7 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
           <Link to="/settings">{t('配置真真 AI API Key')}</Link>
         </Button>}
         <div className="flex flex-wrap items-center gap-2">
-          {canPublish && <Button type="submit" disabled={busy || !ready || !keyConfigured || !previewUrl}>
+          {canPublish && <Button type="button" onClick={confirm} disabled={busy || !ready || !keyConfigured || !previewUrl}>
             {busy ? <LoaderCircleIcon className="animate-spin" /> : <ImagesIcon />}
             {t(receipt ? '确认重新发布' : '确认公开发布')}
           </Button>}
@@ -150,7 +162,7 @@ function GalleryPublishContent({ item, receipt }: { item: GenerationHistoryItem;
           {!canPublish && !publicUrl && <Button type="button" variant="ghost" asChild><Link to="/gallery">{t('真真 AI 画廊')}</Link></Button>}
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      </form>
+      </div>
     </div>
   </DialogContent>
 }

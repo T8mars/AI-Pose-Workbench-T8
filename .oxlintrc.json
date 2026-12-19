@@ -15,6 +15,7 @@
     ]
   },
   "ignorePatterns": [
+    "public/assets/pose3d/three.module.mjs",
     "src/routeTree.gen.ts",
     "src/components/ui/**",
     "src/hooks/use-mobile.ts"

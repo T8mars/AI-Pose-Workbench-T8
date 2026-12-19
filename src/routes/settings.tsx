@@ -8,7 +8,7 @@ import {
   ScanSearchIcon,
   SparklesIcon,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { toast } from '@/lib/notifications'
 import { Field, Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
@@ -21,6 +21,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { detectComfyUi, isLocalDevHost, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
+import { comfySettingsAddress, saveApiSettings, validSettingsBaseUrl } from '@/store/studioConfig'
+import { surveyText as label } from '@/lib/photoSurveyLabels'
 import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import { checkRunningHubConfiguration } from '@/services/runningHub'
 import type { ImagePassMode } from '@/types/gallery'
@@ -36,18 +38,17 @@ export const Route = createFileRoute('/settings')({
 
 function RunningHubCheck({ provider, apiKey }: { provider: RunningHubProvider; apiKey: string }) {
   const controller = useRef<AbortController | null>(null)
-  const [result, setResult] = useState<Awaited<ReturnType<typeof checkRunningHubConfiguration>> | 'checking' | null>(null)
-  useEffect(() => {
-    setResult(null)
-    return () => controller.current?.abort()
-  }, [provider, apiKey])
+  const scope = useMemo(() => Symbol(apiKey ? provider : 'unconfigured'), [provider, apiKey])
+  const [checked, setChecked] = useState<{ scope: symbol; result: Awaited<ReturnType<typeof checkRunningHubConfiguration>> | 'checking' }>()
+  const result = checked?.scope === scope ? checked.result : null
+  useEffect(() => () => controller.current?.abort(), [scope])
   async function check() {
     controller.current?.abort()
     const attempt = new AbortController()
     controller.current = attempt
-    setResult('checking')
+    setChecked({ scope, result: 'checking' })
     const response = await checkRunningHubConfiguration(provider, apiKey, attempt.signal)
-    if (!attempt.signal.aborted) setResult(response)
+    if (!attempt.signal.aborted) setChecked({ scope, result: response })
   }
   const message = result === 'checking' ? t('正在只读检查…')
     : result?.status === 'ready' ? t('应用输入可读，最多接收 {n} 张参考图。', { n: result.max })
@@ -69,33 +70,85 @@ function SettingsPage() {
   const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection,lockOnStartup,setLockOnStartup } = useStudio()
   const [showKey, setShowKey] = useState(false)
   const [testingComfy, setTestingComfy] = useState(false)
-  const [comfyPortDraft, setComfyPortDraft] = useState('')
+  const [portDraft, setPortDraft] = useState<string>()
+  const [addressDrafts, setAddressDrafts] = useState<Record<string, string | undefined>>({})
+  const detection = useRef(0)
 
   const pid = apiConfig.activeProvider
   const meta = PROVIDER_META[pid]
   const pCfg = apiConfig.providers[pid]
   const runningHub = isRunningHubProvider(pid)
   const allowComfyPort = pid === 'comfyui' && isLocalDevHost()
+  const baseUrl = addressDrafts[pid] ?? pCfg.baseUrl
+  const comfyPortDraft = portDraft ?? String(configuredComfyPort(baseUrl) ?? '')
   const parsedComfyPort = parseComfyPort(comfyPortDraft)
-  useEffect(() => {
-    const port = configuredComfyPort(pCfg.baseUrl)
-    setComfyPortDraft(port ? String(port) : '')
-  }, [pCfg.baseUrl, pid])
+  const invalidPort = comfySettingsAddress(baseUrl, comfyPortDraft) === null
+
+  useEffect(() => () => { detection.current++ }, [])
+  function supersedeDetection() {
+    detection.current++
+    setTestingComfy(false)
+  }
+  function changeAddress(baseUrl: string) {
+    supersedeDetection()
+    if (pid === 'comfyui') setPortDraft(undefined)
+    setAddressDrafts(old => ({ ...old, [pid]: undefined }))
+    updateProviderConfig(pid, { baseUrl })
+  }
+  function editAddress(value: string) {
+    if (pid !== 'comfyui' && validSettingsBaseUrl(value)) return changeAddress(value)
+    supersedeDetection()
+    if (pid === 'comfyui') setPortDraft(undefined)
+    setAddressDrafts(old => ({ ...old, [pid]: value }))
+  }
+  function addressError(port: boolean) {
+    document.getElementById(port && allowComfyPort ? 'comfy-listen-port' : 'provider-base-url')?.focus()
+    toast.error(port ? t('请输入 1–65535 的端口，或选择使用自动识别。') :
+      label('请填写有效的 HTTP(S) 地址或站内路径。', 'Enter an HTTP(S) address or same-site path.', 'ใส่ที่อยู่ HTTP(S) หรือเส้นทางในไซต์'))
+  }
+  function saveOnEnter(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    event.preventDefault()
+    save()
+  }
+  function save() {
+    supersedeDetection()
+    setShowKey(false)
+    const draft = baseUrl === pCfg.baseUrl ? apiConfig :
+      { ...apiConfig, providers: { ...apiConfig.providers, [pid]: { ...pCfg, baseUrl } } }
+    const result = saveApiSettings(draft, allowComfyPort ? comfyPortDraft : undefined)
+    if (result.ok === false) {
+      if (result.issue === 'model') {
+        document.getElementById('provider-custom-model')?.focus()
+        toast.error(t('请选择或填写有效的模型名称'))
+      } else if (result.issue === 'port' || result.issue === 'address') {
+        addressError(result.issue === 'port')
+      } else toast.error(t('配置未保存，请检查浏览器存储空间或权限。'))
+      return
+    }
+    if (result.config !== apiConfig || (pid === 'comfyui' && portDraft !== undefined)) changeAddress(result.config.providers[pid].baseUrl)
+    toast.success(t('配置已保存'))
+  }
 
   const handleDetectComfy = async () => {
+    const target = comfySettingsAddress(baseUrl, allowComfyPort ? comfyPortDraft : undefined)
+    if (target === null) return addressError(true)
+    if (!validSettingsBaseUrl(target)) return addressError(false)
+    const attempt = ++detection.current
     setTestingComfy(true)
     try {
-      const found = await detectComfyUi(pCfg.baseUrl, pCfg.apiKey)
+      const found = await detectComfyUi(target, pCfg.apiKey)
+      if (attempt !== detection.current) return
       if (!found) {
         toast.error(t('未找到可用的 ComfyUI，请核对实际监听地址或端口。'), {
           duration: 10000,
         })
         return
       }
-      updateProviderConfig('comfyui', { baseUrl: found.baseUrl })
+      changeAddress(found.baseUrl)
       toast.success(t('已识别：{info}（{url}）', { info: found.info, url: found.baseUrl }))
     } finally {
-      setTestingComfy(false)
+      if (attempt === detection.current) setTestingComfy(false)
     }
   }
 
@@ -134,7 +187,12 @@ function SettingsPage() {
               key={id}
               type="button"
               aria-pressed={isActive}
-              onClick={() => { setShowKey(false); updateApiConfig({ activeProvider: id }) }}
+              onClick={() => {
+                setShowKey(false)
+                if (isActive) return
+                supersedeDetection()
+                updateApiConfig({ activeProvider: id })
+              }}
               className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-all ${
                 isActive
                   ? 'border-primary bg-primary/6 font-semibold shadow-xs'
@@ -154,7 +212,8 @@ function SettingsPage() {
         })}
       </div>
 
-      {pid === 'comfyui' && <ComfyConnectionStatus />}
+      {pid === 'comfyui' && (baseUrl !== pCfg.baseUrl || portDraft !== undefined ?
+        <p role="status" className="text-xs text-muted-foreground">{label('地址尚未应用，请保存配置或自动识别。', 'Save or detect to apply the address.', 'บันทึกหรือตรวจหาเพื่อใช้ที่อยู่')}</p> : <ComfyConnectionStatus />)}
 
       {/* 当前厂商连接配置 */}
       <Section
@@ -179,6 +238,10 @@ function SettingsPage() {
               variant="ghost"
               size="sm"
               onClick={() => {
+                supersedeDetection()
+                if (pid === 'comfyui') setPortDraft(undefined)
+                setAddressDrafts(old => ({ ...old, [pid]: undefined }))
+                setShowKey(false)
                 updateProviderConfig(pid, {
                   baseUrl: meta.defaultBaseUrl,
                   model: meta.models[0].value,
@@ -193,6 +256,7 @@ function SettingsPage() {
         }
       >
         <Field
+          htmlFor="provider-base-url"
           label={pid === 'comfyui' ? t('ComfyUI 地址 (Base URL)') : 'Base URL'}
           hint={
             pid === 'comfyui'
@@ -201,10 +265,13 @@ function SettingsPage() {
           }
         >
           <Input
+            id="provider-base-url"
             disabled={pid === 'pixai' || pid === 'seedance' || runningHub}
             type={pid === 'comfyui' ? 'text' : 'url'}
-            value={pCfg.baseUrl}
-            onChange={(e) => updateProviderConfig(pid, { baseUrl: e.target.value })}
+            value={baseUrl}
+            aria-invalid={!validSettingsBaseUrl(baseUrl)}
+            onKeyDown={saveOnEnter}
+            onChange={(e) => editAddress(e.target.value)}
             placeholder={meta.defaultBaseUrl}
           />
         </Field>
@@ -213,12 +280,13 @@ function SettingsPage() {
           hint={t('按 ComfyUI 地址栏或控制台填入实际端口（1–65535）。填写后仍走本机代理，无需改跨域设置。')}>
           <div className="flex flex-wrap items-center gap-2">
             <Input id="comfy-listen-port" className="w-36" inputMode="numeric" autoComplete="off"
-              value={comfyPortDraft} onChange={event => setComfyPortDraft(event.target.value.trim())}
-              aria-invalid={Boolean(comfyPortDraft && !parsedComfyPort)} placeholder={t('输入实际端口')} />
+              onKeyDown={saveOnEnter}
+              value={comfyPortDraft} onChange={event => { supersedeDetection(); setPortDraft(event.target.value.trim()) }}
+              aria-invalid={invalidPort} placeholder={t('输入实际端口')} />
             <Button type="button" variant="outline" disabled={!parsedComfyPort}
-              onClick={() => parsedComfyPort && updateProviderConfig('comfyui', { baseUrl: '/comfy/port/' + parsedComfyPort })}>{t('使用此端口')}</Button>
+              onClick={() => parsedComfyPort && changeAddress('/comfy/port/' + parsedComfyPort)}>{t('使用此端口')}</Button>
             <Button type="button" variant="ghost"
-              onClick={() => { setComfyPortDraft(''); updateProviderConfig('comfyui', { baseUrl: '/comfy' }) }}>{t('使用自动识别')}</Button>
+              onClick={() => changeAddress('/comfy')}>{t('使用自动识别')}</Button>
           </div>
         </Field>}
 
@@ -226,10 +294,11 @@ function SettingsPage() {
           <div className="relative">
             <Input
               id="provider-api-key"
+              onKeyDown={saveOnEnter}
               autoComplete="off"
               type={showKey ? 'text' : 'password'}
               value={pCfg.apiKey}
-              onChange={(e) => updateProviderConfig(pid, { apiKey: e.target.value })}
+              onChange={(e) => { supersedeDetection(); updateProviderConfig(pid, { apiKey: e.target.value }) }}
               placeholder={
                 pid === 'comfyui'
                   ? t('本地 ComfyUI 无需填写，远程鉴权可填 Token')
@@ -267,12 +336,12 @@ function SettingsPage() {
         {!runningHub && pid !== 'comfyui' && <p className="text-xs text-muted-foreground">{t('连接未验证')} · {t('此渠道未提供只读检查。不会提交测试生成。')}</p>}
 
         {pid !== 'comfyui' && (
-          <Field label={t('默认模型 ID')}>
+          <Field htmlFor="provider-model" label={t('默认模型 ID')}>
             <Select
               value={pCfg.model}
               onValueChange={(v) => updateProviderConfig(pid, { model: v })}
             >
-              <SelectTrigger className="w-full font-mono text-xs">
+              <SelectTrigger id="provider-model" className="w-full font-mono text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -287,8 +356,10 @@ function SettingsPage() {
         )}
 
         {pid !== 'comfyui' && pCfg.model === 'custom' && (
-          <Field label={t('自定义模型 ID')}>
+          <Field htmlFor="provider-custom-model" label={t('自定义模型 ID')}>
             <Input
+              id="provider-custom-model" aria-invalid={!pCfg.customModel.trim()}
+              onKeyDown={saveOnEnter}
               value={pCfg.customModel}
               onChange={(e) => updateProviderConfig(pid, { customModel: e.target.value })}
               placeholder={pid === 'doubao' ? t('ep-2026xxxx 或模型 ID') : t('输入模型 ID')}
@@ -308,12 +379,12 @@ function SettingsPage() {
       {runningHub && <p className="text-sm text-muted-foreground">{t('RunningHub 使用同源代理，按应用的实际输入上传参考图。')}</p>}
       {pid !== 'comfyui' && pid !== 'seedance' && !runningHub && (
         <Section title={t('全局请求选项')}>
-          {pid !== 'pixai' && <Field label={t('参考图传参方式')}>
+          {pid !== 'pixai' && <Field htmlFor="provider-image-mode" label={t('参考图传参方式')}>
             <Select
               value={apiConfig.imagePassMode}
               onValueChange={(v) => updateApiConfig({ imagePassMode: v as ImagePassMode })}
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger id="provider-image-mode" className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -324,6 +395,7 @@ function SettingsPage() {
           </Field>}
 
           <Field
+            htmlFor="provider-proxy"
             label={t('服务端 CORS 代理 (/api/proxy)')}
             hint={t('默认关闭（浏览器直连）；切换到阿里云百炼 (Qwen)、火山方舟 (Doubao) 或 PixAI 时会自动开启。仅支持白名单域名（可通过服务端环境变量 PROXY_ALLOWED_ORIGINS 扩展）')}
           >
@@ -332,6 +404,7 @@ function SettingsPage() {
                 {apiConfig.useProxy ? t('已启用（解决跨域限制）') : t('已关闭（浏览器直连）')}
               </span>
               <Switch
+                id="provider-proxy"
                 checked={apiConfig.useProxy}
                 onCheckedChange={(v) => updateApiConfig({ useProxy: v })}
               />
@@ -341,7 +414,7 @@ function SettingsPage() {
       )}
 
       <div className="flex justify-end">
-        <Button size="sm" onClick={() => toast.success(t('配置已保存'))}>
+        <Button size="sm" onClick={save}>
           <CheckIcon className="size-4" />
           {t('保存配置')}
         </Button>
