@@ -18,7 +18,8 @@ async function main() {
   const html = path.join(stage,'dist','index.html')
   await fs.writeFile(html,(await fs.readFile(html,'utf8')).replace(/<script defer src="https:\/\/u\.authbox\.cn\/script\.js"[^>]*><\/script>/, ''))
   const profile = path.join(stage, 'test-profile')
-  const args = [stage, '--user-data-dir=' + profile, '--lang=zh-CN']
+  const args = [stage, '--user-data-dir=' + profile, '--lang=zh-CN', '--headless', '--disable-gpu',
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']
   const launch = () => _electron.launch({ executablePath: process.env.ELECTRON_EXECUTABLE, args, timeout: 25_000 })
   let app = await launch()
   try {
@@ -84,7 +85,7 @@ async function main() {
       await card.locator('img').evaluate(img => img.decode())
       await starterClick(card)
     }
-    await starterClick(modal.getByRole('button', { name:'完成' }))
+    await starterClick(modal.getByRole('button', { name:'完成', exact:true }))
     await starterClick(page.getByRole('button',{name:'参考拼图',exact:true}))
     const preview = page.getByRole('dialog', { name: '参考图拼合卡片' }).getByAltText('参考拼图')
     await preview.waitFor()
@@ -102,10 +103,16 @@ async function main() {
     await page.evaluate(() => window.scrollTo(0,0))
     if (process.env.BROWSER_EVIDENCE) await page.screenshot({ path: path.join(evidence,'starter-studio.png') })
     await page.getByRole('link', { name: '图库总览', exact: true }).click()
-    await page.getByText('现实 1 · 二次元 0', { exact: true }).waitFor()
+    // The starter pack also ships maintained assets. Only one of the two
+    // legacy starter outfits is SFW; count all other allowed rows by category.
+    const visible = require('../src/api/maintainedAssets.json').costume
+      .filter(row => !row.敏感 && !['内衣・睡衣','性感穿搭','性感汉服'].includes(row.分类))
+    const anime = visible.filter(row => row.一级分类 === '二次元').length
+    const real = visible.length - anime + 1
+    await page.getByText('现实 ' + real.toLocaleString('zh-CN') + ' · 二次元 ' + anime.toLocaleString('zh-CN'), { exact: true }).waitFor()
     assert.equal(await page.getByText('1,439', { exact: true }).count(), 0)
     assert.equal(await page.getByAltText(/梅酒红/).count(), 0)
-    await page.getByRole('link', { name: /^AI 角色合成台(?: PRO)?$/ }).click()
+    await page.getByRole('link', { name: /^AI 写真创作工作台(?: PRO)?$/ }).click()
     console.log('Starter overview: shows the real catalog counts and keeps sensitive outfits hidden in Safe Mode.')
 
     const inspect = () => app.evaluate(({ BrowserWindow, ipcMain }) => new Promise(resolve => {

@@ -6,6 +6,7 @@ import { NAMED_DRAFTS_KEY,type NamedDraft } from './namedDrafts'
 import { BATCH_STORAGE_KEY,seedanceQueue,type StoredSeedanceQueue } from './seedanceBatch'
 import { TASK_STORAGE_KEY,type ActiveTask } from './generationTask'
 import { PRIVACY_MARKS_KEY,outputIsPrivate,type PrivacyMarks } from './manualPrivacy'
+import { durableHistoryMedia } from './historyMedia'
 import { historyMediaStatus } from './generationPrivacy'
 import type { GenerationHistoryItem,RecipeState } from '@/types/gallery'
 
@@ -41,7 +42,7 @@ export async function attachProjectHistory(projectId:string,historyId:string,saf
   const source=(saved as GenerationHistoryItem[]|undefined)?.find(x=>x.id===historyId)
   if(!source)throw new Error('这张成片已不在历史中。')
   if(safe && lockedOutput(source,(marks||{}) as PrivacyMarks))throw new Error('这份草稿含私密内容，请先解锁当前会话。')
-  const pin=await freezeProjectAsset(source,'project-art-'+crypto.randomUUID(),(marks||{}) as PrivacyMarks,connections)
+  const pin=await freezeProjectAsset(await durableHistoryMedia(source),'project-art-'+crypto.randomUUID(),(marks||{}) as PrivacyMarks,connections)
   const assetKey=projectAssetKey(pin.entry.id)
   const result=await idbUpdateMany([PROJECT_GALLERY_KEY,PROJECT_HISTORY_KEY,PRIVACY_MARKS_KEY,assetKey],([raw,history,newMarks,collision])=>{
     const latest=(history as GenerationHistoryItem[]|undefined)?.find(x=>x.id===historyId)

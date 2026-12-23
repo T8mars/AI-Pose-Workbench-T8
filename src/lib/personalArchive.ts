@@ -1,3 +1,4 @@
+import { normalizeHair } from './hairDesign'
 import { STYLE_CARD_NOTE_LIMIT } from './stylePresets'
 import { assetIsPrivate,isMarked,recipeIsPrivate,type PrivacyMarks } from './manualPrivacy'
 import { frozenMetadata, readFrozen, type FrozenKind } from '@/lib/frozenPose'
@@ -105,7 +106,8 @@ function cleanOptions(input: Partial<DraftOptions>): DraftOptions {
     && editorFieldsMatch(activeProvider, group) ? { [activeProvider]: group } as DraftOptions['parameters'] : undefined
   const seedance = activeProvider === 'seedance' && idPattern.test(model)
     ? { [model]: simpleFields(input.seedance?.[model], seedanceKeys) } : {}
-  return { activeProvider, stylePreset: safeText(input.stylePreset,120) ?? '', styleCardNote: safeText(input.styleCardNote,STYLE_CARD_NOTE_LIMIT), sendStitchedSheet: input.sendStitchedSheet === true,
+  const hair=normalizeHair(input.hair)
+  return { activeProvider, ...(hair && (!hair.style || safeText(hair.style,48)) ? {hair}:{}), stylePreset: safeText(input.stylePreset,120) ?? '', styleCardNote: safeText(input.styleCardNote,STYLE_CARD_NOTE_LIMIT), sendStitchedSheet: input.sendStitchedSheet === true,
     models: { [activeProvider]: { model, customModel } }, seedance, parameters, oneProvider: true }
 }
 

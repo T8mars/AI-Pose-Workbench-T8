@@ -2,6 +2,7 @@ import { noLocks, photoSlots, type Locks, type PhotoSlot } from '@/lib/photoPlan
 import type { inspectWorkPack } from '@/lib/workPack'
 import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardVisible, CREATIVE_CARDS_KEY, currentCreativeCard, projectCreativeCard,
   readableCreativeCards, type CaptureCreativeCard } from '@/lib/creativeCards'
+import { replaceHairLayer } from '@/lib/hairDesign'
 import { styleCardPrompt } from '@/lib/stylePresets'
 import { captureNamedDraft, NAMED_DRAFTS_KEY, prepareNamedDraft, type NamedDraft } from '@/lib/namedDrafts'
 import { PIXAI_MODEL, PixAiRejectedError, PixAiTerminalError, resumePixAiTask, } from '@/services/pixai'
@@ -33,7 +34,9 @@ import { useReferenceShortcuts } from './useReferenceShortcuts'
 import { shortcutKey, type ReferenceShortcut } from '@/lib/referenceShortcuts'
 import { moveExtraReference } from '@/lib/requestReferences'
 import { COMFY_STASH_KEY, comfyProfileReady, makeComfyProfilePermit, profileGraphIssue, switchWorkflowReferences, type ComfyProfilePermit, type WorkflowProfile, type WorkflowStash } from '@/lib/comfyWorkflowProfiles'
-import { createDraftWriter, idbRead, idbUpdate, idbUpdateMany, idbWrite, idbWriteMany } from '@/lib/idbStorage'
+import { limitNewSubmissions, runtimeSample, watchRuntime } from '@/lib/runtimeHealth'
+import { displayHistory, durableHistoryMedia, HISTORY_KEY, readStoredHistory, storeHistoryImage } from '@/lib/historyMedia'
+import { createDraftWriter, idbRead, idbReadMany, idbUpdate, idbUpdateMany, idbWrite, idbWriteMany } from '@/lib/idbStorage'
 import { DRAFT_OPTIONS_KEY, DRAFT_PROMPT_KEY, DRAFT_UNDO_KEY, editorOptions, historyDraft, validateDraftImages, withEditorOptions, type DraftOptions, type StudioDraft } from '@/lib/studioDraft'
 import { parseParameterWorkflow, workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { effectiveOutputPrivacy, isMarked, outputIsPrivate, privateLocalIssue, PRIVACY_MARKS_KEY, recipeIsPrivate, safeModeOnStart, startupLocked, STARTUP_LOCK_KEY, UNLOCK_SESSION_KEY, type PrivacyKind, type PrivacyMarks } from '@/lib/manualPrivacy'
@@ -83,7 +86,7 @@ import { commitCleanup, readProjectWork, type CleanupPreview } from '@/lib/proje
 
 const CFG_KEY = 'pose_atlas_api_config_v3'
 const RECIPE_KEY = 'pose_atlas_recipe_v3'
-const HISTORY_KEY = 'pose_atlas_history_v3'
+
 const SAFE_MODE_KEY = 'pose_atlas_safe_mode_v1'
 
 function clearedOnTaskError(error: unknown) {
@@ -98,6 +101,8 @@ interface StudioContextValue {
   checkComfyConnection: (manual?: boolean) => Promise<void>
   setComfyConnectionVisible: (visible: boolean) => void
   hydrated: boolean
+  storageError: boolean
+  draftLocked: boolean
   shortcuts: ReturnType<typeof useReferenceShortcuts>
   seedanceBatch: ReturnType<typeof useSeedanceBatch>
   customFaces: ReturnType<typeof useCustomReferences<'portrait'>>
@@ -249,7 +254,25 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setLocks(locks)
     try {localStorage.setItem('t8_photo_locks_v1',JSON.stringify(locks))} catch {toast.error('固定设置仅在本次使用中有效')}
   }
+  const [idbHydrated, setIdbHydrated] = useState(false)
+  const [storageError, setStorageError] = useState(false)
+  const draftLocked=safeMode && (recipeHasRestrictedReference(recipe) || recipeIsPrivate(recipe,manualPrivacy.marks))
+
+  // The libraries mount before history migration finishes. Do not acknowledge
+  // changes which the subsequent draft read would silently overwrite.
+  function canChangeRecipe(){
+    if(!idbHydrated || !manualPrivacy.ready || restoringDraft.current){
+      toast.info(t('本地草稿正在读取或保存，请稍后重试。'))
+      return false
+    }
+    if(draftLocked){
+      toast.info(t('这份草稿含私密内容，请先解锁当前会话。'))
+      return false
+    }
+    return true
+  }
   function canReplace(k:PhotoSlot){
+    if(!canChangeRecipe())return false
     return !lockRef.current[k] || !recipe[k] || window.confirm('此参考已固定，仍要手动替换或移除吗？')
   }
   const randomContext = useRef({ recipe, safeMode, poseDepthMode })
@@ -264,6 +287,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     setComfyProfilePermit(passed ? makeComfyProfilePermit(checked) : undefined)
   }
   const draftWrites = useRef<Promise<void>>(Promise.resolve())
+  const saveRevision = useRef(0)
   const draftWriter = useRef<ReturnType<typeof createDraftWriter> | null>(null)
   useEffect(() => {
     const writer = createDraftWriter()
@@ -271,15 +295,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     return () => { draftWriter.current = null; writer.close() }
   }, [])
   const restoringDraft = useRef(false)
-  const [previewUrl, setPreviewUrl] = useState<string>(() => {
-    try {
-      const raw = localStorage.getItem(HISTORY_KEY)
-      const list = raw ? JSON.parse(raw) : []
-      return (list as GenerationHistoryItem[]).find(item => !item.importedWork)?.imageUrl || ''
-    } catch {
-      return ''
-    }
-  })
+  const [previewUrl, setPreviewUrl] = useState(() => history.find(item => !item.importedWork)?.imageUrl || '')
   const [isGenerating, setIsGenerating] = useState(false)
   const [trialStatus,setTrialStatus] = useState<StudioContextValue['trialStatus']>(null)
   const [generatingModel, setGeneratingModel] = useState('')
@@ -290,9 +306,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const activeTaskRef = useRef<ActiveTask | null>(null)
   const trackingRef = useRef<AbortController | null>(null)
   const historyRef = useRef(history)
+  const legacyHistory = useRef(history)
+  function showHistory(rows: GenerationHistoryItem[]) {
+    const view = displayHistory(rows)
+    legacyHistory.current = []
+    historyRef.current = view
+    setHistory(view)
+    setPreviewUrl(prev => prev.startsWith('blob:') && !view.some(row => row.imageUrl === prev) ? '' : prev)
+    return view
+  }
+  useEffect(() => () => { displayHistory([]) }, [])
   const historyWrites = useRef<Promise<void>>(Promise.resolve())
   const historyChannel = useRef<BroadcastChannel | null>(null)
-  const [idbHydrated, setIdbHydrated] = useState(false)
 
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
@@ -301,23 +326,47 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     let mounted = true
     bus.onmessage = () => {
       void idbRead<GenerationHistoryItem[]>(HISTORY_KEY).then((saved) => {
-        if (mounted && Array.isArray(saved)) { historyRef.current = saved; setHistory(saved) }
+        if (mounted && Array.isArray(saved)) showHistory(saved)
       }).catch(() => {})
     }
     return () => { mounted = false; bus.close(); historyChannel.current = null }
   }, [])
 
+  // Share the initial read even when a StrictMode mount is replayed.
+  const unsavedEditor = useEffectEvent(() => ({ recipe, options:editorOptions(apiConfig) }))
+  const initialRead = useRef<ReturnType<typeof readStoredHistory> | null>(null)
+  const skipInitialSave = useRef(false)
   // 从 IndexedDB 异步恢复大容量历史记录与含附图的配方
   useEffect(() => {
     let active = true
-    Promise.all([
-      idbRead<RecipeState>(RECIPE_KEY),
-      idbRead<GenerationHistoryItem[]>(HISTORY_KEY),
-      idbRead<ActiveTask | null>(TASK_KEY),
-      idbRead<string | null>(DRAFT_PROMPT_KEY),
-      idbRead<DraftOptions>(DRAFT_OPTIONS_KEY),
-      idbRead<StudioDraft | null>(DRAFT_UNDO_KEY),
-    ]).then(([savedRecipe, savedHistory, savedTask, savedPrompt, savedOptions, savedUndo]) => {
+    const startingHistory = historyRef.current
+    initialRead.current ??= readStoredHistory()
+    void initialRead.current.then(async savedHistory => {
+      if (!active) return
+      const blank = await window.workbenchHealth?.takeFresh().catch(()=>false)
+      if (!active) return
+      initialRead.current = null
+      // Read one coherent snapshot *after* migration and the recovery prompt.
+      // Another window may have saved a newer recipe or receipt in the meantime.
+      const state = await idbReadMany([RECIPE_KEY,TASK_KEY,DRAFT_PROMPT_KEY,DRAFT_OPTIONS_KEY,DRAFT_UNDO_KEY]) as [
+        RecipeState | undefined, ActiveTask | null | undefined, string | null | undefined,
+        DraftOptions | undefined, StudioDraft | null | undefined,
+      ]
+      if (!active) return
+      let [savedRecipe,,savedPrompt,savedOptions,savedUndo] = state
+      const savedTask = state[1]
+      if (blank) {
+        // A fresh workspace never erases receipts, the queue, or the last usable draft.
+        const fallback = unsavedEditor()
+        const previous = { recipe:savedRecipe??fallback.recipe, prompt:savedPrompt??null, options:savedOptions??fallback.options }
+        const empty = { portrait:null, costume:null, pose:null, extraImages:[] }
+        const cleanOptions = {...previous.options, hair:undefined, styleCardNote:undefined}
+        try {
+          await writeDraft({recipe:empty,prompt:null,options:cleanOptions},previous)
+          savedRecipe=empty; savedPrompt=null; savedOptions=cleanOptions; savedUndo=previous
+          setPhotoLocks(noLocks)
+        } catch { toast.error(t('存储空间不足，已保留原来的草稿。')) }
+      }
       if (!active) return
       if (typeof savedPrompt === 'string') setCustomPrompt(savedPrompt)
       if (savedOptions) setApiConfig(current => withEditorOptions(current, savedOptions))
@@ -338,39 +387,62 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           extraImages: Array.isArray(savedRecipe.extraImages) ? savedRecipe.extraImages : [],
         })
       }
-      if (Array.isArray(savedHistory)) {
-        historyRef.current = savedHistory
-        setHistory(savedHistory)
-        setPreviewUrl((prev) => prev || savedHistory.find(item => !item.importedWork)?.imageUrl || '')
+      if (Array.isArray(savedHistory) && historyRef.current === startingHistory) {
+        const entries = showHistory(savedHistory)
+        setPreviewUrl(() => entries.find(item => !item.importedWork)?.imageUrl || '')
       }
       const restoredTask = savedTask ? migrateActiveTask(savedTask) : null
       activeTaskRef.current = restoredTask
       setActiveTask(restoredTask)
+      // Hydrating an existing editor is not itself a user edit.
+      skipInitialSave.current = !!savedRecipe
       setIdbHydrated(true)
-    }).catch(() => { if (active) toast.error(t('无法读取浏览器存储，已暂停生成以保护待确认任务；请恢复存储后刷新')) })
+    }).catch(() => {
+      if (!active) return
+      initialRead.current = null
+      setStorageError(true)
+      toast.error(t('无法读取浏览器存储，已暂停生成以保护待确认任务；请恢复存储后刷新'))
+    })
     return () => {
       active = false
     }
   }, [])
 
-  function writeDraft(draft: StudioDraft, previous?: StudioDraft | null) {
+  function writeDraft(draft: StudioDraft, previous?: StudioDraft | null, auto = false) {
     const persist = draftWriter.current?.write ?? idbWriteMany
-    const write = draftWrites.current.catch(() => {}).then(() => persist([
-      [RECIPE_KEY, draft.recipe], [DRAFT_PROMPT_KEY, draft.prompt], [DRAFT_OPTIONS_KEY, draft.options],
-      ...(previous === undefined ? [] : [[DRAFT_UNDO_KEY, previous] as const]),
-    ]))
+    const revision = ++saveRevision.current
+    const write = draftWrites.current.catch(() => {}).then(() => {
+      // Coalesce only superseded background writes. Explicit saves and undo remain ordered.
+      if (auto && revision !== saveRevision.current) return
+      return persist([
+        [RECIPE_KEY, draft.recipe], [DRAFT_PROMPT_KEY, draft.prompt], [DRAFT_OPTIONS_KEY, draft.options],
+        ...(previous === undefined ? [] : [[DRAFT_UNDO_KEY, previous] as const]),
+      ])
+    })
     draftWrites.current = write
     return write
   }
 
   const saveEditor = useEffectEvent(() => {
     if (restoringDraft.current) return
-    void writeDraft({ recipe, prompt: customPrompt, options: editorOptions(apiConfig) })
+    void writeDraft({ recipe, prompt: customPrompt, options: editorOptions(apiConfig) }, undefined, true)
       .catch(() => toast.error(t('配方保存失败，请检查浏览器存储空间')))
   })
+  useEffect(() => {
+    if (!idbHydrated) return
+    let high = false
+    return watchRuntime(() => {
+      const pressure = runtimeSample()?.pressure
+      const next = pressure === 'warning' || pressure === 'critical'
+      if (next && !high) saveEditor()
+      high = next
+    })
+  }, [idbHydrated])
   // Queue the write before a selected thumbnail is painted and a new page can open.
   useLayoutEffect(() => {
-    if (idbHydrated) saveEditor()
+    if (!idbHydrated) return
+    if (skipInitialSave.current) { skipInitialSave.current = false; return }
+    saveEditor()
   }, [recipe, customPrompt, apiConfig, idbHydrated])
 
   useEffect(() => {
@@ -397,7 +469,8 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     restoringDraft.current = true
     try {
       const initial = editorRef.current
-      const candidate = make(initial)
+      const draft = make(initial)
+      const candidate = { ...draft, recipe: await durableHistoryMedia(draft.recipe) }
       if (!undo) await validate(candidate)
       if (editorRef.current !== initial) throw new Error('当前草稿已更改，请先检查后再恢复。')
       const previous = undo ? null : { recipe: initial.recipe, prompt: initial.customPrompt, options: editorOptions(initial.apiConfig, true) }
@@ -625,6 +698,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const setPose = (pose: PoseItem | null) => canReplace('pose') && setRecipe((r) => ({ ...r, pose }))
 
   const setPoseDepthMode = (val: boolean) => {
+    if(!canChangeRecipe())return false
     if(recipe.pose&&recipe.pose.source!=='upload'&&!!recipe.pose.useDepth!==val&&!canReplace('pose'))return false
     setPoseDepthModeState(val)
     setRecipe((r) => {
@@ -726,6 +800,15 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }, [activeComfyParams, idbHydrated])
 
   const clearRecipe = () => {
+    if(draftLocked){
+      if(!window.confirm(t('从空白配方开始？解锁后可撤销恢复原草稿。')))return
+      void applyDraft(current=>({
+        recipe:{portrait:null,costume:null,pose:null,extraImages:[]},
+        options:{...editorOptions(current.apiConfig),hair:undefined,styleCardNote:undefined},prompt:null,
+      })).then(()=>setPhotoLocks(noLocks)).catch(()=>toast.error(t('存储空间不足，已保留原来的草稿。')))
+      return
+    }
+    if(!canChangeRecipe())return
     if(photoSlots.some(k=>lockRef.current[k]&&recipe[k])&&!window.confirm('包含已固定的参考，确认清空并解锁吗？'))return
     setPhotoLocks(noLocks)
     setRecipe({ portrait: null, costume: null, pose: null, extraImages: [] })
@@ -733,6 +816,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const randomizeRecipe = (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => {
+    if(!canChangeRecipe())return
     if(photoSlots.every(k=>lockRef.current[k])){toast.info('三项参考均已固定');return}
     const posePool = safeMode ? (pools.poses || []).filter((p) => !isNsfwPose(p)) : pools.poses || []
     const upstreamCostumes = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
@@ -757,6 +841,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const randomizeSlot = (slot: ReferenceSlot, scope: RandomScope, pools: ReferencePools, expectedId?: string | null) => {
+    if(!canChangeRecipe())return
     if(lockRef.current[slot]){toast.info("请先解锁此参考");return}
     const current = randomContext.current
     if (expectedId !== undefined && (current.recipe[slot]?.id ?? null) !== expectedId) {
@@ -832,7 +917,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const write = historyWrites.current.catch(() => {}).then(async () => {
       let stale: HistoryEntryChanged | undefined
       const next = await idbUpdate<GenerationHistoryItem[]>(HISTORY_KEY, saved => {
-        const current = saved ?? historyRef.current
+        const current = saved ?? legacyHistory.current
         try { return update(current) }
         catch (error) {
           if (!(error instanceof HistoryEntryChanged)) throw error
@@ -841,25 +926,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           return current
         }
       })
-      historyRef.current = next
-      setHistory(next)
+      showHistory(next)
       if (stale) throw stale
       historyChannel.current?.postMessage(null)
     })
     historyWrites.current = write
     return write
   }
+  const appendHistory = async (item: GenerationHistoryItem, signal?: AbortSignal) => {
+    const stored = await storeHistoryImage(item)
+    return persistHistory(current => {
+      signal?.throwIfAborted()
+      return addHistoryRecord(current, stored)
+    })
+  }
   const addHistory = (item: Omit<GenerationHistoryItem, 'id' | 'createdAt'>) => {
-    void persistHistory((current) => addHistoryRecord(current, { ...item, id: crypto.randomUUID(), createdAt: Date.now() })).catch(() => toast.error(t('历史记录保存失败')))
+    void appendHistory({ ...item, id: crypto.randomUUID(), createdAt: Date.now() }).catch(() => toast.error(t('历史记录保存失败')))
   }
   const importWork = async (item: Awaited<ReturnType<typeof inspectWorkPack>>) => {
     if (!idbHydrated) throw new Error('正在读取历史记录…')
+    const stored = await storeHistoryImage({ ...item, createdAt: Date.now(), recipeSummary: t('本地资料包作品') })
     await persistHistory(current => {
       if (editorRef.current.safeMode && item.importedWork.restricted) {
         throw new Error('安全模式下不能导入或导出标记为敏感的资料包。')
       }
       if (current.some(row => row.id === item.id)) throw new Error('这份资料包已在历史中。')
-      return addHistoryRecord(current, { ...item, createdAt: Date.now(), recipeSummary: t('本地资料包作品') })
+      return addHistoryRecord(current, stored)
     })
   }
   const retainHistoryItem = (item: GenerationHistoryItem, retained: boolean) =>
@@ -873,8 +965,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const work=historyWrites.current.catch(()=>{}).then(async()=>{
       await draftWrites.current.catch(()=>{})
       const next=await commitCleanup(preview,ids,editorRef.current.safeMode)
-      historyRef.current=next
-      setHistory(next)
+      showHistory(next)
       historyChannel.current?.postMessage(null)
     })
     historyWrites.current=work
@@ -883,7 +974,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   const legacyProvider = activeTask?.task?.provider ?? activeTask?.provider
   const seedanceBatch = useSeedanceBatch(apiConfig, idbHydrated &&
     ((!activeTask && !isGenerating) || isRunningHubProvider(legacyProvider)),
-    (item) => persistHistory((previous) => addHistoryRecord(previous, item)),
+    (item) => appendHistory(item),
     { safeMode, legacyProvider: isRunningHubProvider(legacyProvider) ? legacyProvider : undefined })
   const libraryAccess = { safeMode, ready: manualPrivacy.ready, marks: manualPrivacy.marks }
   const customFaces = useCustomReferences('portrait', libraryAccess)
@@ -940,12 +1031,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const imageUrl = sourceRecipe?.editBranch?.target === 'mask' ? await finalizeInpaint(sourceRecipe, result.imageUrl) : await durableImage(result.imageUrl)
     signal.throwIfAborted()
     const id = taskHistoryId(record.task)
-    await persistHistory((current) => {
-      signal.throwIfAborted()
-      return addHistoryRecord(current, { id, createdAt: Date.now(), imageUrl, sourceImageUrl: sourceRecipe?.editBranch?.target === 'mask' ? undefined : result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot })
-    })
+    await appendHistory({ id, createdAt: Date.now(), imageUrl, sourceImageUrl: sourceRecipe?.editBranch?.target === 'mask' ? undefined : result.sourceImageUrl, provider: result.providerUsed, model: result.modelUsed, prompt: record.prompt, recipeSummary: record.summary, snapshot: record.snapshot }, signal)
     signal.throwIfAborted()
-    setPreviewUrl(imageUrl)
+    setPreviewUrl(historyRef.current.find(entry=>entry.id===id)?.imageUrl || '')
     await saveActive(null)
     toast.success(t('角色图已完成并保存'))
   }
@@ -1024,6 +1112,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => () => trackingRef.current?.abort(), [])
   useEffect(listenForDesktopRestart, [])
   const startGeneration = async (overridePrompt?: string) => {
+    if (limitNewSubmissions()) { toast.error(t('内存压力过高，请稍后再生成。已提交的任务不受影响。')); return }
     if (!idbHydrated || !manualPrivacy.ready || isGeneratingRef.current || seedanceBatch.busy) return
     if (activeTaskRef.current) { toast.error(t('存在待确认任务，请先恢复或明确放弃记录')); return }
     const configSnapshot = apiConfig
@@ -1037,7 +1126,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     const recipeSnapshot = (['pixai', 'seedance'].includes(apiConfig.activeProvider) || isRunningHubProvider(apiConfig.activeProvider)) ? { ...captured, workflowImages: {}, workflowImagesIdentity: undefined } : captured
     const textOnly = configSnapshot.activeProvider === 'comfyui' && configSnapshot.comfyuiParams.inputMode === 't2i'
     const rawPrompt = customPrompt ?? (textOnly || recipeSnapshot.editBranch ? '' : buildStudioRecipePrompt(recipeSnapshot, configSnapshot, configSnapshot.activeProvider === 'comfyui' && recipeSnapshot.workflowImagesIdentity === workflowIdentity(configSnapshot.comfyuiParams.workflowJson) ? Object.values(recipeSnapshot.workflowImages || {}) : []))
-    const finalPrompt = overridePrompt ?? styleCardPrompt(rawPrompt,configSnapshot.stylePreset,configSnapshot.styleCardNote,customPrompt!==null)
+    const finalPrompt = overridePrompt ?? styleCardPrompt(replaceHairLayer(rawPrompt,recipeSnapshot,configSnapshot),configSnapshot.stylePreset,configSnapshot.styleCardNote,customPrompt!==null)
     if (recipeSnapshot.editBranch?.target !== 'mask' && !comfyProfileReady(configSnapshot, comfyProfilePermit)) {
       toast.error(t('当前工作流配置尚未通过本次检查；未提交。'))
       return
@@ -1067,6 +1156,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if (!releaseSubmission) { toast.error(t('正在安全重启，暂不提交新任务。')); return }
       record.snapshot = await snapshotGeneration(recipeSnapshot, configSnapshot, finalPrompt, {privateLocal:isPrivate})
       controller.signal.throwIfAborted()
+      if (limitNewSubmissions()) throw new Error(t('内存压力过高，请稍后再生成。已提交的任务不受影响。'))
       if (['comfyui', 'pixai', 'seedance'].includes(configSnapshot.activeProvider) || isRunningHubProvider(configSnapshot.activeProvider)) await idbWrite(TASK_KEY, null)
       const result = await generateCharacterImage({ recipe: recipeSnapshot, prompt: finalPrompt, config: configSnapshot, onProgress: setGenerationProgress, signal: controller.signal, maskedGuide: activeMaskedGuide,
         beforeMaskedUpload: async () => {
@@ -1080,6 +1170,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           if (isPrivate && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
           if (recipeSnapshot.editBranch?.target === 'mask' && editorRef.current.safeMode && recipeHasRestrictedReference(recipeSnapshot)) throw new Error(t('安全模式已开启，本次拒绝提交。'))
           if (protectsLora && editorRef.current.safeMode) throw new Error(t('请在确认成年并解锁后使用本机 18+ 配置。'))
+          if (limitNewSubmissions()) throw new Error(t('内存压力过高，请稍后再生成。已提交的任务不受影响。'))
           if (record.snapshot && prepared) {
             if ('provider' in prepared && prepared.provider === 'seedance') record.snapshot.submittedSeedancePayload = prepared.payload
             else if ('provider' in prepared) record.snapshot.submittedPixAiPayload = prepared.payload
@@ -1110,6 +1201,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const startComfyTrial = async (choice:TrialChoice,prompt:string) => {
+    if (limitNewSubmissions()) { toast.error(t('内存压力过高，请稍后再生成。已提交的任务不受影响。')); return }
     if (!idbHydrated || !manualPrivacy.ready || isGeneratingRef.current || seedanceBatch.busy) return
     const current=editorRef.current
     const config=current.apiConfig
@@ -1232,7 +1324,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     <StudioContext.Provider
       value={{
         comfyConnection, checkComfyConnection, setComfyConnectionVisible,
-        hydrated: idbHydrated, shortcuts,
+        hydrated: idbHydrated, storageError:storageError || manualPrivacy.error, draftLocked, shortcuts,
         seedanceBatch, customFaces, customCostumes, fanCostumes, customPoses,
         activeTask, resumeGeneration, stopTracking, abandonTask, recoverProviderTask,
         recipe,

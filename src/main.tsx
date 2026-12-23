@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import { RecoveryScreen, WorkbenchBoundary } from '@/components/layout/RecoveryScreen'
 import { ThemeProvider } from '@/components/theme/ThemeProvider'
 import { initI18n } from '@/i18n'
 import { GalleryPublishingProvider } from '@/store/galleryPublishing'
@@ -23,6 +24,7 @@ const queryClient = new QueryClient({
 const router = createRouter({
   routeTree,
   context: { queryClient },
+  defaultErrorComponent: RecoveryScreen,
   defaultPreload: 'intent',
   defaultPreloadStaleTime: 0,
   scrollRestoration: true,
@@ -40,14 +42,16 @@ declare module '@tanstack/react-router' {
 // 默认中文无需等待；选择了英文 / 泰文时先加载对应文案再渲染
 void initI18n().finally(() => createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ThemeProvider>
-      <QueryClientProvider client={queryClient}>
-        <StudioProvider>
-          <GalleryPublishingProvider>
-            <RouterProvider router={router} />
-          </GalleryPublishingProvider>
-        </StudioProvider>
-      </QueryClientProvider>
-    </ThemeProvider>
+    <WorkbenchBoundary>
+      <ThemeProvider>
+        <QueryClientProvider client={queryClient}>
+          <StudioProvider>
+            <GalleryPublishingProvider>
+              <RouterProvider router={router} />
+            </GalleryPublishingProvider>
+          </StudioProvider>
+        </QueryClientProvider>
+      </ThemeProvider>
+    </WorkbenchBoundary>
   </StrictMode>
 ))

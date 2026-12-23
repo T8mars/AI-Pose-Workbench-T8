@@ -10,6 +10,7 @@ export async function readPrivacyMarks():Promise<PrivacyMarks> {
 export function useManualPrivacy() {
   const [marks,setMarks]=useState<PrivacyMarks>({})
   const [ready,setReady]=useState(false)
+  const [error,setError]=useState(false)
   const channel=useRef<BroadcastChannel|null>(null)
   const latest=useRef(0)
   useEffect(()=>{
@@ -18,8 +19,8 @@ export function useManualPrivacy() {
       const request=++latest.current
       try {
         const value=await readPrivacyMarks()
-        if (active && request===latest.current) { setMarks(value);setReady(true) }
-      } catch { if (active && request===latest.current) setReady(false) }
+        if (active && request===latest.current) { setMarks(value);setReady(true);setError(false) }
+      } catch { if (active && request===latest.current) {setReady(false);setError(true)} }
     }
     const bus=typeof BroadcastChannel==='undefined'?null:new BroadcastChannel(PRIVACY_MARKS_KEY)
     channel.current=bus
@@ -31,8 +32,8 @@ export function useManualPrivacy() {
   const mark=useCallback(async (kind:PrivacyKind,id:string,privateLocal:boolean)=>{
     const updated=await idbUpdate<PrivacyMarks>(PRIVACY_MARKS_KEY,saved=>changedPrivacy(saved,kind,id,privateLocal))
     latest.current++
-    setMarks(updated);setReady(true)
+    setMarks(updated);setReady(true);setError(false)
     channel.current?.postMessage(null)
   },[])
-  return { marks, ready, mark }
+  return { marks, ready, mark, error }
 }

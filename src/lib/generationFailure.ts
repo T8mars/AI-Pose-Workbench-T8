@@ -1,6 +1,15 @@
 import type { BatchItem } from '@/lib/seedanceBatch'
 
 export class GenerationResultUnavailable extends Error {}
+// Only for an explicit upload rejection, before any generation is sent.
+// The queue may retain the allowlisted status, never a provider response.
+export class ReferenceUploadAccessError extends Error {
+  readonly status: 401 | 403
+  constructor(status: 401 | 403, message: string) {
+    super(message)
+    this.status = status
+  }
+}
 export class RunningHubReferenceLayoutError extends Error {}
 export interface RunningHubSubmitDiagnostic { http: number; code?: number }
 
@@ -29,7 +38,11 @@ export function batchFailureGuidance(item: BatchItem) {
   }
   if (item.status !== 'failed') return undefined
   if (item.error === '已放弃本地跟踪') return item.error
-  if (item.failure === 'access') return '未提交。请先检查对应地区的应用和 Key，再重试。'
+  if (item.failure === 'access') {
+    if (!item.task && item.uploadAccess === 401) return '参考图上传失败（HTTP 401）。未提交生成任务，请检查当前渠道的 API Key。'
+    if (!item.task && item.uploadAccess === 403) return '参考图上传失败（HTTP 403）。未提交生成任务，请检查上传权限和代理配置。'
+    return '未提交。请先检查对应地区的应用和 Key，再重试。'
+  }
   if (item.failure === 'reference-layout') return 'RunningHub 应用的参考图槽位重复或编号不明确。未上传图片，也未提交任务；请检查应用的参考图输入配置。'
   if (item.failure === 'prepare') return '参考图或参数准备失败，未提交。请检查文件和设置后再试。'
   if (item.failure === 'rejected' && !item.task && item.runningHubRejection?.code === 421) return 'RunningHub 未接单，当前没有任务编号。'

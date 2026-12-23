@@ -24,8 +24,9 @@ async function main() {
     await fresh.close()
 
     const existingPreference = await pageFor()
-    // Fixture for users whose existing browser state already allows shown entries; no age dialog is submitted.
-    await existingPreference.addInitScript(() => localStorage.setItem('pose_atlas_safe_mode_v1', 'false'))
+    // Only this isolated test session is unlocked; a legacy preference must
+    // never unlock the fresh context above on a new startup.
+    await existingPreference.addInitScript(() => sessionStorage.setItem('t8_privacy_unlock_session_v1', 'unlocked'))
     await existingPreference.goto(base + '/costumes')
     const lookup = search(existingPreference)
     await lookup.fill('梅酒红')
@@ -37,7 +38,7 @@ async function main() {
     const dialog = existingPreference.getByRole('dialog', { name })
     const main = dialog.getByRole('img', { name, exact: true })
     assert.deepEqual(await main.evaluate(async image => { await image.decode(); return [image.naturalWidth, image.naturalHeight] }), [1366, 2048])
-    await dialog.getByText('系统原创', { exact: false }).waitFor()
+    await dialog.getByText('T8原创', { exact: false }).waitFor()
     const [download] = await Promise.all([
       existingPreference.waitForEvent('download'),
       dialog.getByRole('link', { name: '下载高清原图' }).click(),

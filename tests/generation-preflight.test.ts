@@ -43,6 +43,14 @@ test('batch guidance never displays old remote errors, and distinguishes no-rece
   assert.match(batchFailureGuidance({ ...raw, status: 'attention', failure: 'download' }) || '', /下载.*原编号/)
   assert.match(batchFailureGuidance({ ...raw, status: 'failed', failure: 'remote' }) || '', /提交新任务/)
   assert.doesNotMatch(batchFailureGuidance({ ...raw, status: 'failed' }) || '', /Bearer|prompt/)
+  for (const uploadAccess of [401, 403] as const) {
+    const item = { ...raw, status: 'failed' as const, failure: 'access' as const, uploadAccess }
+    const hint = batchFailureGuidance(item) || ''
+    assert.ok(hint.includes('HTTP ' + uploadAccess))
+    assert.match(hint, /未提交生成任务/)
+    assert.doesNotMatch(hint, /Bearer|prompt/)
+    assert.doesNotMatch(batchFailureGuidance({ ...item, status:'unknown' }) || '', /未提交生成任务/)
+  }
 })
 
 const t2iJson = JSON.stringify({

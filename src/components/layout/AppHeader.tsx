@@ -45,10 +45,10 @@ export function AppHeader() {
   }
 
   return (
-    <header className="@container/header flex min-h-14 shrink-0 items-center gap-2 border-b border-border/60 px-4">
+    <header className="@container/header flex min-h-14 shrink-0 items-center gap-1 border-b border-border/60 px-2 sm:gap-2 sm:px-4">
       <SidebarTrigger className="-ml-1" />
-      <Separator orientation="vertical" className="mr-2 h-4 data-vertical:self-center" />
-      <Breadcrumb className="min-w-0 flex-1">
+      <Separator orientation="vertical" className="mr-2 hidden h-4 data-vertical:self-center @md/header:block" />
+      <Breadcrumb className="hidden min-w-0 flex-1 @md/header:block">
         <BreadcrumbList className="flex-nowrap">
           {crumbs.map((c, i) => (
             <Fragment key={c.path}>
@@ -67,7 +67,7 @@ export function AppHeader() {
         </BreadcrumbList>
       </Breadcrumb>
 
-      <div className="ml-auto flex shrink-0 items-center gap-1 @lg/header:gap-2">
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1 py-1.5 @lg/header:gap-2 @max-md/header:[&>[data-size=sm]]:min-w-8 @max-md/header:[&>[data-size=sm]]:px-1.5">
         <Button
           variant={safeMode ? 'outline' : 'secondary'}
           size="sm"

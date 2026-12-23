@@ -208,6 +208,7 @@ export function jsonFootprint(value:unknown):number {
     return n
   }
   if(value===null||value===undefined)return 4
+  if(value instanceof Blob)return value.size
   if(typeof value==='number'||typeof value==='boolean')return (JSON.stringify(value)??'null').length
   if(Array.isArray(value))return 2+Math.max(0,value.length-1)+value.reduce<number>((n,v)=>n+jsonFootprint(v),0)
   const parts=Object.entries(value).filter(([,v])=>v!==undefined)

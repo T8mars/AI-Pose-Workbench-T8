@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { ReferenceUploadAccessError } from '../src/lib/generationFailure'
 import { handleProxy } from '../functions/api/proxy'
 import { PROVIDER_ORDER } from '../src/services/aiGenerator'
 import { generateWithSeedance, prepareSeedanceGeneration, resumeSeedanceTask, SeedanceUnknownError, seedanceReferences } from '../src/services/seedance'
@@ -202,8 +203,11 @@ test('missing original and stale upload proxy fail at different stages without s
   proxy = new TypeError('Failed to fetch')
   await assert.rejects(start(), /参考图已读取，但连接上传代理失败/)
   proxy = Response.json({ detail: 'invalid or disabled API token' }, { status: 401 })
-  await assert.rejects(start(), /参考图上传失败.*HTTP 401.*invalid or disabled API token/)
-  assert.equal(uploads, 3)
+  await assert.rejects(start(), error => error instanceof ReferenceUploadAccessError &&
+    error.status === 401 && /参考图上传失败.*HTTP 401.*invalid or disabled API token/.test(error.message))
+  proxy = Response.json({ detail: 'forbidden' }, { status: 403 })
+  await assert.rejects(start(), error => error instanceof ReferenceUploadAccessError && error.status === 403)
+  assert.equal(uploads, 4)
   assert.equal(submits, 0)
 })
 

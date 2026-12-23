@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { handleProxy } from '../functions/api/proxy'
-import { RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME, type RunningHubProvider } from '../src/lib/runningHubEndpoints'
+import { RH_INFO, RH_QUERY, RH_RUN, RH_UPLOAD, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '../src/lib/runningHubEndpoints'
+import { ReferenceUploadAccessError } from '../src/lib/generationFailure'
 import { generateCharacterImage } from '../src/services/aiGenerator'
 import { generateWithRunningHub, runningHubInputFields, type RunningHubTaskHandle } from '../src/services/runningHub'
 import { DEFAULT_API_CONFIG, mergeStoredConfig } from '../src/store/studioConfig'
@@ -112,6 +113,25 @@ for (const provider of ['runninghub-cn', 'runninghub-global'] as const) {
     assert.deepEqual(result, { imageUrl: source, sourceImageUrl: imageUrl, providerUsed: provider, modelUsed: RUNNINGHUB_MODEL_NAME })
   })
 }
+
+test('RunningHub reference access failures never reach task submission', async t => {
+  let status: 401 | 403 = 401
+  const paths:string[]=[]
+  t.mock.method(globalThis, 'fetch', async (url:string, init?:RequestInit) => {
+    if (url === source) return png()
+    const target = new URL(new Headers(init?.headers).get('x-target-url')!)
+    paths.push(target.pathname)
+    if (target.pathname === RH_INFO) return json({ code: 0, data: { nodeInfoList } })
+    assert.equal(target.pathname, RH_UPLOAD)
+    return json({ message:'private-response-must-not-appear' },status)
+  })
+  for (const provider of ['runninghub-cn','runninghub-global'] as const) {
+    await assert.rejects(generateWithRunningHub({provider,apiKey:'fixture',prompt:'图像编辑',recipe}),
+      error => error instanceof ReferenceUploadAccessError && error.status === status)
+    status=403
+  }
+  assert.deepEqual(paths,[RH_INFO,RH_UPLOAD,RH_INFO,RH_UPLOAD])
+})
 
 test('uncertain RunningHub submission is not replayed and does not produce a false task ID', async (t) => {
   let submit = 0

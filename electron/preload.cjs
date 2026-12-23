@@ -9,6 +9,18 @@ if (location.pathname === '/setup.html') {
     importBackup: () => ipcRenderer.invoke('gallery-storage:import'),
   })
 } else {
+  contextBridge.exposeInMainWorld('workbenchHealth', {
+    status: () => ipcRenderer.invoke('health:status'),
+    takeFresh: () => ipcRenderer.invoke('health:take-fresh'),
+    exportReport: () => ipcRenderer.invoke('health:export'),
+    httpBytes: () => ipcRenderer.invoke('health:http-bytes'),
+    clearHttp: () => ipcRenderer.invoke('health:clear-http'),
+    subscribe(callback) {
+      const receive = (_event, data) => callback(data)
+      ipcRenderer.on('health:sample', receive)
+      return () => ipcRenderer.removeListener('health:sample', receive)
+    },
+  })
   contextBridge.exposeInMainWorld('desktopDiagnostics', { status: () => ipcRenderer.invoke('desktop:diagnostics') })
   contextBridge.exposeInMainWorld('desktopGalleryStorage', {
     status: () => ipcRenderer.invoke('gallery-storage:status'),

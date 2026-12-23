@@ -66,7 +66,31 @@ try {
     await open()
     await joint.selectOption('head')
   } else await button('继续编辑').click()
-  await editor.getByLabel('姿势名称').fill('QA chair')
+  // A title edit must not serialize the entire rig for each keystroke.
+  // Count the real camera snapshots from rig.pose(), not React renders.
+  await page.evaluate(() => {
+    const clone = window.structuredClone
+    const state = window as any
+    state.poseCopies = 0
+    state.stopCounting = () => { window.structuredClone = clone; return state.poseCopies }
+    window.structuredClone = function (value: any, options?: StructuredSerializeOptions) {
+      if (value?.p?.length === 3 && value?.t?.length === 3 && Number.isFinite(value.zoom)) state.poseCopies++
+      return clone.call(window, value, options)
+    } as typeof window.structuredClone
+  })
+  await editor.getByLabel('姿势名称').fill('')
+  await editor.getByLabel('姿势名称').pressSequentially('QA chair')
+  const copies = await page.evaluate(() => (window as any).stopCounting())
+  console.log('Camera snapshots from title edits:', copies)
+  assert.equal(copies, 0)
+  await button('添加踏台').click()
+  await button('移除踏台').waitFor()
+  await button('撤销').click()
+  await button('添加踏台').waitFor()
+  await button('重做').click()
+  await button('移除踏台').waitFor()
+  await button('撤销').click()
+  await button('添加踏台').waitFor()
   await editor.getByLabel('输出画幅').selectOption('1:1')
   await button('座椅').click()
   const x = editor.locator('input[name=x]')

@@ -1,3 +1,5 @@
+import { HistoryThumbnail } from '@/components/common/HistoryThumbnail'
+import { historyImageType } from '@/lib/historyMedia'
 import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { jobIsPrivate,outputIsPrivate,recipeIsPrivate } from '@/lib/manualPrivacy'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
@@ -29,6 +31,7 @@ const STATUS = {
   queued: '未提交', preparing: '正在准备参考图', submitting: '提交中', running: '已接单 · 生成中…', attention: '待恢复查询',
   unknown: '待确认任务', done: '已完成', failed: '生成失败',
 } as const
+
 const PAGE_SIZE = 12
 
 export function SeedanceBatchResults({ state, history, zoom, compare, targetBatch, targetItem }: {
@@ -168,7 +171,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
   useEffect(() => {
     if (targetItem && page === targetPage) document.getElementById('studio-task-' + targetItem)?.scrollIntoView({ block: 'nearest' })
   }, [targetItem, batch.id, page, targetPage])
-  const extension = (url: string) => url.match(/^data:image\/(\w+)/)?.[1] || 'png'
+  const extension = (url: string) => historyImageType(url)?.split('/')[1] || 'png'
   const downloadBatch = async (selection: 'all' | 'retained' | 'page') => {
     if (packing) return
     setPacking(selection)
@@ -288,7 +291,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
               {restricted ? <p className="p-3 text-xs text-muted-foreground">{t('此轮素材在安全模式下隐藏。')}</p> : (batch.serial || batch.director) && <p className="break-words border-t px-3 py-1.5 text-xs text-muted-foreground">{item.variant?.summary ?? batch.summary}</p>}
               {restricted && item.status === 'done' ? null : result ? <>
                 <button type="button" aria-label={t('放大生成结果')} className="block aspect-[4/5] w-full cursor-zoom-in bg-muted" onClick={() => zoom(result.imageUrl)}>
-                  <img src={result.imageUrl} alt={t('生成结果') + ' ' + (index + 1)} className="size-full object-contain" />
+                  <HistoryThumbnail src={result.imageUrl} alt={t('生成结果') + ' ' + (index + 1)} className="size-full object-contain" />
                 </button>
                 <div className="flex min-h-12 flex-wrap items-center gap-1 p-2">
                   <Button variant="ghost" size="icon-sm" title={t('下载图片')} aria-label={t('下载图片')} asChild>

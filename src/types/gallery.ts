@@ -201,7 +201,10 @@ export interface SeedanceParams {
   promptExtendMode?: 'direct' | 'agent'
 }
 
+export type HairChoice = { style: string; length: string; color: string; fringe: string }
+
 export interface ApiConfig {
+  hair?: HairChoice
   activeProvider: ImageProviderId
   imagePassMode: ImagePassMode
   useProxy: boolean

@@ -88,34 +88,47 @@ async function main() {
       await card.getByRole('button', { name: '发到画廊', exact: true }).click()
       const dialog = page.getByRole('dialog', { name: '发到真真 AI 画廊', exact: true })
       const actual = await dialog.getByRole('textbox', { name: '实际模型 ID' }).inputValue()
-      assert.ok(actual === item.expected || actual === item.model)
+      assert.equal(actual, item.expected)
       observed.push(actual)
       if (item.publish) {
-        await dialog.getByRole('button', { name: '确认公开发布', exact: true }).click()
-        if (actual === display) {
-          await dialog.getByRole('alert').filter({ hasText: '请填写有效的实际模型 ID' }).waitFor()
-          blocked++
-        } else {
-          await dialog.getByRole('link', { name: '打开画廊作品' }).waitFor()
-          assert.equal(publishes.at(-1).model, item.expected)
-          assert.equal(publishes.at(-1).title, item.id)
-          assert.equal(publishes.at(-1).prompt, 'local gallery fixture prompt')
-        }
+        const confirm = dialog.getByRole('button', { name: '确认公开发布', exact: true })
+        const title = dialog.getByRole('textbox', { name: '作品标题' })
+        const description = dialog.getByRole('textbox', { name: '公开说明（必填）' })
+        assert.equal(await title.inputValue(), '')
+        assert.equal(await description.inputValue(), '')
+        assert.equal(await confirm.isEnabled(), false)
+        const count = publishes.length
+        await title.fill(item.id)
+        await description.fill('public gallery sample')
+        await dialog.getByRole('button', { name: '准备发布预览' }).click()
+        await dialog.getByAltText('待发布的生成图').waitFor()
+        assert.equal(uploads, count)
+        assert.equal(publishes.length, count)
+        // A manually pasted display label isn't a model ID. Reject it
+        // before uploading, then allow the corrected ID on this same preview.
+        const model = dialog.getByRole('textbox', { name: '实际模型 ID' })
+        await model.fill(display)
+        await confirm.click()
+        await dialog.getByRole('alert').filter({ hasText: '请填写有效的实际模型 ID' }).waitFor()
+        assert.equal(uploads, count)
+        assert.equal(publishes.length, count)
+        blocked++
+        await model.fill(actual)
+        await confirm.click()
+        await dialog.getByRole('link', { name: '打开画廊作品' }).waitFor()
+        assert.equal(publishes.at(-1).model, item.expected)
+        assert.equal(publishes.at(-1).title, item.id)
+        assert.equal(publishes.at(-1).prompt, 'public gallery sample')
+        assert(!JSON.stringify(publishes).includes('local gallery fixture prompt'))
       }
       await page.keyboard.press('Escape')
       await dialog.waitFor({ state: 'hidden' })
     }
     assert.equal(uploads, publishes.length)
     assert.deepEqual(errors, [])
-    if (observed[0] === expected) {
-      assert.deepEqual(observed, fixture.map(item => item.expected))
-      assert.deepEqual(publishes.map(item => item.model), [expected, expected])
-      assert.equal(blocked, 0)
-    } else {
-      assert.deepEqual(observed, fixture.map(item => item.model))
-      assert.equal(publishes.length, 0)
-      assert.equal(blocked, 2)
-    }
+    assert.deepEqual(observed, fixture.map(item => item.expected))
+    assert.deepEqual(publishes.map(item => item.model), [expected, expected])
+    assert.equal(blocked, 2)
     console.log('画廊实际模型 ID：' + fixture.map((item, i) => item.id + '=' + observed[i]).join('；'))
     console.log('模拟发布 model：' + (publishes.map(item => item.model).join('、') || '无') + '；字段校验拦截：' + blocked)
   } finally {

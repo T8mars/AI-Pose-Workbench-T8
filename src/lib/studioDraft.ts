@@ -4,6 +4,8 @@ import { isRunningHubProvider, RUNNINGHUB_APPS } from './runningHubEndpoints'
 import { poseImagePath, referenceImageUrl } from './recipeImages'
 import { workflowIdentity } from './comfyWorkflowParameters'
 import { seedanceModel } from '@/services/seedanceModels'
+import { normalizeHair } from './hairDesign'
+import { activeCharacterViews } from './characterAngles'
 import { STYLE_CARD_NOTE_LIMIT } from './stylePresets'
 
 export const DRAFT_PROMPT_KEY = 'pose_atlas_draft_prompt_v1'
@@ -26,6 +28,7 @@ export interface DraftOptions {
   activeProvider: ImageProviderId
   stylePreset: string
   styleCardNote?: string
+  hair?: ApiConfig['hair']
   sendStitchedSheet: boolean
   models: Partial<Record<ImageProviderId, ModelChoice>>
   seedance: Record<string, SeedanceParams | undefined>
@@ -68,7 +71,7 @@ export function editorOptions(config: ApiConfig, full = false): DraftOptions {
       costumeNodeId: c.costumeNodeId, poseNodeId: c.poseNodeId, stitchedNodeId: c.stitchedNodeId, randomizeSeed: c.randomizeSeed,
       timeoutSec: c.timeoutSec, parameterOverrides: c.parameterOverrides },
   }) : undefined
-  return { parameters, activeProvider: config.activeProvider, stylePreset: config.stylePreset, styleCardNote:config.styleCardNote, sendStitchedSheet: config.sendStitchedSheet, models, seedance }
+  return { parameters, activeProvider: config.activeProvider, stylePreset: config.stylePreset, styleCardNote:config.styleCardNote, hair:normalizeHair(config.hair), sendStitchedSheet: config.sendStitchedSheet, models, seedance }
 }
 
 /** Editor state only. Never take keys, URLs, proxy settings or workflow JSON from a history item. */
@@ -96,6 +99,7 @@ export function withEditorOptions(config: ApiConfig, options: DraftOptions): Api
     comfyuiParams: workflowId && workflowId === workflowIdentity(config.comfyuiParams.workflowJson)
       ? { ...config.comfyuiParams, ...workflowOptions } : config.comfyuiParams,
     stylePreset: typeof options.stylePreset === 'string' ? options.stylePreset : config.stylePreset,
+    hair: normalizeHair(options.hair),
     styleCardNote: typeof options.styleCardNote==='string' && options.styleCardNote.length<=STYLE_CARD_NOTE_LIMIT ? options.styleCardNote : undefined,
     sendStitchedSheet: typeof options.sendStitchedSheet === 'boolean' ? options.sendStitchedSheet : config.sendStitchedSheet,
     seedanceParams: options.oneProvider ? { ...config.seedanceParams, ...nextSeedance } : nextSeedance,
@@ -114,10 +118,17 @@ export function historyDraft(item: GenerationHistoryItem, config: ApiConfig, saf
   if (safeMode && recipeHasRestrictedReference(snap.recipe)) {
     throw new Error('历史配方含被安全模式隐藏的素材；未替换当前草稿。')
   }
-  const recipe: RecipeState = structuredClone({ portrait: snap.recipe.portrait ?? null, costume: snap.recipe.costume ?? null, pose: snap.recipe.pose ?? null, extraImages: snap.recipe.extraImages ?? [], privateLocal: snap.recipe.privateLocal, editBranch: snap.recipe.editBranch })
+  // Auxiliary views belong to one portrait. Never silently drop them or bind
+  // an older face's auxiliary inputs when restoring a generation snapshot.
+  if (snap.recipe.characterAngles && !activeCharacterViews(snap.recipe).length) {
+    throw new Error('辅助角图片无法读取。')
+  }
+  const recipe: RecipeState = structuredClone({ portrait: snap.recipe.portrait ?? null,
+    ...(snap.recipe.characterAngles ? {characterAngles:snap.recipe.characterAngles} : {}), costume: snap.recipe.costume ?? null, pose: snap.recipe.pose ?? null, extraImages: snap.recipe.extraImages ?? [], privateLocal: snap.recipe.privateLocal, editBranch: snap.recipe.editBranch })
   const options = editorOptions(config)
   options.activeProvider = provider
   options.stylePreset = snap.settings.stylePreset
+  options.hair = normalizeHair(snap.settings.hair)
   // The history prompt already includes the applied style layer as submitted.
   options.styleCardNote = undefined
   options.sendStitchedSheet = snap.settings.sendStitchedSheet

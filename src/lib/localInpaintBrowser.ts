@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { ownedHistoryImage } from './historyMedia'
 import { blobToDataUrl, rasterImageMime } from './imageFiles'
 import { losslessRgbaPng, plainPngRgba } from './inpaintPngPixels'
 import { RH_UPLOAD_BYTES } from './runningHubEndpoints'
@@ -13,7 +14,7 @@ const dataRaster = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z\d+/=]+$
 const localRaster = /^\/(?:assets|img|thumbs)\/[a-z\d._\/-]+\.(?:png|jpe?g|webp|gif|avif)$/i
 
 export function editableRasterHref(url: string) {
-  return dataRaster.test(url) || (localRaster.test(url) && !/\/\.{1,2}(?:\/|$)|\/\//.test(url))
+  return Boolean(ownedHistoryImage(url)) || dataRaster.test(url) || (localRaster.test(url) && !/\/\.{1,2}(?:\/|$)|\/\//.test(url))
 }
 
 export function rasterCanvas(width: number, height: number) {

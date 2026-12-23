@@ -4,8 +4,8 @@ const { spawn } = require('node:child_process')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE)
 const net = require('node:net')
-const phase = process.argv[2]
-const dist = process.argv[3]
+const phase = process.argv[2] || 'MODIFIED'
+const dist = process.argv[3] || 'dist'
 const availablePort=()=>new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{ const p=s.address().port; s.close(()=>resolve(p)) })})
 const resultUrl = 'https://rh-images.xiaoyaoyou.com/fixture/output/result.png'
 const status = async (page, value) => page.getByText('已完成 '+value, {exact:true}).waitFor({timeout:24000})
@@ -21,20 +21,27 @@ const choose = async (page, slot, id) => {
   await card.and(dialog.locator('button[aria-pressed="true"]')).waitFor()
   return {dialog,title}
 }
-async function fixture(browser,base,{mode='ok', region='cn', full=false}={}) {
+async function fixture(browser,base,{mode='ok', region='cn'}={}) {
   const context=await browser.newContext({locale:'zh-CN',viewport:{width:1500,height:1000}})
   const page=await context.newPage()
   page.setDefaultTimeout(18000)
   await context.route('https://**/*',r=>r.abort())
+  // Mirror the packaged starter mode. This test needs only the verified built-in
+  // catalog, not a separate user's "img" and "thumbs" download.
+  await context.route(base+'/data/**',r=>r.fulfill({json:[]}))
+  if(mode==='pressure')await context.addInitScript(()=>{
+    const listeners=new Set()
+    window.testPressure=pressure=>listeners.forEach(fn=>fn({at:Date.now(),pressure,rendererMiB:3650}))
+    window.workbenchHealth={takeFresh:async()=>false,status:async()=>null,subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn)}}
+  })
   await context.route(base+'/fixture',r=>r.fulfill({contentType:'text/html',body:'<title>Loop fixture</title>'}))
-  await context.addInitScript(({region,full})=>{
+  await context.addInitScript(({region})=>{
     if(!location.origin.startsWith('http://127.0.0.1:'))return
     if(!localStorage.getItem('pose_atlas_api_config_v3')) localStorage.setItem('pose_atlas_api_config_v3', JSON.stringify({
       activeProvider:region==='cn'?'runninghub-cn':'runninghub-global',
       providers:{'runninghub-cn':{apiKey:'test-cn'},'runninghub-global':{apiKey:'test-ai'}}
     }))
-    if(full) localStorage.setItem('pose_atlas_safe_mode_v1','false')
-  },{region,full})
+  },{region})
   await page.goto(base+'/fixture')
   const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=48
     const v=c.getContext('2d');v.fillStyle='#296fcd';v.fillRect(0,0,48,48);return c.toDataURL().split(',')[1]}),'base64')
@@ -119,12 +126,50 @@ async function main(){
    console.log('Quick picker opens pose tab without deleting the old pose; Done and generate submits the newly chosen pose, exactly once.')
    await close()
   }
+  for(const which of ['hair','pressure']){
+   const {page,state,close}=await fixture(browser,base,{mode:which})
+   const face=await choose(page,'人像','T8-FACE-R4-001')
+   await face.dialog.getByRole('button',{name:'完成',exact:true}).click()
+   await page.getByRole('button',{name:/^发型设置/}).click()
+   await page.getByRole('button',{name:'发型试戴',exact:true}).click()
+   const panel=page.locator('#hair-design-panel')
+   await panel.getByRole('button',{name:'清空选择',exact:true}).click()
+   const wanted=['高马尾','低马尾','法式大波浪']
+   for(const name of wanted)await panel.getByRole('button',{name,exact:true}).click()
+   page.once('dialog',dlg=>dlg.dismiss())
+   await panel.getByRole('button',{name:'开始试戴',exact:true}).click()
+   assert.equal(state.posts.length,0)
+   page.once('dialog',dlg=>dlg.accept())
+   await panel.getByRole('button',{name:'开始试戴',exact:true}).click()
+   await waitFor(()=>state.posts.length===1&&state.queries>0,'Hair comparison did not start')
+   if(which==='pressure'){
+     await page.evaluate(()=>window.testPressure('critical'))
+     await page.getByText('已暂停新提交，已有任务仍可查询。',{exact:true}).waitFor()
+     await page.getByRole('button',{name:'允许新提交',exact:true}).first().waitFor()
+     state.release=3
+     await status(page,'1/3')
+     await page.evaluate(()=>window.testPressure('normal'))
+     await sleep(600)
+     assert.equal(state.posts.length,1)
+     assert.equal(state.finished.size,1)
+     console.log('Critical pressure finished one mock receipt and left two shots unsent after pressure returned to normal.')
+   }else{
+     state.release=3
+     await status(page,'3/3')
+     assert.equal(state.posts.length,3)
+     assert.equal(state.peak,1)
+     for(const [index,req] of state.posts.entries())assert(req.prompt.includes('发型为'+wanted[index]))
+     console.log('Mock hair trial: cancellation = zero jobs, confirmed 3/3 different hairstyles, peak one task.')
+   }
+   assert.deepEqual(state.errors,[])
+   await close()
+  }
   for(const which of ['ok','421','unknown','reload','stop']){
-   const {page,state,close}=await fixture(browser,base,{mode:which,region:which==='421'?'ai':'cn',full:which==='ok'})
+   const {page,state,close}=await fixture(browser,base,{mode:which,region:which==='421'?'ai':'cn'})
    const first=await choose(page,'姿势','P080')
    await first.dialog.getByRole('button',{name:'完成',exact:true}).click()
    if(which==='ok'){
-    for(const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-OUTFIT-R2-400']]){
+    for(const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-OUTFIT-R2-898']]){
      const selected=await choose(page,slot,id)
      await selected.dialog.getByRole('button',{name:'完成',exact:true}).click()
     }

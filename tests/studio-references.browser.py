@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 from playwright.sync_api import sync_playwright
+from browser_fixture import load_fixture_script
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER = os.environ.get("BROWSER_EXECUTABLE", "C:/Program Files/Google/Chrome/Application/chrome.exe")
@@ -41,7 +42,7 @@ def verify(page):
         return url
     }""")
     js = subprocess.check_output(["node", "-e", BUNDLE], cwd=ROOT)
-    page.add_script_tag(content=js.decode())
+    load_fixture_script(page, js)
     button = lambda label: page.get_by_role("button", name=label, exact=True)
     editor = page.get_by_label("提示词编辑器", exact=True)
     editor.wait_for()
@@ -56,13 +57,26 @@ def verify(page):
     assert editor.input_value() == "图2用于配色，[[ref:portrait]][[ref:pose]]作为人物"
     editor.fill("保留图2")
     editor.press("End")
-    button("插入人像引用").click()
+    # The caret commit must not overwrite a subsequent, intentional edit.
+    button("插入人像引用").evaluate("""button => {
+        const frame = window.requestAnimationFrame, held = []
+        window.requestAnimationFrame = cb => held.push(cb)
+        try { button.click() } finally { window.requestAnimationFrame = frame }
+        window.flushInsertFrames = () => held.forEach(cb => cb(performance.now()))
+    }""")
+    actual = editor.evaluate("""input => {
+        input.focus()
+        input.setSelectionRange(1,1)
+        window.flushInsertFrames()
+        return input.selectionStart
+    }""")
+    assert actual == 1, f"stale caret callback moved the new selection to {actual}"
     warning = page.get_by_text("请核对手写提示词中的图号，系统未修改提示词。", exact=True)
     assert not warning.count()
     assert button("前移附图 1").is_disabled() and button("后移附图 2").is_disabled()
     button("后移附图 1").click()
     warning.wait_for()
-    assert editor.input_value() == "保留图2[[ref:portrait]]"
+    assert editor.input_value() == "保留图2[[ref:portrait]]", repr(editor.input_value())
     page.get_by_text("图2：原：附加图 · 配饰 → 现：附加图 · 背景", exact=True).wait_for()
     note = lambda n: page.get_by_label(f"附图 {n} 备注", exact=True)
     assert note(1).input_value() == "背景" and note(2).input_value() == "配饰"

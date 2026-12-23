@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
@@ -136,7 +136,7 @@ export function RunningHubAngleEdit({provider,keys,privateDraft,disabled}: {
   const [scope,setScope]=useState<AngleProtectionScope>()
   const [protectedOutput,setProtectedOutput]=useState<ProtectedDisplay>()
   const isPrivate=useRef(privateDraft)
-  isPrivate.current=privateDraft
+  useLayoutEffect(()=>{isPrivate.current=privateDraft},[privateDraft])
   const job=useRef<AbortController|null>(null)
   const phase=useRef<Phase|undefined>(undefined)
   const setPhase=(value:Phase|undefined)=>{phase.current=value;setControl(value)}

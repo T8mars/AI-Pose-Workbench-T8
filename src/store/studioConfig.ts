@@ -4,6 +4,7 @@ import { DEFAULT_PIXAI_PARAMS, PIXAI_MODEL, PIXAI_MODELS } from '@/services/pixa
 import { DEFAULT_SEEDANCE_MODEL, seedanceModel } from '@/services/seedanceModels'
 import { configuredComfyPort, parseComfyPort } from '@/lib/comfyEndpoint'
 
+import { normalizeHair } from '@/lib/hairDesign'
 import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 
 const COMFY_CONFIG_VERSION = 3
@@ -164,6 +165,7 @@ export function mergeStoredConfig(raw: unknown): ApiConfig {
   return {
     ...DEFAULT_API_CONFIG,
     ...obj,
+    hair:normalizeHair(obj.hair),
     activeProvider,
     useProxy,
     imagePassMode: obj.imagePassMode === 'base64' ? 'base64' : 'url',

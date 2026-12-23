@@ -1,3 +1,4 @@
+import { ownedHistoryImage } from './historyMedia'
 import { PROVIDER_META } from '@/services/aiGenerator'
 import { outputIsPrivate,type PrivacyMarks } from './manualPrivacy'
 import { historyMediaStatus } from './generationPrivacy'
@@ -39,7 +40,9 @@ export const workPackSlotLabel: Record<WorkPackSlot, string> = {
 }
 export const workPackRestricted = (item: GenerationHistoryItem) => historyMediaStatus(item) === 'restricted'
 
+
 export function localWorkImage(url: string) {
+  if (/^image\/(png|jpeg|webp)$/.test(ownedHistoryImage(url)?.type ?? '')) return true
   return /^data:image\/(?:png|jpe?g|webp);base64,[a-z\d+/=]+$/i.test(url) ||
     (/^\/(?:assets|img|thumbs)\/[a-z\d_%./-]+$/i.test(url) && !/%|\/\.{1,2}(?:\/|$)|\/\//.test(url))
 }

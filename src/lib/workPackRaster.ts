@@ -17,22 +17,41 @@ function four(bytes: Uint8Array, i: number) {
 // Inspect the declared raster size before asking the browser to decode it.
 export async function workImageSize(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX) {
   if (!blob.size || blob.size > maxBytes) throw new Error('资料包中的文件超过大小限制。')
+  const declared = await readHeader(blob, requirePng, false)
+  return size(declared.width, declared.height)
+}
+
+// The history can contain originals larger than the portable pack limits.
+// Only use these untrusted dimensions as a hint for a smaller decode; never
+// accept a pack or allocate a canvas using an unchecked header.
+export async function previewImageSize(blob: Blob) {
+  return readHeader(blob.slice(0, 128 * 1024), false, true)
+}
+
+async function readHeader(blob: Blob, requirePng: boolean, preview: boolean): Promise<Size> {
+  function dimensions(width: number, height: number) {
+    if (!width || !height) return invalid()
+    return { width, height }
+  }
   const mime = await rasterImageMime(blob)
   if (!mime || (requirePng && mime !== 'image/png')) return invalid()
   const data = new Uint8Array(await blob.arrayBuffer())
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength)
+  if (preview && mime === 'image/gif' && data.length >= 10) {
+    return dimensions(v.getUint16(6, true), v.getUint16(8, true))
+  }
   if (mime === 'image/png' && data.length >= 33 && four(data, 12) === 'IHDR' && v.getUint32(8) === 13) {
-    return size(v.getUint32(16), v.getUint32(20))
+    return dimensions(v.getUint32(16), v.getUint32(20))
   }
   if (mime === 'image/webp' && data.length >= 30) {
     const le24 = (i: number) => data[i] | (data[i + 1] << 8) | (data[i + 2] << 16)
-    if (four(data, 12) === 'VP8X') return size(le24(24) + 1, le24(27) + 1)
+    if (four(data, 12) === 'VP8X') return dimensions(le24(24) + 1, le24(27) + 1)
     if (four(data, 12) === 'VP8 ' && data[23] === 0x9d && data[24] === 1 && data[25] === 0x2a) {
-      return size(v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff)
+      return dimensions(v.getUint16(26, true) & 0x3fff, v.getUint16(28, true) & 0x3fff)
     }
     if (four(data, 12) === 'VP8L' && data[20] === 0x2f) {
       const info = v.getUint32(21, true)
-      return size((info & 0x3fff) + 1, ((info >>> 14) & 0x3fff) + 1)
+      return dimensions((info & 0x3fff) + 1, ((info >>> 14) & 0x3fff) + 1)
     }
   }
   if (mime === 'image/jpeg') {
@@ -44,7 +63,7 @@ export async function workImageSize(blob: Blob, requirePng = false, maxBytes = W
       const length = v.getUint16(i)
       if (length < 2 || i + length > data.length) break
       if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker) && length >= 8) {
-        return size(v.getUint16(i + 5), v.getUint16(i + 3))
+        return dimensions(v.getUint16(i + 5), v.getUint16(i + 3))
       }
       i += length
     }

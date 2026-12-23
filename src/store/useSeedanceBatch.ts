@@ -5,8 +5,9 @@ import { editBranchIssue } from '@/lib/editBranch'
 import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { SERIAL_ROUNDS } from '@/lib/randomRecipe'
 import { validPoseSequenceLength } from '@/lib/poseSequence'
-import { GenerationResultUnavailable, RunningHubReferenceLayoutError } from '@/lib/generationFailure'
+import { GenerationResultUnavailable, ReferenceUploadAccessError, RunningHubReferenceLayoutError } from '@/lib/generationFailure'
 import { taskStamp, type TaskMilestone } from '@/lib/taskDiagnostics'
+import { conserveMemory, limitNewSubmissions, watchRuntime } from '@/lib/runtimeHealth'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   advanceBatchSubmission, appendBatch, authorizeBatchItems, authorizedQueueIds, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, discardBatchTracking,
@@ -192,6 +193,9 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           const summary = job.variant?.summary ?? batch.summary
           async function ensureSafeSerialRecipe() {
             const marks=await readPrivacyMarks()
+            // A critical sample can arrive while an upload or a storage write
+            // is in flight. Stop before dispatch, never discard a known receipt.
+            if(limitNewSubmissions())throw new DOMException('Memory pressure','MemoryQueueStop')
             if (jobIsPrivate(job.id,snapshot.recipe,marks)) {
               const message='私密队列项仅保存在本机；没有上传或重新提交。'
               setError(message)
@@ -300,14 +304,15 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               }) })
             } else if (sending && !(failure instanceof SeedanceRejectedError || failure instanceof RunningHubRejectedError)) {
               await patchItem(job.id, { status: 'unknown', error: undefined, failure: undefined })
-            } else if (signal.aborted || (failure instanceof DOMException && failure.name==='PrivateQueueStop')) {
+            } else if (signal.aborted || (failure instanceof DOMException && (failure.name==='PrivateQueueStop'||failure.name==='MemoryQueueStop'))) {
               if (sendingClaimed) await patchItem(job.id, { status: 'queued', referenceBindings: undefined,milestones:undefined }, 'submitting')
               else if (job.confirmation) await patchItem(job.id, { status: 'queued', confirmation: undefined,milestones:undefined }, 'preparing', job.confirmation)
             } else {
-              await patchItem(job.id, { status: 'failed', error: undefined, confirmation: undefined,
+              const uploadAccess = !sending && failure instanceof ReferenceUploadAccessError ? failure.status : undefined
+              await patchItem(job.id, { status: 'failed', error: undefined, confirmation: undefined, uploadAccess,
                 runningHubRejection: sending && failure instanceof RunningHubRejectedError ? failure.diagnostic : undefined,
                 failure: sending ? 'rejected'
-                : failure instanceof RunningHubAppReadError ? 'access' : failure instanceof RunningHubReferenceLayoutError ? 'reference-layout' : 'prepare' }, sendingClaimed ? 'submitting' : 'preparing',
+                : uploadAccess || failure instanceof RunningHubAppReadError ? 'access' : failure instanceof RunningHubReferenceLayoutError ? 'reference-layout' : 'prepare' }, sendingClaimed ? 'submitting' : 'preparing',
                 sendingClaimed ? undefined : job.confirmation)
             }
           } finally {
@@ -332,13 +337,24 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               .filter((batch) => providerConfigs.current[batchProvider(batch)].apiKey.trim())
               .flatMap((batch) => batch.items)
             const pairs = new Map(disk.batches.flatMap(batch => batch.items.map(item => [item.id, { batch, item }] as const)))
+            // A continuous run can outlive many completed batches. Keep an
+            // upload only while a confirmed sibling can still reuse it.
+            if (preparations.size) {
+              const inUse = new Set<string>()
+              for (const { batch, item } of pairs.values()) {
+                if (item.status === 'preparing' || (item.status === 'queued' && item.confirmation))
+                  inUse.add(preparationKey(batch, item))
+              }
+              for (const key of preparations.keys()) if (!inUse.has(key)) preparations.delete(key)
+            }
             const authorized = (id: string) => {
               const token = pairs.get(id)?.item.confirmation
               return !disk.submissionPaused && !!token && !!eligible.current.get(id)?.has(token)
             }
             const job = nextBatchJob(items, active, attempted, { has: (id) => {
               const pair = pairs.get(id)
-              return !!pair && authorized(id) &&
+              // Pressure affects new work only. Known task IDs are still polled first.
+              return !limitNewSubmissions() && (!conserveMemory() || active.size === 0) && !!pair && authorized(id) &&
                 canDispatchBatchSubmission(disk, pair.batch, pair.item, active, authorized, policyRef.current.legacyProvider)
             } }, recoverable.current)
             if (job) {
@@ -351,12 +367,18 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               active.set(job.id, execute(batch, job).catch(() => {
                 setError('任务记录保存失败。请刷新核对任务编号，不要重复提交。')
                 controller.abort()
-              }).finally(() => active.delete(job.id)))
+              }).finally(() => {
+                active.delete(job.id)
+                if (!signal.aborted) revision.current++
+                wake.current?.()
+              }))
               continue
             }
             if (checked !== revision.current) continue
             if (!active.size) break
-            await Promise.race([...active.values(), new Promise<void>((resolve) => { wake.current = resolve })])
+            // Only one waiter: repeatedly racing all active jobs leaves a new
+            // promise reaction attached to every slow request at every wake-up.
+            await new Promise<void>((resolve) => { wake.current = resolve })
             wake.current = null
           }
         } finally {
@@ -376,6 +398,11 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
 
   async function drive(command: BatchCommand = {}): Promise<boolean | void> {
     if (!enabled || !ready) return
+    if (limitNewSubmissions() && (command.serial || command.director && !command.director.hold ||
+      command.create && !command.create.hold || command.retry || command.submit || command.resumeSerial)) {
+      setError('内存压力过高，已暂停新提交。已有任务仍可查询。')
+      return false
+    }
     // Two clicks in one frame can arrive before React disables the button.
     // Avoid blocking unrelated pages, other jobs or receipt queries.
     const claims = command.submit ?? (command.retry ? [command.retry] : [])
@@ -576,7 +603,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
               if (stored.submissionPaused) throw new Error('新提交已暂停，请先允许新提交。')
               if (!providerConfigs.current[batchProvider(batch)].apiKey.trim()) throw new Error('请先配置所选任务对应渠道的 API Key。')
               edited = true
-              return { ...item, status: 'queued', confirmation, attemptGroup: confirmation, error: undefined, failure: undefined, task: undefined, resultId: undefined, referenceBindings: undefined,milestones:undefined }
+              return { ...item, status: 'queued', confirmation, attemptGroup: confirmation, error: undefined, failure: undefined, uploadAccess: undefined, runningHubRejection: undefined, task: undefined, resultId: undefined, referenceBindings: undefined,milestones:undefined }
             }
             if (command.recover && item.status === 'unknown') {
               const { taskId } = command.recover
@@ -620,6 +647,12 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     } catch { setError('暂停状态保存失败，任务编号仍可查询。') }
   }
 
+  const protectQueue = useEffectEvent(() => {
+    if (limitNewSubmissions() && ready && !queue.submissionPaused && (eligible.current.size || queue.batches.some(b=>b.items.some(i=>i.status==='preparing')))) {
+      void setSubmissionPaused(true)
+    }
+  })
+  useEffect(() => watchRuntime(protectQueue),[])
   const onNotice = useEffectEvent((notice: Notice) => {
     void read().then((next) => {
       setQueue(next)

@@ -1,3 +1,4 @@
+import { replaceHairLayer } from '@/lib/hairDesign'
 import { STYLE_PRESETS } from '@/lib/stylePresets'
 export { STYLE_PRESETS } from '@/lib/stylePresets'
 import { t } from '@/i18n'
@@ -154,8 +155,9 @@ const PHOTO_STYLES = new Set(['realistic', 'fashion', 'film'])
 export function buildStudioRecipePrompt(recipe: RecipeState, config: ApiConfig, workflowImages: ExtraReferenceImage[] = []) {
   const input = config.activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe
   const projection = projectReferenceRoles(config, input)
-  return buildRecipePrompt(input, config.stylePreset, workflowImages,
+  const prompt=buildRecipePrompt(input, config.stylePreset, workflowImages,
     role => projection[role]?.index ? referenceRoleToken(role) : REFERENCE_ROLE_LABELS[role] + '参考图')
+  return replaceHairLayer(prompt, input, config)
 }
 
 export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic', workflowImages: ExtraReferenceImage[] = [],

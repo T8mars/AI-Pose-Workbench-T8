@@ -1,12 +1,14 @@
 # AI 写真创作工作台 · T8
 
-**v2.4.9** · [写真导演与整组选片使用指南](docs/AI写真创作工作台.md) · [更新说明](release-notes/2.4.9.md)
+**v2.5.0** · [工作台使用指南](docs/AI写真创作工作台.md) · [更新说明](release-notes/2.5.0.md)
 
 把**人像、服装和姿势**组合成一套角色参考，在同一工作台配置模型、批量出图、对照成片并复用素材。项目由 T8 在 Anhao 的《AI 姿势图库中文版》基础上修改。
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.4.9/T8-Pose-Workbench-2.4.9-win-x64.zip)** · [含公开图库的 Windows 整合包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.4.9/T8-Pose-Workbench-2.4.9-public-gallery-win-x64.zip) · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+**[下载 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-win-x64.zip)** · [含公开图库的 Windows 整合包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-public-gallery-win-x64.zip) · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+
+**v2.5.0 新功能**：在合成台选择人像后打开「发型设置」，用同一套配方试戴不同发型。长时间使用时，可在「存储与性能」限制预览缓存或开启低内存模式。桌面版异常退出后可选择恢复草稿或低内存启动。
 
 > 图库含部分 18+ 参考素材，默认由安全模式隐藏。**代码的 MIT 许可不覆盖图库图片及第三方原始数据**。请先阅读[免责声明与素材说明](DISCLAIMER.md)；上游文件原样保留。
 
@@ -39,7 +41,7 @@
 
 ### 1. 打开桌面版并初始化图库
 
-1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载完整离线包 `T8-Pose-Workbench-2.4.9-win-x64.zip`，解压后运行里面的 EXE。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
+1. 在 [Releases](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) 下载完整离线包 `T8-Pose-Workbench-2.5.0-win-x64.zip`，解压后运行里面的 EXE。适用于 Windows 10／11 x64，解压式便携版，双击 EXE 即可打开，无需单独安装 Node.js、Git 或浏览器。
 2. 首次可选 **先用随包图库**，不联网也能选图、预览并复制提示词。需完整图库再选 **同步原版图库**，保持联网并预留约 2 GB 可用空间。已有完整图库时，点 **选择已有图库**，指定同时含有 `data`、`img`、`thumbs` 的项目根目录。
 3. 初始化完成后自动进入合成台。下次打开会继续使用已经选定的图库；在随包模式可随时返回设置，完整图库不会被覆盖。
 

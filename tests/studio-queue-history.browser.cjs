@@ -90,7 +90,7 @@ async function main() {
     await picker.getByRole('tab', { name: '姿势' }).click()
     await picker.locator('button[title][aria-pressed]').first().click()
     await picker.getByText('已选参考 3/3', { exact: true }).waitFor()
-    await picker.getByRole('button', { name: '完成' }).click()
+    await picker.getByRole('button', { name: '完成', exact: true }).click()
     assert.equal(page.url(), base + '/studio')
     assert.equal(await page.locator('textarea').inputValue(), promptB)
     assert.equal(posts.length, 6, 'picking references must not submit another job')

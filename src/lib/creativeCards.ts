@@ -6,6 +6,7 @@ import { portableWorkRaster } from './workPackRaster'
 import { editableRasterHref } from './localInpaintBrowser'
 import { blobToDataUrl } from './imageFiles'
 import { editNamedDrafts, normalizeDraftName, reviewedDraft, sameDraftName, type NamedDraft } from './namedDrafts'
+import { followPortrait, INITIAL_HAIR, normalizeHair } from './hairDesign'
 import { STYLE_CARD_NOTE_LIMIT, STYLE_PRESETS } from './stylePresets'
 import type { StudioDraft } from './studioDraft'
 import type { ApiConfig, CharacterAngleView, CostumeItem, PortraitItem, RecipeState } from '@/types/gallery'
@@ -21,7 +22,7 @@ export type CreativeCardKind='portrait'|'costume'|'style'
 export const CREATIVE_CARD_LABELS={portrait:'角色卡',costume:'穿搭卡',style:'风格卡'} as const
 type CardBase={id:string; revision:number; name:string; createdAt:number; bytes:number; privateLocal?:true}
 export type CreativeCard=CardBase & (
-  | {kind:'portrait'; ref:PortraitItem; views?:CharacterAngleView[]}
+  | {kind:'portrait'; ref:PortraitItem; views?:CharacterAngleView[]; hair?:ApiConfig['hair']}
   | {kind:'costume'; ref:CostumeItem; viewLabel?:string}
   | {kind:'style'; style:{preset:string;note:string}}
 )
@@ -96,7 +97,11 @@ export async function captureCreativeCard(input:CaptureCreativeCard,recipe:Recip
     if (input.portraitId!==undefined && face.id!==input.portraitId) throw new Error('当前人像已更换；未保存辅助角。')
     const views=input.views ?? activeCharacterViews(recipe)
     if (views.length && !validCharacterViews(views)) throw new Error('辅助角图片无法读取。')
-    return {...base,kind:'portrait',...(views.length?{views:structuredClone(views)}:{}),ref:{...itemBase,
+    const hair=normalizeHair(config.hair)
+    if(hair && hasAccessDetail(hair.style,config))throw new Error('发型名称包含连接信息。')
+    // An explicitly captured "follow portrait" is different from a legacy
+    // card that predates hair settings and should replace only the face.
+    return {...base,kind:'portrait',hair:hair??{...INITIAL_HAIR},...(views.length?{views:structuredClone(views)}:{}),ref:{...itemBase,
       ...(sameCatalog ? (face.source==='local'?{source:'local' as const}:{}) : {source:'upload' as const}),
       标题:label(face.标题) || name,发型名称:label(face.发型名称) || name,发长:label(face.发长,20),分区:label(face.分区,24),
       宽:embedded.width ?? (Number.isSafeInteger(face.宽)?face.宽:0),高:embedded.height ?? (Number.isSafeInteger(face.高)?face.高:0),
@@ -154,6 +159,11 @@ export function projectCreativeCard(draft:StudioDraft,card:CreativeCard,marks:Pr
   if (!creativeCardVisible(card,marks,safe)) throw new Error('此创作卡需要解锁当前会话。')
   const result=card.kind==='style' ? {...draft,options:{...draft.options,stylePreset:card.style.preset,styleCardNote:card.style.note}}
     : {...draft,recipe:{...draft.recipe,[card.kind]:structuredClone(card.ref)}}
+  if (card.kind==='portrait' && card.hair) {
+    const hair=normalizeHair(card.hair)
+    if (hair!==result.options.hair) result.options={...result.options,hair}
+    if (!hair && result.prompt!==null) result.prompt=followPortrait(result.prompt)
+  }
   if (card.kind==='portrait') result.recipe.characterAngles = card.views?.length ?
     {portraitId:card.ref.id,views:structuredClone(card.views)} : undefined
   if (creativeCardPrivate(card,marks)) result.recipe={...result.recipe,privateLocal:true}

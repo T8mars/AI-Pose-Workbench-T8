@@ -1,5 +1,5 @@
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
-import { GenerationResultUnavailable, RunningHubReferenceLayoutError, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
+import { GenerationResultUnavailable, ReferenceUploadAccessError, RunningHubReferenceLayoutError, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
 import { referenceImageUrl } from '@/lib/recipeImages'
 import {
   isRunningHubOutput, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME, RUNNINGHUB_ANGLE_MODEL_NAME, RUNNINGHUB_MASK_MODEL_NAME, RH_ANGLE_SLOTS, RH_ANGLE_PROMPT, hasCompleteRunningHubAngleBindings,
@@ -131,7 +131,9 @@ async function uploadPreparedBlob(provider: RunningHubProvider, key: string, blo
   const data = await responseData(res)
   const fileName = string(object(data.data).fileName) || string(data.fileName)
   if (!res.ok || (data.code !== undefined && data.code !== 0) || !fileName) {
-    throw new Error(prefix(provider) + '上传参考图失败：' + message(res.status, data, key))
+    const detail = prefix(provider) + '上传参考图失败：' + message(res.status, data, key)
+    if (res.status === 401 || res.status === 403) throw new ReferenceUploadAccessError(res.status, detail)
+    throw new Error(detail)
   }
   return fileName
 }

@@ -14,6 +14,7 @@ import { Route as CostumesRouteImport } from './routes/costumes'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as GuideRouteImport } from './routes/guide'
 import { Route as HistoryRouteImport } from './routes/history'
+import { Route as PerformanceRouteImport } from './routes/performance'
 import { Route as PortraitsRouteImport } from './routes/portraits'
 import { Route as PosesRouteImport } from './routes/poses'
 import { Route as SettingsRouteImport } from './routes/settings'
@@ -44,6 +45,11 @@ const HistoryRoute = HistoryRouteImport.update({
   path: '/history',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PerformanceRoute = PerformanceRouteImport.update({
+  id: '/performance',
+  path: '/performance',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PortraitsRoute = PortraitsRouteImport.update({
   id: '/portraits',
   path: '/portraits',
@@ -71,6 +77,7 @@ export interface FileRoutesByFullPath {
   '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
+  '/performance': typeof PerformanceRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/settings': typeof SettingsRoute
@@ -82,6 +89,7 @@ export interface FileRoutesByTo {
   '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
+  '/performance': typeof PerformanceRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/settings': typeof SettingsRoute
@@ -94,6 +102,7 @@ export interface FileRoutesById {
   '/gallery': typeof GalleryRoute
   '/guide': typeof GuideRoute
   '/history': typeof HistoryRoute
+  '/performance': typeof PerformanceRoute
   '/portraits': typeof PortraitsRoute
   '/poses': typeof PosesRoute
   '/settings': typeof SettingsRoute
@@ -107,6 +116,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/guide'
     | '/history'
+    | '/performance'
     | '/portraits'
     | '/poses'
     | '/settings'
@@ -118,6 +128,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/guide'
     | '/history'
+    | '/performance'
     | '/portraits'
     | '/poses'
     | '/settings'
@@ -129,6 +140,7 @@ export interface FileRouteTypes {
     | '/gallery'
     | '/guide'
     | '/history'
+    | '/performance'
     | '/portraits'
     | '/poses'
     | '/settings'
@@ -141,6 +153,7 @@ export interface RootRouteChildren {
   GalleryRoute: typeof GalleryRoute
   GuideRoute: typeof GuideRoute
   HistoryRoute: typeof HistoryRoute
+  PerformanceRoute: typeof PerformanceRoute
   PortraitsRoute: typeof PortraitsRoute
   PosesRoute: typeof PosesRoute
   SettingsRoute: typeof SettingsRoute
@@ -184,6 +197,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HistoryRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/performance': {
+      id: '/performance'
+      path: '/performance'
+      fullPath: '/performance'
+      preLoaderRoute: typeof PerformanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/portraits': {
       id: '/portraits'
       path: '/portraits'
@@ -221,6 +241,7 @@ const rootRouteChildren: RootRouteChildren = {
   GalleryRoute: GalleryRoute,
   GuideRoute: GuideRoute,
   HistoryRoute: HistoryRoute,
+  PerformanceRoute: PerformanceRoute,
   PortraitsRoute: PortraitsRoute,
   PosesRoute: PosesRoute,
   SettingsRoute: SettingsRoute,

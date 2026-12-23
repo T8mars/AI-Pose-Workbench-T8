@@ -175,7 +175,13 @@ async function testQueue(browser) {
     assert.equal(net.posts.length, 1)
     await getButton(page, '允许新提交').click()
     await until(async () => !(await disk(page, queueKey)).submissionPaused, 'new submissions allowed')
-    await until(async () => await getButton(p2, '只提交选中的 1 项').isEnabled(), 'second window resumes new submissions')
+    // Authorizing consumes that window's selection, even if preparation was paused.
+    // Reselect explicitly before racing two live approvals of the same item.
+    await a2box(page).check()
+    await a2box(p2).check()
+    for (const win of [page, p2]) {
+      await until(async () => await getButton(win, '只提交选中的 1 项').isEnabled(), 'window resumes new submissions')
+    }
     net.state.failA2 = true
     // Two live windows authorize the very same local item; double-click one of them.
     await Promise.all([page.evaluate(() => {

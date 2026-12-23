@@ -133,6 +133,14 @@ async function main() {
     const order = picker.getByRole('combobox', { name: '图库排序' })
     const category = picker.getByRole('combobox', { name: '筛选分类' })
     const cards = picker.locator('button[title][aria-pressed]')
+    // Derive allowed newest titles independently of gallery sort code; new
+    // catalog batches should never change what the older ID search asserts.
+    const maintained = require('../src/api/maintainedAssets.json')
+    const allowed = {
+      人像: maintained.portrait,
+      服装: maintained.costume.filter(x => !x.敏感 && !['内衣・睡衣','性感穿搭','性感汉服'].includes(x.分类)),
+      姿势: maintained.pose.filter(x => x.体系 === '全身单人・标准系'),
+    }
     const latest = []
     for (const [tab, keyword, expected] of [
       ['人像', 'T8-FACE-JP-001', /日系短波波/],
@@ -143,10 +151,14 @@ async function main() {
       await cards.first().waitFor()
       await order.click()
       const option = page.getByRole('option', { name: '最新', exact: true })
-      if (!(await option.count())) { await page.keyboard.press('Escape'); continue }
+      await option.waitFor()
       await option.click()
       await cards.first().waitFor()
-      if (expected) assert.match(await cards.first().getAttribute('title'), expected)
+      const newest = allowed[tab].map(x => x.catalogAddedOn).filter(Boolean).sort().at(-1)
+      const titles = allowed[tab].filter(x => x.catalogAddedOn === newest).map(x => x.标题 || x.服装名称 || x.姿势名称)
+      assert.ok(newest && titles.length)
+      const firstTitle = await cards.first().getAttribute('title')
+      assert.ok(titles.includes(firstTitle), tab + ' newest ' + newest + ': ' + firstTitle)
       if (tab === '人像') {
         await category.click()
         await page.getByRole('option', { name: '短发', exact: true }).click()
@@ -157,10 +169,11 @@ async function main() {
       }
       if (keyword) {
         await search.fill(keyword)
+        await picker.getByTitle(expected).first().waitFor()
         assert.match(await cards.first().getAttribute('title'), expected)
       }
       if (tab === '服装') {
-        await search.fill('梅酒红')
+        await search.fill('T8-SXY-LOCAL-001')
         await picker.getByText('没有找到匹配的素材', { exact: true }).waitFor()
         assert.equal(await cards.count(), 0)
       }
@@ -173,11 +186,11 @@ async function main() {
     assert.equal(await search.inputValue(), '')
     assert.match(await order.innerText(), /默认顺序/)
     await picker.getByRole('tab', { name: '服装' }).click()
-    assert.equal(await search.inputValue(), '梅酒红')
+    assert.equal(await search.inputValue(), 'T8-SXY-LOCAL-001')
     await picker.getByText('没有找到匹配的素材', { exact: true }).waitFor()
     console.log('图库：三类独立「最新」，可叠加分类，切页记住筛选，清除仅影响当前页，安全模式保留。')
     console.log('生成前检查：空参考图拦截；应用输入 GET、上传 POST、生成 POST 均为 0。')
-    await picker.getByRole('button', { name: '完成' }).click()
+    await picker.getByRole('button', { name: '完成', exact: true }).click()
 
     await page.goto(base + '/settings')
     const check = page.getByRole('button', { name: '检查配置（只读）' })

@@ -41,6 +41,7 @@ thumbs/depth/*.jpg
 
 /.desktop-build/
 /release/
+/release-local/
 
 
 # Credentials and local-only agent resources must not be staged.

@@ -1,3 +1,6 @@
+import { HairDesigner } from '@/components/studio/HairDesigner'
+import { replaceHairLayer } from '@/lib/hairDesign'
+import { DraftNotice } from '@/components/common/DraftNotice'
 import { PoseIdentityGuard } from '@/components/studio/PoseIdentityGuard'
 import { PhotoDirector, SlotLock } from '@/components/studio/PhotoDirector'
 import { ComfyTrialPanel } from '@/components/studio/ComfyTrialPanel'
@@ -59,7 +62,7 @@ import {
   UserRoundIcon,
   XIcon,
 } from 'lucide-react'
-import { type ChangeEvent, type DragEvent, useEffect, useMemo, useRef, useState } from 'react'
+import { type ChangeEvent, type DragEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { costumesQuery, isNsfwCostume, isNsfwPose, portraitsQuery, posesQuery } from '@/api/gallery'
 import { Field, Section } from '@/components/common/FormSection'
@@ -128,7 +131,7 @@ function StudioPage() {
   const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
     hydrated, activeTask, resumeGeneration, comfyProfileCanSubmit, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, customPoses, safeMode, poseDepthMode,
-    recipe,privacyReady,privacyMarks,setDraftPrivate,requestUnlockNsfw,
+    recipe,privacyReady,privacyMarks,setDraftPrivate,draftLocked,
     apiConfig,
     history,
     customPrompt,
@@ -229,8 +232,21 @@ function StudioPage() {
     : buildStudioRecipePrompt(recipe, apiConfig, activeWorkflowImages)
   const prompt = customPrompt ?? (fixedSerial && previewRecipe !== recipe ? buildStudioRecipePrompt(previewRecipe, apiConfig) : defaultPrompt)
   const withStyle = (text:string) => styleCardPrompt(text,apiConfig.stylePreset,apiConfig.styleCardNote,customPrompt!==null)
-  const outgoingPrompt = withStyle(prompt)
+  const hairPrompt = replaceHairLayer(prompt, previewRecipe, apiConfig)
+  const outgoingPrompt = withStyle(hairPrompt)
   const promptInput = useRef<HTMLTextAreaElement>(null)
+  const pendingInsertion = useRef<{text:string;caret:number} | null>(null)
+  // Apply the caret with the matching controlled value, before the user can
+  // move it again. A delayed animation frame can steal a subsequent edit.
+  useLayoutEffect(() => {
+    const pending = pendingInsertion.current
+    if (!pending) return
+    pendingInsertion.current = null
+    const input = promptInput.current
+    if (!input || input.value !== pending.text) return
+    input.focus()
+    input.setSelectionRange(pending.caret, pending.caret)
+  })
   function updateEditorText(text: string) {
     const anchor = validAnchor ?? currentReferenceAnchor
     setPromptAnchor(anchor ? { ...anchor, text } : undefined)
@@ -240,12 +256,9 @@ function StudioPage() {
     const input = promptInput.current
     const start = Math.min(input?.selectionStart ?? prompt.length, prompt.length)
     const end = Math.min(input?.selectionEnd ?? start, prompt.length)
-    const { text, caret } = insertReferenceToken(prompt, role, start, end)
-    updateEditorText(text)
-    requestAnimationFrame(() => {
-      promptInput.current?.focus()
-      promptInput.current?.setSelectionRange(caret, caret)
-    })
+    const insertion = insertReferenceToken(prompt, role, start, end)
+    pendingInsertion.current = insertion
+    updateEditorText(insertion.text)
   }
   const [promptAnchor, setPromptAnchor] = useState<(ReferenceAnchor & { text: string }) | undefined>()
   const [recoveryTaskId, setRecoveryTaskId] = useState('')
@@ -595,7 +608,7 @@ function StudioPage() {
         const needsBuiltin = poseSequence.some(row => row.pose.source !== 'upload')
         const builtin = needsBuiltin ? (await qc.ensureQueryData(posesQuery)).items : []
         const ordered = planExplicitPoseSequence(recipe, poseSequence, [...builtin, ...customPoses.items], safeMode)
-        const rows = ordered.map(next => ({ recipe: next, prompt: withStyle(customPrompt ?? buildStudioRecipePrompt(next, apiConfig)) }))
+        const rows = ordered.map(next => ({ recipe: next, prompt: withStyle(replaceHairLayer(customPrompt ?? buildStudioRecipePrompt(next, apiConfig), next, apiConfig)) }))
         for (const row of rows) {
           const issue = generationPreflight(apiConfig, row.recipe, row.prompt, 1).issue
           if (issue) { toast.error(t(issue)); return }
@@ -619,7 +632,7 @@ function StudioPage() {
         poses: poses.filter(item => !safeMode || !isNsfwPose(item)),
       }, recipe.pose?.useDepth ?? poseDepthMode)
       await seedanceBatch.drive({ serial: recipes.map(next => ({
-        recipe: next, prompt: withStyle(customPrompt ?? buildStudioRecipePrompt(next, apiConfig)),
+        recipe: next, prompt: withStyle(replaceHairLayer(customPrompt ?? buildStudioRecipePrompt(next, apiConfig), next, apiConfig)),
       })) })
     } catch (failure) {
       if (failure instanceof SerialPoolTooSmall) toast.error(t('{label}只有 {n} 个可替换项，请减少轮数或扩大换样范围。', { label: t(slotLabels[failure.slot]), n: failure.count }))
@@ -660,11 +673,7 @@ function StudioPage() {
     void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt:outgoingPrompt, hold } })
   }
 
-  if (!privacyReady || !hydrated) return <p role="status">{t('正在读取本地隐私标签…')}</p>
-  if (safeMode && currentPrivate) return <div className="rounded-xl border p-5" role="status">
-    <p>{t('这份草稿含私密内容，请先解锁当前会话。')}</p>
-    <Button type="button" size="sm" className="mt-3" onClick={()=>requestUnlockNsfw()}>{t('解锁当前会话')}</Button>
-  </div>
+  if (!privacyReady || !hydrated || draftLocked) return <DraftNotice />
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
@@ -683,7 +692,7 @@ function StudioPage() {
         {!blockedEdit && history.some(item => item.id === recipe.editBranch?.parentId) && <Button asChild size="sm" variant="outline"><Link to="/history" search={{ focus: recipe.editBranch.parentId }}>{t('查看原成片')}</Link></Button>}
       </div>}
       {canUndoHistoryDraft && <div className="mb-3 flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm">
-        <span>{recipe.editBranch ? t('可返回创建分支前的草稿') : t('当前草稿已从历史恢复')}</span>
+        <span>{recipe.editBranch ? t('可返回创建分支前的草稿') : t('已保留上一份草稿')}</span>
         <Button type="button" variant="outline" size="sm" onClick={() => {
           if (window.confirm(t('撤销将恢复之前的草稿。当前草稿的改动将被替换，是否继续？'))) void undoHistoryDraft()
             .then(() => toast.success(t('已撤销配方恢复')))
@@ -1333,6 +1342,9 @@ function StudioPage() {
               </Select>
             </Field>
 
+            <HairDesigner disabled={batchControlsDisabled} serial={serial} privateDraft={currentPrivate}
+              referenceIssue={anglePlan.contract.issue || undefined} />
+
             {activeProvider === 'comfyui' && (
               <>
                 {!parsedComfyNodes.valid && (
@@ -1785,7 +1797,7 @@ function StudioPage() {
                   variant="outline"
                   size="sm"
                   onClick={() => {
-                    void navigator.clipboard.writeText(prompt).then(() => toast.success(t('已复制')))
+                    void navigator.clipboard.writeText(outgoingPrompt).then(() => toast.success(t('已复制')))
                       .catch(() => toast.error(t('无法复制，请手动选中提示词后复制。')))
                   }}
                 >
@@ -1800,10 +1812,14 @@ function StudioPage() {
                 <span>{t('已套用风格卡 · {style}',{style:t(STYLE_PRESETS[apiConfig.stylePreset]?.label || apiConfig.stylePreset)})}</span>
                 <Button type="button" variant="ghost" size="sm" onClick={()=>updateApiConfig({styleCardNote:undefined})}>{t('移除风格卡层')}</Button>
               </div>
-              {outgoingPrompt!==prompt && <details><summary className="cursor-pointer">{t('预览风格补充')}</summary>
-                <p className="whitespace-pre-wrap break-words">{outgoingPrompt.slice(prompt.length).trim()}</p>
+              {outgoingPrompt!==hairPrompt && <details><summary className="cursor-pointer">{t('预览风格补充')}</summary>
+                <p className="whitespace-pre-wrap break-words">{outgoingPrompt.slice(hairPrompt.length).trim()}</p>
               </details>}
             </div>}
+            {hairPrompt !== prompt && <details className="rounded-lg border bg-background p-2 text-xs">
+              <summary className="cursor-pointer">{t('预览实际提示词（已应用发型）')}</summary>
+              <p className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{outgoingPrompt}</p>
+            </details>}
             <ReferenceRoleEditor config={apiConfig} recipe={previewRecipe} prompt={outgoingPrompt} insert={insertReferenceRole} />
             <Textarea
               ref={promptInput}

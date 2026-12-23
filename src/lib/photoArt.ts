@@ -1,3 +1,4 @@
+import { replaceHairLayer } from './hairDesign'
 import { buildStudioRecipePrompt } from '@/services/aiGenerator'
 import type { ApiConfig, RecipeState } from '@/types/gallery'
 import { characterAngleContract } from './characterAngles'
@@ -421,6 +422,7 @@ function previousDirections(source: string, values: Values, generated: Set<strin
   }).join('\n')
 }
 
+
 export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig, customPrompt: string | null,
   index: number, total: number, seed: number, groupSeed = seed): { prompt: string; description: string; warnings: string[] } {
   const warnings: string[] = []
@@ -458,7 +460,7 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
     if (active && recipe.editBranch) warnings.push('当前为编辑分支，沿用原有编辑指令，不叠加写真导演。')
     const prompt = note && base.includes(note) ? base :
       styleCardPrompt(base, preset, config.styleCardNote, customPrompt !== null && !base.includes(inherited.prompt))
-    return { prompt, description: '沿用工作台', warnings }
+    return { prompt:replaceHairLayer(prompt,recipe,config), description: '沿用工作台', warnings }
   }
 
   if (faceless && values.expression) {
@@ -553,5 +555,6 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   if (card && !base.includes(card) && !notes.includes(card) && !instructions.some(line => line.includes(card))) lines.push('风格卡：' + card)
   const summary = [...ART_KEYS.map(key => labels[key]), action].filter(Boolean).join(' · ') || (art.series ? '系列一致' : '导演补充')
   const description = REFERENCE_ROLES.reduce((s, role) => s.replaceAll(referenceRoleToken(role), REFERENCE_ROLE_LABELS[role] + '参考图'), summary)
-  return { prompt: [base, ...lines.map(line => '• ' + line)].filter(Boolean).join('\n'), description, warnings: [...new Set(warnings)] }
+  const prompt=[base, ...lines.map(line => '• ' + line)].filter(Boolean).join('\n')
+  return { prompt:replaceHairLayer(prompt,recipe,config), description, warnings: [...new Set(warnings)] }
 }

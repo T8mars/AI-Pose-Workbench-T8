@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
+import { createHealthMonitor } from './health.mjs'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
 import { runStartupUpdate } from './update.mjs'
@@ -74,7 +75,7 @@ async function openWorkbench() {
     callback({ requestHeaders: headers })
   })
 
-  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/gallery', '/settings', '/setup.html'])
+  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/gallery', '/settings', '/performance', '/setup.html'])
   const isLocal = (url) => {
     if (!URL.canParse(url)) return false
     const target = new URL(url)
@@ -178,7 +179,9 @@ async function openWorkbench() {
     return await gallery.importBackup(picked.filePaths[0], parent.filePaths[0])
   }, true)
   window.once('ready-to-show', () => window.show())
-  await window.loadURL(origin + (gallery.mode === 'setup' ? '/setup.html' : '/studio'))
+  const start = createHealthMonitor({ app, window, dialog, ipcMain, origin, isLocal,
+    initialPath:gallery.mode === 'setup' ? '/setup.html' : '/studio' })
+  if (!await start()) return
   if (app.isPackaged && process.platform === 'win32' && process.arch === 'x64') void checkAtStartup(window, createRestartReservation({
     ipc: ipcMain, contents, isWorkbenchPage: url => isLocal(url) && new URL(url).pathname !== '/setup.html',
   }))

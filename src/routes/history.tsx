@@ -1,4 +1,5 @@
 import { TrialResultReview } from '@/components/studio/ComfyTrialPanel'
+import { HistoryThumbnail } from '@/components/common/HistoryThumbnail'
 import { ExportWorkPackButton, ImportWorkPackButton } from '@/components/history/WorkPackDialogs'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowUpRightIcon, Columns2Icon, DownloadIcon, Grid2X2Icon, HistoryIcon, ScanSearchIcon, SearchIcon, SendIcon, Trash2Icon } from 'lucide-react'
@@ -146,7 +147,7 @@ function HistoryPage() {
                 <button type="button" aria-label={t('查看生成记录：{name}', { name: item.recipeSummary })}
                   className="block aspect-[4/5] w-full cursor-zoom-in bg-muted focus-visible:outline-2 focus-visible:outline-ring"
                   onClick={() => setDetails(historyRowKey(item))}>
-                  <img src={item.imageUrl} alt={item.recipeSummary} loading="lazy" className="size-full object-contain" />
+                  <HistoryThumbnail src={item.imageUrl} alt={item.recipeSummary} className="size-full object-contain" />
                 </button>
                 <div className="space-y-1.5 p-2.5">
                   <p className="truncate text-sm font-medium" title={item.recipeSummary}>{item.recipeSummary}</p>
@@ -344,7 +345,7 @@ function HistoryDetails({ item, close, reuse }: { item: GenerationHistoryItem; c
                   setDestination(destinations.includes(image.id as Destination) ? image.id as Destination : 'extra')
                 }}
                 className={`w-20 shrink-0 rounded-lg border p-1 text-left ${image.id === selected.id ? 'border-foreground bg-muted' : 'hover:bg-muted'}`}>
-                <img src={image.url} alt="" className="aspect-square w-full rounded bg-muted object-contain" />
+                <HistoryThumbnail src={image.url} alt="" className="aspect-square w-full rounded bg-muted object-contain" />
                 <span className="mt-1 block truncate text-[11px]">{image.label}</span>
               </button>
             ))}

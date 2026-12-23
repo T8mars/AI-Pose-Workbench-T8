@@ -7,22 +7,30 @@ import { costumesQuery, portraitsQuery, posesQuery } from '@/api/gallery'
 import { poseThumbPath, referenceImageUrl } from '@/lib/recipeImages'
 import { workflowIdentity } from '@/lib/comfyWorkflowParameters'
 import { Button } from '@/components/ui/button'
-import { buildRecipePrompt } from '@/services/aiGenerator'
+import { buildStudioRecipePrompt } from '@/services/aiGenerator'
+import { DraftNotice } from '@/components/common/DraftNotice'
+import { replaceHairLayer } from '@/lib/hairDesign'
+import { styleCardPrompt } from '@/lib/stylePresets'
+import { renderReferencePrompt, referenceRoleError } from '@/lib/referenceRoles'
+import { characterAnglePlan } from '@/lib/characterAngles'
 import { useStudio } from '@/store/studioStore'
 import { costumeName, portraitStyle, portraitTitle, poseName, t } from '@/i18n'
 
 export function RecipeDock() {
   const { pathname } = useLocation()
-  const { recipe, apiConfig, isGenerating, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe } = useStudio()
+  const { recipe, apiConfig, customPrompt, hydrated, privacyReady, draftLocked, isGenerating, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe } = useStudio()
   const qc = useQueryClient()
   const extraCount = (recipe.extraImages || []).length
-  const workflowImages = apiConfig.activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson) ? Object.values(recipe.workflowImages || {}) : []
+  const workflowImages = apiConfig.activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson)
+    ? Object.entries(recipe.workflowImages || {}) : []
   const count = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length + extraCount + workflowImages.length
 
   // 在合成台、设置页、指南页隐藏底部悬浮栏，避免与页面内组件重复
   if (pathname.startsWith('/studio') || pathname.startsWith('/settings') || pathname.startsWith('/guide')) {
     return null
   }
+
+  if (!hydrated || !privacyReady || draftLocked) return <DraftNotice />
 
   const handleRandom = async () => {
     const [posesRes, costumes, portraits] = await Promise.all([
@@ -38,7 +46,15 @@ export function RecipeDock() {
   }
 
   const handleCopyPrompt = async () => {
-    const text = buildRecipePrompt(recipe, apiConfig.stylePreset, workflowImages)
+    const comfy = apiConfig.activeProvider === 'comfyui'
+    const omit = comfy && apiConfig.comfyuiParams.inputMode === 't2i'
+    const reserved = comfy ? characterAnglePlan(apiConfig,recipe,window.location.origin).contract.reserved : []
+    const visible = workflowImages.filter(([id])=>!reserved.includes(id)).map(([,image])=>image)
+    const raw = customPrompt ?? (recipe.editBranch || omit ? '' : buildStudioRecipePrompt(recipe, apiConfig, visible))
+    const outgoing = styleCardPrompt(replaceHairLayer(raw, recipe, apiConfig), apiConfig.stylePreset, apiConfig.styleCardNote, customPrompt!==null)
+    if (!outgoing.trim()) { toast.info(t('没有可复制的提示词。')); return }
+    const { text, problems } = renderReferencePrompt(apiConfig, recipe, outgoing)
+    if (problems.length) { toast.error(referenceRoleError(problems[0])); return }
     try { await navigator.clipboard.writeText(text); toast.success(t('已复制提示词')) }
     catch { toast.error(t('无法复制，请手动选中提示词后复制。')) }
   }

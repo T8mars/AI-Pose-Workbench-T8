@@ -13,7 +13,7 @@ import {
   RotateCcwIcon,
   SearchIcon,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
 import { costumesQuery, isNsfwCostume, isNsfwCostumeCategory } from '@/api/gallery'
 import { CatalogOrder } from '@/components/common/CatalogOrder'
@@ -248,7 +248,8 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
   const [fullView, setFullView] = useState<CostumeItem | null>(null)
   const picking = useRef(0)
   const safe = useRef(safeMode)
-  safe.current = safeMode
+  useLayoutEffect(() => { safe.current = safeMode; if (safeMode) picking.current++ }, [safeMode])
+  useEffect(() => () => { picking.current++ }, [])
   useEffect(() => {
     if (viewedItem?.source !== 'fan') return
     let current = true

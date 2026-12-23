@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { zipSync } from 'fflate'
 import { exportWorkPack, inspectWorkPack, localWorkImage, parseWorkManifest, safeWorkPrompt } from '../src/lib/workPack'
 import { readWorkPackZip } from '../src/lib/workPackZip'
-import { workImageSize } from '../src/lib/workPackRaster'
+import { previewImageSize, workImageSize } from '../src/lib/workPackRaster'
 import type { GenerationHistoryItem } from '../src/types/gallery'
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/X2sAAAAASUVORK5CYII='
@@ -48,6 +48,13 @@ test('package parsing rejects unsupported archive layout, invalid checksums, met
   await assert.rejects(inspectWorkPack(withManifest({ restricted: true }), true, raster, encode), /安全模式/)
   await assert.rejects(inspectWorkPack(withManifest({ output: { ...manifest.output, sha256: '0'.repeat(64) } }), true, raster, encode), /校验失败/)
   await assert.rejects(exportWorkPack(result, { selected: ['extra:1'], safeMode: true }, { raster, read: async () => new Blob([file]) }), /外部链接/)
+})
+
+test('preview dimensions are advisory only; GIF remains disallowed in work packs', async () => {
+  const gif = new Blob([Uint8Array.from([71,73,70,56,57,97,0,4,0,2])])
+  assert.deepEqual(await previewImageSize(gif), { width:1024, height:512 })
+  await assert.rejects(workImageSize(gif), /有效 PNG/)
+  await assert.rejects(previewImageSize(gif.slice(0,7)))
 })
 
 test('resource filter accepts local raster URLs only and retains plain optional text', async () => {

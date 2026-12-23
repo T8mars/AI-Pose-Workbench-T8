@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 from playwright.sync_api import sync_playwright
+from browser_fixture import load_fixture_script
 
 ROOT = Path(__file__).resolve().parents[1]
 BROWSER = os.environ.get("BROWSER_EXECUTABLE", "C:/Program Files/Google/Chrome/Application/chrome.exe")
@@ -80,7 +81,7 @@ def verify(browser, assets):
                if r.request.url == "http://127.0.0.1/demo" else r.abort())
     page.goto("http://127.0.0.1/demo")
     page.add_style_tag(content=assets["css"])
-    page.add_script_tag(content=assets["js"])
+    load_fixture_script(page, assets["js"])
     button = lambda name: page.get_by_role("button", name=name, exact=True)
     dialog = page.get_by_role("dialog")
     button("从图库选择").click()

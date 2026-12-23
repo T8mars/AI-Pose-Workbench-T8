@@ -4,8 +4,8 @@ const { spawn } = require('node:child_process')
 const { setTimeout: sleep } = require('node:timers/promises')
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE)
 const net = require('node:net')
-const phase = process.argv[2]
-const dist = process.argv[3]
+const phase = process.argv[2] || 'MODIFIED'
+const dist = process.argv[3] || 'dist'
 const availablePort=()=>new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{ const p=s.address().port; s.close(()=>resolve(p)) })})
 const resultUrl = 'https://rh-images.xiaoyaoyou.com/fixture/output/result.png'
 const status = async (page, value) => page.getByText('已完成 '+value, {exact:true}).waitFor({timeout:24000})
@@ -26,6 +26,7 @@ async function fixture(browser,base,{mode='ok', region='cn', full=false}={}) {
   const page=await context.newPage()
   page.setDefaultTimeout(18000)
   await context.route('https://**/*',r=>r.abort())
+  await context.route(base+'/data/**',r=>r.fulfill({json:[]}))
   await context.route(base+'/fixture',r=>r.fulfill({contentType:'text/html',body:'<title>Loop fixture</title>'}))
   await context.addInitScript(({region,full})=>{
     if(!location.origin.startsWith('http://127.0.0.1:'))return
@@ -33,7 +34,7 @@ async function fixture(browser,base,{mode='ok', region='cn', full=false}={}) {
       activeProvider:region==='cn'?'runninghub-cn':'runninghub-global',
       providers:{'runninghub-cn':{apiKey:'test-cn'},'runninghub-global':{apiKey:'test-ai'}}
     }))
-    if(full) localStorage.setItem('pose_atlas_safe_mode_v1','false')
+    if(full) sessionStorage.setItem('t8_privacy_unlock_session_v1','unlocked')
   },{region,full})
   await page.goto(base+'/fixture')
   const png=Buffer.from(await page.evaluate(()=>{const c=document.createElement('canvas');c.width=c.height=48
@@ -72,15 +73,6 @@ async function fixture(browser,base,{mode='ok', region='cn', full=false}={}) {
   await page.goto(base+'/studio')
   return {page,state,close:()=>context.close()}
 }
-async function start(page,{everySlot=false}={}) {
-  await page.getByRole('switch',{name:'循环生成（单并发）'}).click()
-  if(everySlot){
-    const group=page.getByRole('group',{name:'每轮换样'})
-    await group.getByRole('checkbox',{name:/人像/}).check()
-    await group.getByRole('checkbox',{name:/服装/}).check()
-  }
-  await page.getByRole('button',{name:'开始循环 · 3 轮',exact:true}).click()
-}
 async function waitFor(test,message){
   for(let i=0;i<120;i++){if(test()) return;await sleep(150)}
   throw new Error(message)
@@ -104,7 +96,7 @@ async function main(){
     console.log(JSON.stringify({phase,explicitPoseMode:false,submissions:0}))
     return
    }
-   for (const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-STARTER-UTILITY-001']]){
+   for (const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-OUTFIT-R2-898']]){
      const result=await choose(page,slot,id)
      await result.dialog.getByRole('button',{name:'完成',exact:true}).click()
    }

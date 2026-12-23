@@ -1,4 +1,4 @@
-import { GenerationResultUnavailable } from '@/lib/generationFailure'
+import { GenerationResultUnavailable, ReferenceUploadAccessError } from '@/lib/generationFailure'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
 import { referenceDeliveryIssue, referencePromptForRequest } from '@/lib/referenceRoles'
 import { referenceImageUrl } from '@/lib/recipeImages'
@@ -165,11 +165,15 @@ async function resolveReference(source: string, maxBytes: number, apiKey: string
   const data = await seedanceJson(response)
   if (response.status === 403 && data.error?.message === 'Target origin not allowed') {
     const local = /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/i.test(globalThis.location?.hostname ?? '')
-    throw new Error(local
+    throw new ReferenceUploadAccessError(403, local
       ? '当前本地代理未启用 www.zzai.app。请退出并重开「AI 姿势图库」启动器（开发环境请重启 Vite），然后刷新重试。'
       : '当前部署的上传代理未启用 www.zzai.app。请更新部署后刷新重试。')
   }
-  if (!response.ok) throw new Error(`参考图上传失败：${httpError(response, data)}`)
+  if (!response.ok) {
+    const message = `参考图上传失败：${httpError(response, data)}`
+    if (response.status === 401 || response.status === 403) throw new ReferenceUploadAccessError(response.status, message)
+    throw new Error(message)
+  }
   if (!data.url || !/^https?:\/\//i.test(data.url)) throw new Error('上传代理未返回图片地址。请确认页面通过带 /api/proxy 的图库服务打开。')
   return data.url
 }
@@ -289,6 +293,7 @@ export async function prepareSeedanceGeneration(params: SeedanceGenerationParams
     }
     catch (error) {
       signal?.throwIfAborted()
+      if (error instanceof ReferenceUploadAccessError) throw error
       throw new Error(`[真真 AI] ${label}处理失败：${error instanceof Error ? error.message : '无法读取参考图'}`)
     }
   }

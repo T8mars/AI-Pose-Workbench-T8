@@ -51,7 +51,13 @@ export function Pose3DEntry({initial,label}:{initial?:PoseItem|null;label?:strin
 function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;leave:()=>void;use:(x:PoseItem)=>void|false}){
  const dialog=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null),file=useRef<HTMLInputElement>(null)
  const safeButton=useRef<HTMLButtonElement>(null),priorFocus=useRef<HTMLElement|null>(null)
- const rig=useRef<Rig|null>(null),engine=useRef<Engine|null>(null),model=useRef<Blob|null>(null)
+ const rig=useRef<Rig|null>(null),model=useRef<Blob|null>(null)
+ const [surface,setSurface]=useState<{rig:Rig;engine:Engine}|null>(null)
+ // The mutable scene stays outside React. Publish only panel data on a scene
+ // change; typing a title or selecting an output must not copy the whole rig.
+ const [panel,setPanel]=useState<{
+  state:Pick<ScenePose,'source'|'stage'|'locks'|'support'>|null;back:boolean;forward:boolean;external:boolean
+ }>({state:null,back:false,forward:false,external:false})
  const history=useRef<{back:ScenePose[];forward:ScenePose[]}>({back:[],forward:[]})
  const [version,refresh]=useState(0),[source,setSource]=useState('正在打开 3D 场景…'),[keys,setKeys]=useState<string[]>([])
  const [caps,setCaps]=useState(NO_CAPS),[detail,setDetail]=useState('')
@@ -66,8 +72,13 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  const [projectReview,setProjectReview]=useState<ReviewedProject|null>(null)
  const dirty=useRef(false),active=useRef(true),lost=useRef(false),selectedJoint=useRef('')
  useBlocker({shouldBlockFn:()=>{if(!dirty.current)return false;say('有尚未保存的修改。请先保存，或关闭摆姿台并选择放弃修改。');return true},enableBeforeUnload:false})
- const bump=()=>{refresh(i=>i+1);setPreview(null)}
- const record=(s:ScenePose)=>{const h=history.current;h.back.push(s);if(h.back.length>36)h.back.shift();h.forward=[];dirty.current=true;bump()}
+ const bump=(scene=rig.current?.pose())=>{
+  const {back,forward}=history.current
+  const state=scene?{source:scene.source,stage:scene.stage,locks:scene.locks,support:scene.support}:null
+  setPanel({state,back:back.length>0,forward:forward.length>0,external:!!model.current})
+  refresh(i=>i+1);setPreview(null)
+ }
+ const record=(s:ScenePose,now:ScenePose)=>{const h=history.current;h.back.push(s);if(h.back.length>36)h.back.shift();h.forward=[];dirty.current=true;bump(now)}
  function hist(redo=false){
   const r=rig.current;if(!r||!ready||busy||pending)return
   const h=history.current,from=redo?h.forward:h.back,to=redo?h.back:h.forward
@@ -78,7 +89,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  function edit(f:(r:Rig)=>void){
   const r=rig.current;if(!r||!ready||busy||pending)return
   const before=r.pose()
-  try{f(r);if(JSON.stringify(before)!==JSON.stringify(r.pose()))record(before)}catch(e){say('操作未完成：'+why(e))}
+  try{f(r);const now=r.pose();if(JSON.stringify(before)!==JSON.stringify(now))record(before,now)}catch(e){say('操作未完成：'+why(e))}
  }
  async function loadModel(r:Rig,blob:Blob|null,id='builtin',s?:ScenePose,obsolete=()=>!active.current,project?:NonNullable<PoseProject['editor']>){
   const result=await r.load(blob?await blob.arrayBuffer():null,id,s,project?.model.sha256,project?.controls.joint)
@@ -101,18 +112,19 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   window.addEventListener('beforeunload',unload)
   // Public modules must stay native imports in both Vite dev and packaged builds.
   void (async()=>{try{const nativeUrl=new URL(moduleUrl,window.location.href).href
-   const lib:Engine=await import(/* @vite-ignore */ nativeUrl);if(stale)return;engine.current=lib
+   const lib:Engine=await import(/* @vite-ignore */ nativeUrl);if(stale)return
    const r=await lib.createRig(canvas.current!,(k,v)=>{
     if(stale)return
-    if(k==='begin'&&rig.current)record(rig.current.pose())
+    if(k==='begin'&&rig.current){const before=rig.current.pose();record(before,before)}
     if(k==='select'){
      if(selectedJoint.current!==v)dirty.current=true
      selectedJoint.current=v;setPart(v);setGroup(g=>inGroup(v,g)?g:'全部')
     }
     if(k==='status'||k==='lost')say(v)
-    if(k==='lost'){lost.current=true;setReady(false);setSource('图形环境已中断');setPreview(null)}
+    if(k==='lost'){lost.current=true;setSurface(null);setReady(false);setSource('图形环境已中断');setPreview(null)}
    })
    if(stale){r.dispose();return}rig.current=r
+   if(!lost.current)setSurface({rig:r,engine:lib})
    const item=first.current,id=item?.pose3dSceneId
    if(id){
     // An existing picture is never silently replaced by the default mannequin on a failed read.
@@ -264,7 +276,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
    toast.success(action==='use'?'已替换姿势参考，未提交生成':action==='five'?'五张参考已保存到自定义姿势':'已保存到自定义姿势');leave()
   }catch(e){if(active.current)say('未保存：'+why(e))}finally{if(active.current)setBusy(false)}
  }
- const r=rig.current,st=ready&&r?r.pose():null,side=part.endsWith('_l')?'l':'r'
+ const r=surface?.rig??null,engine=surface?.engine,st=ready?panel.state:null,side=part.endsWith('_l')?'l':'r'
  const select=(n:string)=>{setPreview(null);r?.select(n);setPart(n)}
  function changeMode(next:'pose'|'camera'){
   if(next!==mode)dirty.current=true
@@ -274,9 +286,9 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  const selOutput=(o:Output)=>{if(o!==output){setOutput(o);dirty.current=true}}
  const setFrame=(frame:PoseFrameId)=>{setOutputSettings(previous=>({...previous,frame}));setPreview(null);dirty.current=true}
  const setFit=(fit:boolean)=>{setOutputSettings(previous=>({...previous,fit}));setPreview(null);dirty.current=true}
- const currentFrame=engine.current?.poseFrames.find(frame=>frame.id===outputSettings.frame)
+ const currentFrame=engine?.poseFrames.find(frame=>frame.id===outputSettings.frame)
  const previewUrl=preview?.images[output]
- const label=(n:string)=>n==='Root'?'整体根（Root）':engine.current?.label(n)||n
+ const label=(n:string)=>n==='Root'?'整体根（Root）':engine?.label(n)||n
  const btn=(title:string,f:()=>void,selected?:boolean)=><button key={title} type="button" onClick={f} aria-pressed={selected} className={selected?'on':''}>{title}</button>
  const nudge=(i:number,fine=small)=>edit(x=>{const a=(fine ? .005 : .03)*([1,3,5].includes(i)?-1:1);x.move(part,i<2?a:0,i===2||i===3?a:0,i>=4?a:0)})
  function dismissProjectReview(){
@@ -307,7 +319,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   if(i>=0){e.preventDefault();e.stopPropagation();nudge(i,small||e.shiftKey)}
  }
  const activeGroups=groups.filter(g=>keys.some(n=>inGroup(n,g)))
- const presets=!model.current&&caps.calibrated?(engine.current?.posePresets??[]).filter(p=>p.group!=='基础'):[]
+ const presets=!panel.external&&caps.calibrated?(engine?.posePresets??[]).filter(p=>p.group!=='基础'):[]
  const categories=[...new Set(presets.map(p=>p.group))]
  const q=presetSearch.trim().toLowerCase()
  const visiblePresets=presets.filter(p=>(presetGroup==='全部'||p.group===presetGroup)&&(!q||[p.name,p.tags,p.group].join(' ').toLowerCase().includes(q)))
@@ -328,11 +340,11 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  {!preview&&<span id="p3d-hint" className="p3d-hint">{!ready?'场景未就绪':mode==='camera'?'拖动旋转镜头，滚轮缩放；采用视角才改变输出':dragTool==='rotate'?'旋转「'+label(part)+'」：'+(dragAxis==='free'?'横拖左右转，竖拖前后转':dragAxis==='x'?'上下拖动绕 X 轴转动':'左右拖动绕 '+dragAxis.toUpperCase()+' 轴转动')+'；按住 Shift 精调。':'左键拖彩点移动；右键拖动旋转关节。方向键移动，PgUp / PgDn 前后，Shift 精调。'}</span>}</div>
  <aside><label>姿势名称<input value={name} maxLength={70} disabled={busy||!ready} onChange={e=>{setName(e.target.value);dirty.current=true}}/></label>
  <div className="p3d-row"><input hidden type="file" accept=".glb,.vrm,model/gltf-binary" ref={file} onChange={e=>chooseFile(e.target.files?.[0])}/>
- <button type="button" disabled={busy||!r||lost.current} onClick={()=>file.current?.click()}>导入 GLB</button>
- <button type="button" disabled={busy||!r||lost.current||(ready&&!model.current&&!initial?.pose3dSceneId)} onClick={()=>requestAction({type:'builtin'})}>{!ready&&!busy?'新建内置场景':'使用内置人体'}</button></div>
+ <button type="button" disabled={busy||!r} onClick={()=>file.current?.click()}>导入 GLB</button>
+ <button type="button" disabled={busy||!r||(ready&&!panel.external&&!initial?.pose3dSceneId)} onClick={()=>requestAction({type:'builtin'})}>{!ready&&!busy?'新建内置场景':'使用内置人体'}</button></div>
  <small>支持自包含 GLB / VRM，最大 48 MiB。只有已识别且具有有效蒙皮的人形骨架可摆姿；不会给静态网格自动绑骨。</small>
  {detail&&<p className="p3d-detail">{detail}</p>}
- <Pose3DProjectPanel key={st?.source??'unready'} busy={busy} enabled={ready} importEnabled={!!r&&!lost.current} external={!!model.current}
+ <Pose3DProjectPanel key={st?.source??'unready'} busy={busy} enabled={ready} importEnabled={!!r} external={panel.external}
   review={projectReview?.archive??null} canLocate={!!projectReview?.needsModel} onChoose={f=>void inspectProject(f)} onExport={include=>void saveProject(include)}
   onOpen={()=>{if(projectReview&&!projectReview.needsModel)requestAction({type:'project',review:projectReview})}}
   onLocate={f=>void locateProjectModel(f)} onDismiss={dismissProjectReview}/>
@@ -341,7 +353,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  {canPose&&btn('摆姿',()=>changeMode('pose'),mode==='pose')}
  {btn('观察镜头',()=>changeMode('camera'),mode==='camera')}</div>
  <div className="p3d-row">{views.map(v=>btn(v,()=>{r?.view(v);setPreview(null)}))}</div>{btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
- {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine.current?.supportPresets??[]}/>}
+ {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine?.supportPresets??[]}/>}
  {canPose&&<><fieldset disabled={!ready||busy}><legend>姿势预设</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
  {presets.length>0&&<div className="p3d-presets">
   <div><label>分类<select aria-label="预设分类" value={presetGroup} onChange={e=>setPresetGroup(e.target.value)}>{['全部',...categories].map(n=><option key={n}>{n}</option>)}</select></label>
@@ -370,10 +382,10 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  {/^(lowerarm|calf)_/.test(part)&&<div className="p3d-row">{['向内弯','向外弯'].map((n,i)=>btn(n,()=>edit(x=>x.move(part,(part.endsWith('_l')?1:-1)*(i?1:-1)*.08,0,0))))}</div>}
  {part.startsWith('foot_')&&<div className="p3d-row">{btn('落到地面',()=>edit(x=>x.place(part,false)))}{Boolean(st?.stage)&&btn('踩到踏台',()=>edit(x=>x.place(part,true)))}{['off','sole','heel','forefoot'].map((n,i)=>(n!=='forefoot'||keys.includes('ball_'+side))&&btn(['解锁','锁定脚底','锁定脚跟','锁定前掌'][i],()=>edit(x=>x.lock(part,n)),(st?.locks?.[part]?.kind||'off')===n))}</div>}
  <div className="p3d-row">{caps.calibrated&&btn('全身镜像',()=>edit(x=>x.mirror(part,true)))}{btn(st?.stage?'移除踏台':'添加踏台',()=>edit(x=>x.stageSet(st?.stage?0:.3)))}</div></fieldset></>}
- <div className="p3d-row" data-version={version}><button disabled={busy||!ready||!history.current.back.length} onClick={()=>hist()}>撤销</button><button disabled={busy||!ready||!history.current.forward.length} onClick={()=>hist(true)}>重做</button></div>
+ <div className="p3d-row" data-version={version}><button disabled={busy||!ready||!panel.back} onClick={()=>hist()}>撤销</button><button disabled={busy||!ready||!panel.forward} onClick={()=>hist(true)}>重做</button></div>
  <fieldset disabled={busy||!ready}><legend>输出参考</legend>
  <label>输出画幅 <select aria-label="输出画幅" value={outputSettings.frame} onChange={e=>setFrame(e.target.value as PoseFrameId)}>
- {(engine.current?.poseFrames??[]).map(frame=><option key={frame.id} value={frame.id}>{frame.id} · {frame.width} × {frame.height}</option>)}
+ {(engine?.poseFrames??[]).map(frame=><option key={frame.id} value={frame.id}>{frame.id} · {frame.width} × {frame.height}</option>)}
  </select></label>
  <label><input type="checkbox" checked={outputSettings.fit} onChange={e=>setFit(e.target.checked)}/> 自动保全身</label>
  <div className="p3d-row" role="group" aria-label="选中的输出通道">{btn('灰模',()=>selOutput('model'),output==='model')}{btn('深度图',()=>selOutput('depth'),output==='depth')}{canPose&&btn('骨架图',()=>selOutput('skeleton'),output==='skeleton')}</div>

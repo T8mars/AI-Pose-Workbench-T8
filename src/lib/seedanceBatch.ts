@@ -10,7 +10,7 @@ import { outputIsPrivate, type PrivacyMarks } from './manualPrivacy'
 export const BATCH_COUNTS = [1, 2, 4, 8] as const
 export const PHOTO_BATCH_LIMIT = 800
 export interface PhotoBatchPlan {
-  rows: Array<{ recipe: RecipeState; prompt: string; label: string }>
+  rows: Array<{ recipe: RecipeState; prompt: string; label: string; hair?: GenerationSnapshot['settings']['hair'] }>
   serial: boolean
   hold: boolean
   title: string
@@ -37,6 +37,7 @@ export interface BatchItem {
   resultId?: string
   error?: string
   failure?: BatchFailureKind
+  uploadAccess?: 401 | 403
   runningHubRejection?: RunningHubSubmitDiagnostic
   milestones?: TaskMilestones
   variant?: { snapshot: GenerationSnapshot; summary: string }
@@ -79,7 +80,7 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
   const extras = new Map<RecipeState['extraImages'], RecipeState['extraImages']>()
   const items: BatchItem[] = []
   let first: BatchItem['variant']
-  for (const { recipe, prompt, label } of plan.rows) {
+  for (const { recipe, prompt, label, hair } of plan.rows) {
     const { portrait, characterAngles, costume, pose, extraImages } = recipe
     const saved = await capture({
       ...recipe, workflowImages: {}, workflowImagesIdentity: undefined,
@@ -95,7 +96,7 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
     if (!poses.has(pose)) poses.set(pose, saved.recipe.pose)
     if (!extras.has(extraImages)) extras.set(extraImages, saved.recipe.extraImages)
     const snapshot: GenerationSnapshot = {
-      ...saved, settings: first?.snapshot.settings ?? saved.settings, models: first?.snapshot.models ?? saved.models,
+      ...saved, settings: hair ? {...saved.settings,hair} : first?.snapshot.settings ?? saved.settings, models: first?.snapshot.models ?? saved.models,
       recipe: { ...saved.recipe, portrait: portraits.get(portrait) ?? null, characterAngles: angles.get(characterAngles),
         costume: costumes.get(costume) ?? null,
         pose: poses.get(pose) ?? null, extraImages: extras.get(extraImages) },
@@ -140,7 +141,8 @@ export function appendBatch(stored: SeedanceQueue, batch: SeedanceBatch, hold: b
 }
 
 export type StoredSeedanceQueue = SeedanceQueue | SeedanceBatch
-const withoutMilestones = ({milestones:_milestones,...item}:BatchItem) => item
+// A previous upload rejection belongs to that attempt, not the recipe.
+const withoutAttemptDetails = ({milestones:_milestones, uploadAccess:_access, ...item}:BatchItem) => item
 
 export function seedanceQueue(saved?: StoredSeedanceQueue | null): SeedanceQueue {
   return saved && 'batches' in saved ? saved : { batches: saved ? [saved] : [], paused: saved?.paused ?? false }
@@ -154,7 +156,7 @@ export function restoreBatch(batch: SeedanceBatch | undefined) {
     ...batch,
     items: batch.items.map((item): BatchItem => item.status === 'submitting'
       ? { ...item, status: item.task ? 'running' : 'unknown', confirmation: undefined }
-      : item.status === 'preparing' ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined }
+      : item.status === 'preparing' ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined }
       : interrupted && item.status === 'queued' && item.confirmation ? { ...item, confirmation: undefined } : item),
   }
 }
@@ -244,7 +246,7 @@ export function canSkipUnsent(item: BatchItem) {
 /** Keep terminal status compatible with the task drawer and desktop restart checks. */
 export function skipUnsent(item: BatchItem): BatchItem {
   if (!canSkipUnsent(item)) return item
-  return { ...withoutMilestones(item), status: 'failed', skipped: true, confirmation: undefined, failure: undefined, error: '已放弃本地跟踪' }
+  return { ...withoutAttemptDetails(item), status: 'failed', skipped: true, confirmation: undefined, failure: undefined, error: '已放弃本地跟踪' }
 }
 
 export function skipBatchItem(stored: SeedanceQueue, id: string, observed: SeedanceQueue) {
@@ -293,7 +295,7 @@ export function holdSerialAfter(queue: SeedanceQueue, id: string) {
   return editBatchItems(queue, (item, batch) => batch.id === owner.id && item.id !== id &&
     (owner.serial || !group || item.confirmation === group) &&
     (item.status === 'queued' || item.status === 'preparing') && item.confirmation
-    ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined } : item)
+    ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined } : item)
 }
 
 export function isRunningHubCapacityHold(item: BatchItem) {
@@ -302,7 +304,7 @@ export function isRunningHubCapacityHold(item: BatchItem) {
 
 export function requeueRunningHubCapacity(queue: SeedanceQueue, id: string) {
   return editBatchItems(queue, (item, batch) => item.id === id && isRunningHubProvider(batchProvider(batch)) && isRunningHubCapacityHold(item)
-    ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
+    ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
     : item)
 }
 
@@ -326,7 +328,7 @@ export function authorizeBatchItems(queue: SeedanceQueue, ids: ReadonlySet<strin
 export function pauseBatchSubmissions(queue: SeedanceQueue) {
   return {
     ...editBatchItems(queue, (item) => item.status === 'preparing' || (item.status === 'queued' && item.confirmation)
-      ? { ...withoutMilestones(item), status: 'queued', confirmation: undefined } : item),
+      ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined } : item),
     submissionPaused: true,
     pauseEpoch: (queue.pauseEpoch ?? 0) + 1,
   }
@@ -339,7 +341,7 @@ export function advanceBatchSubmission(queue: SeedanceQueue, id: string, confirm
   const expected = patch.status === 'preparing' ? 'queued' : 'preparing'
   return editBatchItems(queue, (item) => item.id === id && item.status === expected && item.confirmation === confirmation
     ? { ...item, ...patch, ...(patch.status === 'submitting' ? { attemptGroup: confirmation } : {}),
-      error: undefined, failure: undefined, runningHubRejection: undefined,
+      error: undefined, failure: undefined, uploadAccess: undefined, runningHubRejection: undefined,
       milestones:taskStamp(item.milestones,Date.now(),patch.status==='preparing'?'prepare':'submit'),
       confirmation: patch.status === 'preparing' ? confirmation : undefined }
     : item)
