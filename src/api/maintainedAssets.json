@@ -52489,6 +52489,66 @@
       "原图": "assets/system-poses/img/t8_editorial_P397_diag.png",
       "检索": "t8_editorial_P397_diag P397 并膝侧折·撑地抬腕 斜侧 地面低姿与舞台静态 左臀坐低垫、左掌撑地，右手靠右太阳穴，两膝向右侧折叠，双鞋接触垫。",
       "catalogAddedOn": "2026-12-02"
+    },
+    {
+      "id": "t8_editorial_P418_front",
+      "体系": "全身单人・性感系",
+      "姿势编号": "P418",
+      "分类": "钢管舞",
+      "姿势名称": "膝影回眸",
+      "角度": "正面",
+      "缩略图": "assets/system-poses/thumbs/t8_editorial_P418_front.jpg",
+      "原图": "assets/system-poses/img/t8_editorial_P418_front.png",
+      "检索": "t8_editorial_P418_front P418 PD021 钢管舞 膝影回眸 正面 右手握杆 右膝落地 左手搭膝 左足全掌",
+      "catalogAddedOn": "2026-12-24"
+    },
+    {
+      "id": "t8_editorial_P418_high",
+      "体系": "全身单人・性感系",
+      "姿势编号": "P418",
+      "分类": "钢管舞",
+      "姿势名称": "膝影回眸",
+      "角度": "俯视",
+      "缩略图": "assets/system-poses/thumbs/t8_editorial_P418_high.jpg",
+      "原图": "assets/system-poses/img/t8_editorial_P418_high.png",
+      "检索": "t8_editorial_P418_high P418 PD021 钢管舞 膝影回眸 俯视 右手握杆 右膝落地 左手搭膝 左足全掌",
+      "catalogAddedOn": "2026-12-24"
+    },
+    {
+      "id": "t8_editorial_P418_low",
+      "体系": "全身单人・性感系",
+      "姿势编号": "P418",
+      "分类": "钢管舞",
+      "姿势名称": "膝影回眸",
+      "角度": "仰视",
+      "缩略图": "assets/system-poses/thumbs/t8_editorial_P418_low.jpg",
+      "原图": "assets/system-poses/img/t8_editorial_P418_low.png",
+      "检索": "t8_editorial_P418_low P418 PD021 钢管舞 膝影回眸 仰视 右手握杆 右膝落地 左手搭膝 左足全掌",
+      "catalogAddedOn": "2026-12-24"
+    },
+    {
+      "id": "t8_editorial_P418_side",
+      "体系": "全身单人・性感系",
+      "姿势编号": "P418",
+      "分类": "钢管舞",
+      "姿势名称": "膝影回眸",
+      "角度": "侧面",
+      "缩略图": "assets/system-poses/thumbs/t8_editorial_P418_side.jpg",
+      "原图": "assets/system-poses/img/t8_editorial_P418_side.png",
+      "检索": "t8_editorial_P418_side P418 PD021 钢管舞 膝影回眸 侧面 右手握杆 右膝落地 左手搭膝 左足全掌",
+      "catalogAddedOn": "2026-12-24"
+    },
+    {
+      "id": "t8_editorial_P418_diag",
+      "体系": "全身单人・性感系",
+      "姿势编号": "P418",
+      "分类": "钢管舞",
+      "姿势名称": "膝影回眸",
+      "角度": "斜侧",
+      "缩略图": "assets/system-poses/thumbs/t8_editorial_P418_diag.jpg",
+      "原图": "assets/system-poses/img/t8_editorial_P418_diag.png",
+      "检索": "t8_editorial_P418_diag P418 PD021 钢管舞 膝影回眸 斜侧 右手握杆 右膝落地 左手搭膝 左足全掌",
+      "catalogAddedOn": "2026-12-24"
     }
   ]
 }
