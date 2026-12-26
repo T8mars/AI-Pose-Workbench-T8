@@ -1,3 +1,4 @@
+import { settingIssue } from '@/lib/characterCatalog'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
 import { GenerationResultUnavailable, ReferenceUploadAccessError, RunningHubReferenceLayoutError, runningHubSubmitDiagnostic, type RunningHubSubmitDiagnostic } from '@/lib/generationFailure'
 import { referenceImageUrl } from '@/lib/recipeImages'
@@ -251,6 +252,8 @@ export async function prepareRunningHubGeneration(params: {
   const { provider, recipe, signal, onProgress } = params
   const app = RUNNINGHUB_APPS[provider]
   const key = params.apiKey.trim()
+  const problem = settingIssue(recipe, provider)
+  if (problem) throw new RunningHubRejectedError(problem)
   const refs = independentReferences(recipe)
   if (['portrait','costume','pose'].some(role=>recipe[role as 'portrait'|'costume'|'pose'] && !refs.some(ref=>ref.kind===role)) ||
       recipe.extraImages?.some(ref=>!ref.url)) throw new RunningHubRejectedError(prefix(provider) + '参考图缺少图片；请重新选择或移除。')

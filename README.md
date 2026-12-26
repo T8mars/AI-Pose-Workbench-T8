@@ -1,14 +1,16 @@
 # AI 写真创作工作台 · T8
 
-**v2.5.0** · [工作台使用指南](docs/AI写真创作工作台.md) · [更新说明](release-notes/2.5.0.md)
+**当前源码 v2.5.1** · [更新日志](CHANGELOG.md) · [工作台使用指南](docs/AI写真创作工作台.md) · [已发布 v2.5.0](release-notes/2.5.0.md)
 
 把**人像、服装和姿势**组合成一套角色参考，在同一工作台配置模型、批量出图、对照成片并复用素材。项目由 T8 在 Anhao 的《AI 姿势图库中文版》基础上修改。
 
 真真 AI 和 RunningHub 支持「保存为待提交」；在结果区勾选任务后，再点「只提交选中的 N 项」。暂停新提交不会暂停已接单任务的跟踪；重新允许后不会自动补发。生成前可展开「参考图发送清单」核对槽位、服装/姿势视角和拼图。若调整参考导致手写图号错位，工作台只提醒，不自动改词。
 
-**[下载 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-win-x64.zip)** · [含公开图库的 Windows 整合包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-public-gallery-win-x64.zip) · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
+**[下载 v2.5.0 Windows x64 完整离线包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-win-x64.zip)** · [含公开图库的 Windows 整合包](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/download/v2.5.0/T8-Pose-Workbench-2.5.0-public-gallery-win-x64.zip) · [发行说明](https://github.com/T8mars/AI-Pose-Workbench-T8/releases/latest) · [快速上手](#快速上手) · [免责声明与素材说明](DISCLAIMER.md)
 
-**v2.5.0 新功能**：在合成台选择人像后打开「发型设置」，用同一套配方试戴不同发型。长时间使用时，可在「存储与性能」限制预览缓存或开启低内存模式。桌面版异常退出后可选择恢复草稿或低内存启动。
+**v2.5.1 开发版**：新增角色设定库、图库多词搜索与单视角跳过。写真导演支持试拍续拍、限制本次新发和桌面逐张存图。选片可固定左图、框选返修；3D 可查手脚锁点和支撑。侧栏底部可查历次更新。上方下载仍是 v2.5.0，不能用它测试这些新功能。
+
+**v2.5.0 已发布**：在合成台选择人像后打开「发型设置」，用同一套配方试戴不同发型。长时间使用时，可在「存储与性能」限制预览缓存或开启低内存模式。桌面版异常退出后可选择恢复草稿或低内存启动。
 
 > 图库含部分 18+ 参考素材，默认由安全模式隐藏。**代码的 MIT 许可不覆盖图库图片及第三方原始数据**。请先阅读[免责声明与素材说明](DISCLAIMER.md)；上游文件原样保留。
 

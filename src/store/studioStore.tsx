@@ -1,3 +1,6 @@
+import { sameSurveySource, type SurveyOrigin } from '@/lib/surveyRetouch'
+import { MIX_STASH, settingRecipe } from '@/lib/characterCatalog'
+import { skippedPose } from '@/lib/poseSkips'
 import { noLocks, photoSlots, type Locks, type PhotoSlot } from '@/lib/photoPlan'
 import type { inspectWorkPack } from '@/lib/workPack'
 import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creativeCardVisible, CREATIVE_CARDS_KEY, currentCreativeCard, projectCreativeCard,
@@ -136,7 +139,7 @@ interface StudioContextValue {
   rememberComfyProfileAudit: (config: ApiConfig, passed: boolean) => void
   comfyProfileCanSubmit: boolean
   startEditBranch: (parentId: string, choices: EditBranchChoices) => Promise<void>
-  startMaskedEditBranch: (parentId: string, input: MaskedEditInput, prompt?: string, guide?: File, sourceBinding?:ContactMaskSource) => Promise<void>
+  startMaskedEditBranch: (parentId: string, input: MaskedEditInput, prompt?: string, guide?: File, sourceBinding?:ContactMaskSource|SurveyOrigin) => Promise<void>
   maskedGuideReady: boolean
   reattachMaskedGuide: (file: File) => Promise<void>
   restoreHistoryDraft: (item: GenerationHistoryItem) => Promise<void>
@@ -160,6 +163,7 @@ interface StudioContextValue {
   adoptComfyTrial: (historyId:string) => Promise<void>
   trialStatus: {id:string; phase:'preparing'|'A'|'B'|'complete'|'interrupted' } | null
   refreshStitchPreview: () => Promise<void>
+  chooseSetting: (item: PortraitItem | null) => Promise<void>
   setPortrait: (item: PortraitItem | null) => false | void
   setCostume: (item: CostumeItem | null) => false | void
   setPose: (item: PoseItem | null) => false | void
@@ -273,6 +277,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   function canReplace(k:PhotoSlot){
     if(!canChangeRecipe())return false
+    if (recipe.portrait?.settingCard && k !== 'pose') {
+      toast.info(t('请先返回自由组合，再选人像或服装。'))
+      return false
+    }
     return !lockRef.current[k] || !recipe[k] || window.confirm('此参考已固定，仍要手动替换或移除吗？')
   }
   const randomContext = useRef({ recipe, safeMode, poseDepthMode })
@@ -417,6 +425,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return persist([
         [RECIPE_KEY, draft.recipe], [DRAFT_PROMPT_KEY, draft.prompt], [DRAFT_OPTIONS_KEY, draft.options],
         ...(previous === undefined ? [] : [[DRAFT_UNDO_KEY, previous] as const]),
+        // Keep the original mix even across reloads and changing the setting several times.
+        ...(previous && !previous.recipe.portrait?.settingCard && draft.recipe.portrait?.settingCard
+          ? [[MIX_STASH, previous] as const] : []),
       ])
     })
     draftWrites.current = write
@@ -511,6 +522,32 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       setRecipe(switched)
       setApiConfig(current => ({ ...current, activeProvider:'comfyui', comfyuiParams:nextComfy }))
     } finally { restoringDraft.current = false }
+  }
+
+  async function chooseSetting(card:PortraitItem | null) {
+    if (!manualPrivacy.ready || !idbHydrated || restoringDraft.current || isGeneratingRef.current || activeTaskRef.current)
+      throw new Error(t('请先处理当前任务或草稿。'))
+    const initial = editorRef.current
+    if (initial.recipe.editBranch) throw new Error(t('请先退出编辑分支。'))
+    const saved = !card && initial.recipe.portrait?.settingCard ? await idbRead<StudioDraft>(MIX_STASH) : undefined
+    const marks = await readPrivacyMarks()
+    await applyDraft(current => {
+      if (current!==initial) throw new Error(t('草稿已改变，请重新选择。'))
+      const options=editorOptions(current.apiConfig,true)
+      if (!card) {
+        if (!current.recipe.portrait?.settingCard) throw new Error(t('已经是自由组合。'))
+        if (saved && current.safeMode && (recipeHasRestrictedReference(saved.recipe) || recipeIsPrivate(saved.recipe,marks)))
+          throw new Error(t('请先解锁，再恢复原配方。'))
+        return saved ?? {recipe:{portrait:null,costume:null,pose:current.recipe.pose,extraImages:[]},prompt:null,options}
+      }
+      const next=settingRecipe(card,current.recipe)
+      if (current.safeMode && (recipeHasRestrictedReference(next) || recipeIsPrivate(next,marks)))
+        throw new Error(t('此设定或姿势需要先解锁。'))
+      return {recipe:next,prompt:null,options:{...options,hair:undefined,styleCardNote:undefined,sendStitchedSheet:false}}
+    },false,async () => {
+      // The selected sheet was decoded locally. Restoring a mix must also work
+      // offline without fetching the URLs in the original mix just to switch.
+    })
   }
 
   const captureCurrentDraft = () => {
@@ -616,14 +653,16 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return makeEditBranch(effectiveOutputPrivacy(parent,marks),current.apiConfig,choices,current.safeMode,crypto.randomUUID())
     })
   }
-  const startMaskedEditBranch = async (parentId:string,input:MaskedEditInput,prompt?:string,guide?:File,sourceBinding?:ContactMaskSource) => {
+  const startMaskedEditBranch = async (parentId:string,input:MaskedEditInput,prompt?:string,guide?:File,sourceBinding?:ContactMaskSource|SurveyOrigin) => {
     const marks=await readPrivacyMarks()
     const referenceId = crypto.randomUUID()
     const preparedGuide = guide ? await prepareMaskedGuide(guide) : undefined
     await applyDraft(current=>{
       const parent=historyRef.current.find(item=>item.id===parentId)
       if (!parent) throw new Error(t('原成片已不在历史记录中。'))
-      if(sourceBinding){
+      if(sourceBinding && 'surveyItem' in sourceBinding) {
+        if(!sameSurveySource(sourceBinding,parent)) throw new Error(t('原成片已更改，请重新框选。'))
+      } else if(sourceBinding){
         const review=historyRef.current.find(item=>item.id===sourceBinding.itemId)
         if(!review||outputIsPrivate(effectiveOutputPrivacy(review,marks))||!verifyContactMaskOrigin(sourceBinding,review,parent,input))
           throw new Error(t('无法继续：原图或蒙版校验未通过。'))
@@ -737,6 +776,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const addExtraImage = (item: { name: string; url: string; id?: string }) => {
+    if (recipe.portrait?.settingCard) {toast.info(t('角色设定仅使用设定卡与姿势。'));return}
     const newImg: ExtraReferenceImage = {
       id: item.id || crypto.randomUUID(),
       name: item.name || '附加参考',
@@ -817,6 +857,10 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const randomizeRecipe = (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => {
     if(!canChangeRecipe())return
+    if (recipe.portrait?.settingCard) {
+      randomizeSlot('pose','all',pools)
+      return
+    }
     if(photoSlots.every(k=>lockRef.current[k])){toast.info('三项参考均已固定');return}
     const posePool = safeMode ? (pools.poses || []).filter((p) => !isNsfwPose(p)) : pools.poses || []
     const upstreamCostumes = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
@@ -842,6 +886,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
 
   const randomizeSlot = (slot: ReferenceSlot, scope: RandomScope, pools: ReferencePools, expectedId?: string | null) => {
     if(!canChangeRecipe())return
+    if (recipe.portrait?.settingCard && slot!=='pose') return
     if(lockRef.current[slot]){toast.info("请先解锁此参考");return}
     const current = randomContext.current
     if (expectedId !== undefined && (current.recipe[slot]?.id ?? null) !== expectedId) {
@@ -1119,6 +1164,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     let diskMarks:PrivacyMarks
     try { diskMarks=await readPrivacyMarks() } catch { toast.error(t('无法核验本地隐私标签；没有提交。'));return }
     if (isGeneratingRef.current || activeTaskRef.current || editorRef.current.recipe!==recipe || editorRef.current.apiConfig!==configSnapshot) return
+    if (skippedPose(recipe.pose)) { toast.error(t('此视角已跳过，请换一个或在动作姿势库中恢复。')); return }
     const isPrivate=recipeIsPrivate(recipe,diskMarks)
     const privacyFault=isPrivate ? privateLocalIssue(configSnapshot,recipe,window.location.origin,editorRef.current.safeMode) : undefined
     if (privacyFault) { toast.error(privacyFault);return }
@@ -1339,7 +1385,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         toggleRecipePoseDepth,
         customPrompt,
         setCustomPrompt,
-        activateWorkflowProfile, rememberComfyProfileAudit, comfyProfileCanSubmit,
+        chooseSetting, activateWorkflowProfile, rememberComfyProfileAudit, comfyProfileCanSubmit,
         startEditBranch, startMaskedEditBranch, maskedGuideReady: Boolean(activeMaskedGuide), reattachMaskedGuide, restoreHistoryDraft, captureCurrentDraft, restoreNamedDraft, undoHistoryDraft, canUndoHistoryDraft: Boolean(undoDraft),
         previewUrl,
         setPreviewUrl,

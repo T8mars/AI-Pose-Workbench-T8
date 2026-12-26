@@ -129,3 +129,40 @@ test('size disclosure matches the channel preprocessing instead of guessing remo
   cfg.activeProvider='pixai'
   assert.deepEqual(referenceResize(cfg,'/fixture.png',8000,4000),{width:3999,height:1999})
 })
+
+test('both RunningHub regions receive the setting sheet first and the pose second; no old wardrobe goes to any provider', async t => {
+  const recipe: RecipeState = {
+    ...fixture, costume: null,
+    portrait: { ...fixture.portrait!, settingCard: { origin:'local', restricted:false } },
+  }
+  const inputs = [{nodeId:'19',fieldName:'prompt',fieldType:'STRING'},
+    {nodeId:'9',fieldName:'image2',fieldType:'IMAGE'}, {nodeId:'15',fieldName:'image1',fieldType:'IMAGE'}]
+  const calls: string[] = []
+  t.mock.method(globalThis,'fetch',async (url:string,init?:RequestInit)=>{
+    if(url === '/api/proxy') {
+      const path = new URL(new Headers(init?.headers).get('x-target-url')!).pathname
+      calls.push(path)
+      if(path===RH_INFO) return Response.json({code:0,data:{nodeInfoList:inputs}})
+      if(path===RH_UPLOAD) return Response.json({code:0,data:{fileName:'chip-'+calls.length+'.png'}})
+      throw Error('No real generation requests in this test')
+    }
+    calls.push(url)
+    return new Response(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB','base64'))
+  })
+  const incompatible = {...recipe,costume:fixture.costume}
+  for(const provider of ['runninghub-cn','runninghub-global'] as const) {
+    const options = {provider,apiKey:'test-only',prompt:'图1是设定卡，图2是姿势。'}
+    await assert.rejects(prepareRunningHubGeneration({...options,recipe:incompatible}), /仅发送/)
+    assert.equal(calls.length,0)
+    const result=await prepareRunningHubGeneration({...options,recipe})
+    assert.deepEqual(calls,[RH_INFO,media.portrait,RH_UPLOAD,media.pose,RH_UPLOAD])
+    assert.deepEqual(result.payload.nodeInfoList.map(row=>[row.nodeId,row.fieldValue]),
+      [['19',options.prompt],['15','chip-3.png'],['9','chip-5.png']])
+    calls.length=0
+  }
+  const config=structuredClone(DEFAULT_API_CONFIG)
+  config.providers.seedance.apiKey='test-only'
+  await assert.rejects(prepareSeedanceGeneration({config,recipe:incompatible,prompt}), /仅发送/)
+  await assert.rejects(prepareSeedanceGeneration({config,recipe:{...recipe,pose:null},prompt}), /选择一个姿势/)
+  assert.equal(calls.length,0)
+})

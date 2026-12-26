@@ -1,3 +1,4 @@
+import { galleryMatcher } from '@/lib/gallerySearch'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
@@ -36,7 +37,7 @@ import type { CostumeItem } from '@/types/gallery'
 import { FAN_COSTUME_CLAIM, FAN_COSTUME_LABEL } from '@/lib/fanCostumePack'
 import { FanPackCapacity, FanPackConflict, FanPackOverlap, MAX_PRIVATE_MEDIA_BYTES } from '@/lib/fanPackIndex'
 import { fanFullCostume, type readFanZip } from '@/lib/fanPackStorage'
-import { costumeName, localSearchText, t, term } from '@/i18n'
+import { costumeName, useLang, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/costumes')({
   staticData: { title: '服装穿搭库' },
@@ -233,12 +234,13 @@ function CostumeCatalog({ fanItems }: { fanItems?: CostumeItem[] }) {
 
   const allTags = useMemo(() => [...new Set(categoryCostumes.flatMap((item) => item.标签 || []))], [categoryCostumes])
 
-  const q = query.trim().toLowerCase()
+  const lang = useLang()
+  const q = useMemo(() => galleryMatcher(query, lang), [query, lang])
 
   const filtered = useMemo(() => {
     const hits = categoryCostumes.filter((item) => {
       if (activeTag !== 'all' && !(item.标签 || []).includes(activeTag)) return false
-      if (q && !`${item.id} ${item.服装名称} ${item.关键词} ${item.检索} ${costumeSourceId(item) === 'system' ? 'T8原创' : ''} ${localSearchText([costumeName(item), item.分类, ...(item.标签 || [])])}`.toLowerCase().includes(q)) return false
+      if (!q(item)) return false
       return true
     })
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits

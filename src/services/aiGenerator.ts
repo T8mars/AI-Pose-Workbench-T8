@@ -14,6 +14,7 @@ import { comfyPromptField, comfyTextOnlyIssue } from '@/lib/comfyInputMode'
 import { frozenLabel } from '@/lib/frozenPose'
 import { generateWithPixAi, PIXAI_MODELS, type PixAiTaskHandle, type PreparedPixAiGeneration } from './pixai'
 import { generateWithSeedance, type PreparedSeedanceGeneration, type SeedanceTaskHandle } from './seedance'
+import { settingPrompt } from '@/lib/characterCatalog'
 import { generateRunningHubMaskedEdit, generateWithRunningHub, type RunningHubTaskHandle } from './runningHub'
 import { isRunningHubProvider, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME } from '@/lib/runningHubEndpoints'
 import { SEEDANCE_MODELS } from './seedanceModels'
@@ -163,6 +164,7 @@ export function buildStudioRecipePrompt(recipe: RecipeState, config: ApiConfig, 
 export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic', workflowImages: ExtraReferenceImage[] = [],
   roleRef: (role: ReferenceKind, index: number) => string = (_role,index) => '图' + index): string {
   const styleInfo = STYLE_PRESETS[stylePreset] ?? STYLE_PRESETS.realistic
+  if (recipe.portrait?.settingCard) return settingPrompt(recipe, styleInfo.prompt)
   const isPhoto = PHOTO_STYLES.has(stylePreset)
   const faceless = !recipe.portrait && !workflowImages.some((image) => image.role === 'character_sheet') && Boolean(recipe.costume && recipe.pose)
   const clauses: string[] = []

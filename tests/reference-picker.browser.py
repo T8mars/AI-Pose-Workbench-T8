@@ -22,7 +22,7 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
  export const useStudio=()=>window.studio,toast={error(){},success(){}}
  export const useQuery=({key})=>({data:window[key]})
  export const portraitsQuery={key:'persons'},costumesQuery={key:'outfits'},posesQuery={key:'poses'}
- export const isNsfwCostume=()=>false,isNsfwPose=()=>false
+ export const isNsfwCostume=()=>false,isNsfwPose=()=>false,isT8Portrait=()=>false,isT8Pose=()=>false
  export const fanFullCostume=x=>new Promise(resolve=>window.finish=()=>resolve(x))
  export const FAN_COSTUME_CLAIM='',FAN_COSTUME_LABEL='本地包'
  export const ManualPrivacyTag=()=>null,ZoomViewport=()=>null

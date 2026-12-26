@@ -1,3 +1,6 @@
+import { continuationChanges,resumeRows,shootSignature,shootStatus,takenRounds } from '@/lib/shootProgress'
+import { SerialPermit } from './SerialPermit'
+import { newSubmissionLimit } from '@/lib/seedanceBatch'
 import { useEffect,useEffectEvent,useMemo,useRef,useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Camera, ChevronRight, Dices, Download, LoaderCircle, Lock, LockOpen, Pin, RotateCw, Trash2 } from 'lucide-react'
@@ -71,8 +74,11 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   const [open,setOpen]=useState(false)
   const [picker,setPicker]=useState<PhotoSlot|null>(null)
   const [opts,setOpts]=useState(()=>({...defaults(poseDepthMode),repeat:photoSlots.every(k=>locks[k])}))
-  const [rows,setRows]=useState<PhotoRow[]>([])
-  const [undo,setUndo]=useState<{opts:PhotoSettings;locks:Locks;rows:PhotoRow[];title:string}|null>(null)
+  const [draftRows,setRows]=useState<PhotoRow[]>([])
+  const [planId,setPlanId]=useState(()=>String(crypto.randomUUID()))
+  const progress=queue.shoots?.[planId]
+  const rows=useMemo(()=>resumeRows(draftRows,progress),[draftRows,progress])
+  const [undo,setUndo]=useState<{opts:PhotoSettings;locks:Locks;rows:PhotoRow[];title:string;planId:string}|null>(null)
   const [title,setTitle]=useState('我的写真')
   const [shelf,setShelf]=useState<Series[]>([])
   const [busy,setBusy]=useState(false)
@@ -80,6 +86,8 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   const [tab,setTab]=useState<'all'|'checked'|'alerts'>('all')
   const [confirm,setConfirm]=useState<'send'|'hold'|null>(null)
   const [cost,setCost]=useState('')
+ const [permit,setPermit]=useState('')
+  const [saveToFolder,setSaveToFolder]=useState(false)
   const bypass=useRef(false)
   const shelfVersion=useRef(0)
   const inFlight=useRef(false)
@@ -104,7 +112,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     setOpts(current=>({...current,...patch}))
     setConfirm(null);setError('')
     if(clear){
-      if(rows.length)setUndo({opts,locks,rows,title})
+      if(rows.length)setUndo({opts,locks,rows,title,planId})
       setRows([]);setTab('all')
     }
   }
@@ -114,7 +122,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   function restoreUndo(){
     if(!undo)return
     bypass.current=photoSlots.some(k=>undo.locks[k]!==locks[k]);changeLocks(undo.locks)
-    setOpts(undo.opts);setTitle(undo.title);setRows(undo.rows);setTab('all');setUndo(null);setError('');setConfirm(null);moveToPlan()
+    setPlanId(undo.planId);setOpts(undo.opts);setTitle(undo.title);setRows(undo.rows);setTab('all');setUndo(null);setError('');setConfirm(null);moveToPlan()
   }
   function preset(kind:Preset){
     if(kind==='spring'&&(c.isPending||a.isPending)){setError('正在读取图库，请稍后再选春日街拍。');return}
@@ -201,7 +209,14 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   }),[open,blocked,stale,rows,opts.art,opts.seed,opts.groupSeed,opts.rebuild,config,customPrompt,batch,provider,recipe])
   const chosen=rendered.filter(r=>r.selected&&!r.queued)
   const pending=rendered.filter(r=>!r.queued)
+  const linked=shelf.some(card=>(card.planId??card.id)===planId)
+  const keepForLater=chosen.length>0&&chosen.length<pending.length&&!linked
+  const stats=progress?shootStatus(progress,queue.batches):undefined
+  const signature=useMemo(()=>shootSignature(config,opts,customPrompt,rows),[config,opts,customPrompt,rows])
+  const changes=progress?continuationChanges(progress,signature):''
   const total=chosen.length*opts.copies
+ const maxNew=opts.serial ? newSubmissionLimit(permit) : undefined
+ const sending=Math.min(total,maxNew??total)
   const invalidCost=!!cost&&(Number(cost)<0||!Number.isFinite(Number(cost))||!Number.isFinite(Number(cost)*total))
   const moveToPlan=()=>requestAnimationFrame(()=>{if(display.current){display.current.scrollTop=0;display.current.scrollIntoView({block:'start'})}})
   function plan(changeSeed=false){
@@ -227,7 +242,8 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
           else {const replacement=spare.shift();if(!replacement)throw Error('保留项占用了全部可用组合');planned[i]={...replacement,selected:r.selected,note:r.note}}
         }
       }
-      if(rows.length)setUndo({opts,locks,rows,title})
+      if(rows.length)setUndo({opts,locks,rows,title,planId})
+      if(!keepSeries)setPlanId(crypto.randomUUID())
       setOpts(next);setRows(planned);setConfirm(null);setError('');setTab('all');moveToPlan()
     }catch(e){setError(errorText(e))}
   }
@@ -240,7 +256,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     try{
       const next=rerollCell(rows,i,k,pools[k],seedNumber(),opts.mode==='distinct',opts.start==='new'?recipe:undefined)
       if(next.exchange>=0&&!window.confirm('当前组合已排满，与第 '+(next.exchange+1)+' 轮交换搭配？'))return
-      setUndo({opts,locks,rows,title});setRows(next.rows);setError('');setConfirm(null)
+      setUndo({opts,locks,rows,title,planId});setRows(next.rows);setError('');setConfirm(null)
     }catch(e){setError(errorText(e))}
   }
   async function run(fn:()=>Promise<void>){
@@ -278,7 +294,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       if(!settingsOnly&&pools.missing.length)throw Error('指定图片不可用，请仅载入设置并重选')
       const restored=settingsOnly?[]:resolveSeries(card,recipe,pools.pools)
       bypass.current=photoSlots.some(k=>card.locks[k]!==locks[k]);changeLocks(card.locks)
-      setup(opts);setTitle(card.name);setRows(restored)
+      setup(opts);setPlanId(settingsOnly?crypto.randomUUID():card.planId??card.id);setTitle(card.name);setRows(restored)
       if(restored.length)moveToPlan()
     }catch(e){setError(errorText(e))}
   }
@@ -287,7 +303,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     return costume?.source==='fan'?{...input,costume:selectCostumeView(await fanFullCostume(costume))}:input
   }
   async function submit(hold:boolean){
-    if(invalidCost||!chosen.length||disabled||stale||!batch||blocked||!queue.ready||!hold&&queue.submissionPaused)throw Error('计划或渠道状态已改变，请重新检查')
+    if((!hold && maxNew===null)||invalidCost||!chosen.length||disabled||stale||!batch||blocked||!queue.ready||!hold&&queue.submissionPaused)throw Error('计划或渠道状态已改变，请重新检查')
     const prepared=[]
     const decoded=new Set<string>()
     const marks=await readPrivacyMarks()
@@ -308,13 +324,24 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       }
       for(let j=0;j<opts.copies;j++){
         const label='第 '+(row.i+1)+' 轮'+(opts.copies>1?' · '+(j+1)+'/'+opts.copies:'')+' · '+photoSlots.map(k=>photoTitle(item[k])).join(' / ')
-        prepared.push({recipe:item,prompt:row.prompt,label})
+        prepared.push({recipe:item,prompt:row.prompt,label,exposure:{round:row.i+1,copy:j+1}})
       }
     }
     if(snapshot.current.recipe!==recipe||snapshot.current.config!==config||snapshot.current.safeMode!==safeMode||snapshot.current.locks!==locks||snapshot.current.customPrompt!==customPrompt)throw Error('合成参数已变，未提交。')
-    const saved=await queue.drive({director:{title:title.trim()||'写真计划',rows:prepared,hold,serial:opts.serial}})
+    if(keepForLater) {
+      // Persist a restorable, URL-free plan before a partial run; the atomic
+      // queue transaction alone owns all claims. A failed send claims nothing.
+      const latest=await readSeries()
+      if(!latest.some(s=>(s.planId??s.id)===planId)) {
+        shelfVersion.current++
+        setShelf(await saveSeries((title.trim()||'写真')+' · 续拍',recipe,opts,locks,rows,planId))
+      }
+    }
+    if(snapshot.current.recipe!==recipe||snapshot.current.config!==config||snapshot.current.safeMode!==safeMode||snapshot.current.locks!==locks||snapshot.current.customPrompt!==customPrompt)throw Error('合成参数已变，未提交。')
+    const shoot={planId,signature,copies:opts.copies,rounds:rows.length,revision:progress?.receipts.length??0}
+    const saved=await queue.drive({director:{shoot,title:title.trim()||'写真计划',rows:prepared,hold,saveToFolder,serial:opts.serial,maxNew:maxNew??undefined}})
     if(!saved)throw Error('计划未写入，检查队列与存储空间。')
-    setUndo(null);setTab('all')
+    setSaveToFolder(false);setPermit('');setUndo(null);setTab('all')
     setRows(rows.map((r,i)=>{
       if(!r.selected||r.queued)return r
       const {prompt,preview,info,warnings}=rendered[i]
@@ -347,7 +374,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     moveToPlan()
   }
   const launch=(kind:'send'|'hold')=>{
-    if(!total||invalidCost)return
+    if(!total||invalidCost||kind==='send'&&maxNew===null)return
     if(chosen.some(r=>r.issue)){setError('选中的搭配未通过检查，请先查看待复核项');setTab('alerts');moveToPlan();return}
     setError('');setConfirm(kind)
   }
@@ -430,9 +457,13 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
               <summary className="cursor-pointer font-semibold">系列卡 · 保存与复用（{shelf.length}）</summary>
               <p className="my-2 text-muted-foreground">本机保存筛选、创意参数和搭配编号。原人像与手写提示词请另存命名草稿。载入不生成。</p>
               <div className="flex gap-2"><Input className="h-8 text-xs" value={title} aria-label="系列名称" maxLength={48} onChange={e=>setTitle(e.target.value)}/>
-                <Button size="sm" variant="outline" disabled={busy||invalidRounds||invalidSeed} onClick={()=>void run(async()=>{shelfVersion.current++;setShelf(await saveSeries(title,recipe,opts,locks,rows));toast.success('已保存系列卡')})}>另存</Button></div>
+                <Button size="sm" variant="outline" disabled={busy||invalidRounds||invalidSeed} onClick={()=>void run(async()=>{shelfVersion.current++;setShelf(await saveSeries(title,recipe,opts,locks,rows,planId));toast.success('已保存系列卡')})}>另存</Button></div>
               {shelf.map(s=><div className="mt-2 flex flex-wrap items-center gap-1 border-t pt-2" key={s.id}><b className="w-full break-all">{s.name} · {s.rows.length?s.rows.length+' 轮':'仅设置'} · {new Date(s.date).toLocaleString()}</b>
-                {s.rows.length>0&&<span className="w-full text-xs text-muted-foreground">已选 {s.rows.filter(r=>r.selected&&!r.queued).length} · 已入队 {s.rows.filter(r=>r.queued).length}</span>}
+                {s.rows.length>0&&<span className="w-full text-xs text-muted-foreground">{(()=>{
+                const taken=takenRounds(queue.shoots?.[s.planId??s.id])
+                const rest=s.rows.filter((row,i)=>!row.queued&&!taken.has(i+1))
+                return '已选 '+rest.filter(row=>row.selected).length+' · 已入队 '+(s.rows.length-rest.length)+' · 剩余 '+rest.length+' 轮'
+              })()}</span>}
                 <Button size="sm" variant="secondary" disabled={busy||!s.rows.length} onClick={()=>loadCard(s,false)}>载入计划</Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={()=>loadCard(s,true)}>仅使用设置</Button>
                 <Button size="icon-sm" variant="ghost" aria-label="删除系列卡" disabled={busy} onClick={()=>deleteCard(s)}><Trash2/></Button></div>)}
@@ -455,6 +486,12 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
                 <p className="mt-4 text-xs text-teal-700 dark:text-teal-300">此处为候选示意，不是生成结果。</p>
               </div>:
               <>
+                {stats && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
+                  <span>已关联 {stats.planned} 份 · 已出图 {stats.done} · 待提交或进行中 {stats.pending} · 待处理或已跳过 {stats.attention}{stats.archived?' · 已移出队列 '+stats.archived:''}</span>
+                  {!!pending.length&&<Button size="sm" disabled={busy} variant="secondary" onClick={()=>selectRows('all')}>选中剩余 {pending.length} 轮</Button>}
+                  <span>已入队轮次不会重发。失败、跳过及待确认项请回原批次处理。</span>
+                  {changes&&<span role="status">与上次不同：{changes}。只影响未入队轮次。</span>}
+                </div>}
                 <div className="mb-3 flex flex-wrap gap-1">
                   {(['all','checked','alerts'] as const).map(t=><Button size="sm" key={t} variant={tab===t?'secondary':'ghost'} onClick={()=>setTab(t)}>{{all:'全部',checked:'已选',alerts:'待复核'}[t]}</Button>)}
                   {tab==='alerts'?<>
@@ -502,17 +539,25 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
           {error&&<p role="alert" className="text-xs text-destructive">{error}</p>}
           {invalidCost&&batch&&<p className="text-xs text-destructive" role="alert">请输入非负的有效单价，或清空单价。</p>}
           {hiddenCount>0&&batch&&<p className="text-xs text-amber-700 dark:text-amber-300" role="status">已选中 {chosen.length} 轮，其中 {hiddenCount} 轮在当前筛选外，提交时也会包含。</p>}
+          {batch&&<div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1"><input type="checkbox" aria-label="本批存到文件夹" disabled={!window.batchOutput||busy||!!confirm}
+              checked={saveToFolder} onChange={e=>setSaveToFolder(e.target.checked)}/>本批存到文件夹</label>
+            <span className="text-muted-foreground">{!window.batchOutput?'仅桌面版可用。':saveToFolder?'确认后选择位置，新建独立目录。私密或受限成片不外存，请留意云同步。':'逐张保存原图，不含配方与密钥。'}</span>
+          </div>}
+          {confirm&&keepForLater&&<p className="text-xs">将先保存本机续拍系列卡，方便重开后接着拍。不会另存手写提示词。</p>}
+          {confirm&&stats&&<p className="text-xs">续拍：仅处理未入队的第 {chosen.map(r=>r.i+1).join('、')} 轮。{changes?'与上次不同：'+changes+'。':'未检测到参数变化。'}</p>}
           {busy?<p className="flex items-center gap-2 text-sm"><LoaderCircle className="size-4 animate-spin"/>正在核对参考与计划…</p>:confirm?
-            <div className="flex flex-wrap items-center gap-2"><p className="mr-auto text-sm">{confirm==='send'?'将向 '+PROVIDER_META[provider].name+' 提交，可能产生费用':'仅加入待提交队列，不调用生图接口'}：{chosen.length} 轮 × {opts.copies} = {total} 个任务。{opts.serial?'顺序执行。':'并发执行。'}{cost&&Number(cost)>0&&Number.isFinite(Number(cost)*total)?'预计 '+(Number(cost)*total).toFixed(2)+'。':''}{chosen.some(r=>r.warnings.length)&&'包含待复核项。'}</p>
+            <div className="flex flex-wrap items-center gap-2"><p className="mr-auto text-sm">{confirm==='send'?'将向 '+PROVIDER_META[provider].name+' 提交，可能产生费用':'仅加入待提交队列，不调用生图接口'}：{chosen.length} 轮 × {opts.copies} = {total} 个任务。{opts.serial?'顺序执行。':'并发执行。'}{confirm==='send'&&sending<total&&('本次只新发前 '+sending+' 项，其余 '+(total-sending)+' 项待确认。')}{cost&&Number(cost)>0&&Number.isFinite(Number(cost)*total)?'预计 '+(Number(cost)*total).toFixed(2)+'。':''}{chosen.some(r=>r.warnings.length)&&'包含待复核项。'}</p>
             <Button size="sm" variant="outline" onClick={()=>setConfirm(null)}>返回检查</Button>
             <Button size="sm" disabled={disabled||invalidCost||stale||!total||confirm==='send'&&queue.submissionPaused} onClick={()=>void run(()=>submit(confirm==='hold'))}>{confirm==='send'?'确认提交':'确认暂存'}</Button></div>:
           batch?<div className="flex flex-wrap items-center gap-2 text-xs">
             <label>每轮 <select className={cn(field,'w-auto')} aria-label="每轮张数" value={opts.copies} onChange={e=>setup({copies:Number(e.target.value)},false)}>{[1,2,4,8].map(n=><option key={n} value={n}>{n} 张</option>)}</select></label>
             <label><input type="checkbox" checked={opts.serial} aria-label="顺序执行" onChange={e=>setup({serial:e.target.checked},false)}/> 顺序执行</label>
+      {opts.serial&&<SerialPermit total={total} value={permit} set={setPermit} />}
             <Input className="h-8 w-24 text-xs" type="number" min={0} step="any" aria-invalid={invalidCost} aria-label="单任务费用" placeholder="单价选填" value={cost} onChange={e=>setCost(e.target.value)}/>
             <b className="mr-auto max-md:w-full">{opts.serial?'顺序':'并发'} · {total} 个任务{cost&&Number(cost)>=0&&Number.isFinite(Number(cost)*total)?' · 预计 '+(Number(cost)*total).toFixed(2):''}</b>
             <Button size="sm" className="max-md:flex-1" variant="outline" disabled={disabled||invalidCost||!total||stale} onClick={()=>launch('hold')}>保存为待提交</Button>
-            <Button size="sm" className="bg-teal-800 text-white hover:bg-teal-700 max-md:flex-1" disabled={disabled||invalidCost||!total||stale||queue.submissionPaused} onClick={()=>launch('send')}>提交所选</Button>
+            <Button size="sm" className="bg-teal-800 text-white hover:bg-teal-700 max-md:flex-1" disabled={disabled||maxNew===null||invalidCost||!total||stale||queue.submissionPaused} onClick={()=>launch('send')}>提交所选</Button>
           </div>:<p className="text-xs">当前渠道可预览和逐轮使用配方。批量执行请在合成台选择真真 AI 或 RunningHub。</p>}
           {total>70&&<p className="text-xs text-amber-700 dark:text-amber-300">历史仅保留最近 80 张（含保留图），建议分批提交，并及时归档下载。</p>}
         </div>

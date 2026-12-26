@@ -124,7 +124,7 @@ export function PersonalBackupPanel() {
       const [portraits, costumes, poses] = await Promise.all([
         required('portrait') ? qc.ensureQueryData(portraitsQuery).catch(() => []) : [],
         required('costume') ? qc.ensureQueryData(costumesQuery).catch(() => []) : [],
-        required('pose') ? qc.ensureQueryData(posesQuery).then(value => value.items).catch(() => []) : [],
+        required('pose') ? qc.ensureQueryData(posesQuery).then(value => value.allItems).catch(() => []) : [],
       ])
       const catalogue = { portrait: portraits, costume: costumes, pose: poses }
       if (signal.aborted) return

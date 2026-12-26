@@ -10,7 +10,7 @@ export type PhotoSettings={
   start:'current'|'pool'|'new'; serial:boolean; repeat:boolean; rebuild?:boolean; groupSeed?:number; requirePortrait?:boolean
 }
 export type Series={
-  id:string; name:string; date:number; base:string; settings:PhotoSettings; locks:Locks
+  id:string; planId?:string; name:string; date:number; base:string; settings:PhotoSettings; locks:Locks
   rows:{seed?:number; keys:string[]; pinned:boolean; note:string; selected:boolean; queued:boolean}[]
 }
 const storage='t8_photo_series_1'
@@ -49,7 +49,7 @@ const strings=(list:unknown)=>Array.isArray(list)&&list.every(value=>typeof valu
 /** The shelf may contain partial records from previous sessions. Do not execute an unchecked plan. */
 export function validSeries(value:unknown):value is Series {
   const s=value as Series
-  if(!s||typeof s.id!=='string'||!s.id.trim()||typeof s.name!=='string'||!s.name.trim()||typeof s.base!=='string'||
+  if(!s||s.planId!==undefined&&(typeof s.planId!=='string'||!/^[\w-]{1,100}$/.test(s.planId)||s.planId in Object.prototype)||typeof s.id!=='string'||!s.id.trim()||typeof s.name!=='string'||!s.name.trim()||typeof s.base!=='string'||
     !Number.isFinite(s.date)||!Number.isFinite(new Date(s.date).getTime())||!s.locks||!s.settings||!Array.isArray(s.rows)||s.rows.length>100)return false
   const o=s.settings
   if(!Number.isInteger(o.rounds)||o.rounds<1||o.rounds>100||![1,2,4,8].includes(o.copies)||
@@ -84,9 +84,9 @@ export async function readSeries(){
   if(list!=null&&!Array.isArray(list))throw Error('系列卡存储格式异常，已保留原数据。')
   return visibleSeries(list)
 }
-export async function saveSeries(name:string,base:RecipeState,settings:PhotoSettings,locks:Locks,rows:PhotoRow[]){
+export async function saveSeries(name:string,base:RecipeState,settings:PhotoSettings,locks:Locks,rows:PhotoRow[],planId?:string){
   if(!name.trim())throw Error('请填写系列名称')
-  const entry:Series={name:name.trim().slice(0,48),id:crypto.randomUUID(),date:Date.now(),base:baseKey(base),locks,
+  const entry:Series={...(rows.length&&planId?{planId}:{}),name:name.trim().slice(0,48),id:crypto.randomUUID(),date:Date.now(),base:baseKey(base),locks,
     settings:{...settings,art:normalizeArt(settings.art)},
     rows:rows.map(r=>({seed:r.seed,keys:photoSlots.map(k=>itemKey(r.recipe[k])),pinned:r.pinned,note:r.note,selected:r.selected,queued:r.queued}))}
   if(/(?:https?:\/\/|data:image|sk-[a-z0-9_-]{14,}|(?:token|api[_-]?key|password)\s*[:=])/i.test(JSON.stringify(entry)))throw Error('系列卡不保存地址、图片数据或凭据，请检查文本')

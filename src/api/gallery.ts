@@ -1,3 +1,4 @@
+import { poseSkips, skippedPose } from '@/lib/poseSkips'
 import { queryOptions } from '@tanstack/react-query'
 import maintainedAssets from './maintainedAssets.json'
 import poseReviewHold from './poseReviewHold.json'
@@ -89,6 +90,12 @@ export function buildPoseGroups(items: PoseItem[]): { items: PoseItem[]; groups:
   return { items, groups, lines }
 }
 
+export function activePoseCatalog(allItems: PoseItem[], skipped = poseSkips()) {
+  const visible: PoseItem[] = [], skippedViews: PoseItem[] = []
+  for (const item of allItems) (skippedPose(item, skipped) ? skippedViews : visible).push(item)
+  return { ...buildPoseGroups(visible), allItems, skippedViews }
+}
+
 export const posesQuery = queryOptions({
   queryKey: ['gallery', 'poses'],
   staleTime: Infinity,
@@ -96,7 +103,7 @@ export const posesQuery = queryOptions({
     const res = await fetch('/data/pose-zh.json')
     if (!res.ok) throw new Error(`加载姿势数据失败: HTTP ${res.status}`)
     const data = (await res.json()) as PoseItem[]
-    return buildPoseGroups([...data, ...systemPoses, ...selectableMaintainedPoses])
+    return activePoseCatalog([...data, ...systemPoses, ...selectableMaintainedPoses])
   },
 })
 

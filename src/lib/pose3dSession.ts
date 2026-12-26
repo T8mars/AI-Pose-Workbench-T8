@@ -11,7 +11,14 @@ export interface SupportAudit {available:boolean;contacts:{id:SupportContact;gap
 export interface SupportPreset {id:string;name:string;kind:PoseSupport['kind']}
 export interface ScenePose {v:1; source:string; stage:number; support?:PoseSupport; outputSettings?:PoseOutputSettings; locks:Record<string,{kind:string}>; [key:string]:unknown}
 export interface PoseCapabilities { calibrated:boolean; hand:{l:boolean; r:boolean};support?:boolean }
+export interface LimbMeasurement {
+ id:Exclude<SupportContact,'seat'>
+ kind?:'wrist'|'sole'|'heel'|'forefoot'
+ gap?:number
+ status:'unavailable'|'unlocked'|'drift'|'ok'
+}
 export interface Rig {
+ limbAudit:()=>LimbMeasurement[];inspectSide:(id:string)=>()=>void
  dragTool:(tool:'move'|'rotate',axis:'free'|'x'|'y'|'z', fine:boolean)=>void
  load:(data?:ArrayBuffer|null,id?:string,saved?:ScenePose|null,expectedSha?:string|null,requiredJoint?:string|null)=>Promise<{kind:string;supported:boolean;bones:string[];detail?:string;capabilities?:PoseCapabilities}>
  readonly modelSha:string

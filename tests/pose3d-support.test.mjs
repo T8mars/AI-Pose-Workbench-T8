@@ -46,6 +46,8 @@ test('real built-in mesh supports five distinct seated presets and a standing ha
  for(const pose of SUPPORT_POSES){
   const prop=tools.preset(pose.id)
   const checked=tools.measure(prop)
+  assert.equal(ctrl.limbAudit().length,4)
+  assert.ok(ctrl.limbAudit().every(row=>!['drift','unavailable'].includes(row.status)),pose.id)
   assert.deepEqual(checked.contacts.map(x=>x.id),pose.contacts)
   assert.ok(checked.contacts.every(x=>x.ok&&Math.abs(x.gap)<.004),pose.id)
   assert.ok(checked.collision.maximumDepth<.004&&checked.collision.floorPenetration===0,pose.id)
@@ -69,4 +71,28 @@ test('unreachable supports roll back, existing wrist locks protect before a manu
  const shifted=tools.measure({...chair,x:1.8})
  assert.ok(shifted.contacts.some(x=>x.id==='seat'&&!x.ok&&x.gap===null))
  assert.deepEqual(createSupportTools(host,bones,ctrl,{enabled:false}).measure(chair),{available:false,contacts:[],collision:null})
+})
+
+test('live anchor audit isolates all four displaced contacts, reads only, and never treats missing locks as a pass',async()=>{
+ const {ctrl}=await loadBody()
+ assert.ok(ctrl.limbAudit().every(x=>x.status==='unlocked'))
+ for(const [id,kind] of Object.entries({hand_l:'wrist',hand_r:'wrist',foot_l:'sole',foot_r:'heel'})) ctrl.lock(id,kind)
+ const before=ctrl.state()
+ assert.ok(ctrl.limbAudit().every(x=>x.status==='ok' && x.gap<1e-6))
+ for(const id of Object.keys(before.locks)){
+  const offset=structuredClone(before)
+  offset.locks[id].p[0]+=.024
+  ctrl.restore(offset)
+  const current=ctrl.state()
+  const report=ctrl.limbAudit()
+  const drift=report.filter(m=>m.status==='drift')
+  assert.deepEqual(drift.map(row=>row.id),[id])
+  assert.ok(Math.abs(drift[0].gap-.024)<1e-5)
+  assert.deepEqual(ctrl.state(),current)
+ }
+ ctrl.restore(before)
+ ctrl.lock('foot_l','forefoot')
+ assert.equal(ctrl.limbAudit().find(x=>x.id==='foot_l').status,'ok')
+ const noBones=createPoseControls(new T.Group(),{},{supported:false})
+ assert.ok(noBones.limbAudit().every(x=>x.status==='unavailable'))
 })

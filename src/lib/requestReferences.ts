@@ -19,7 +19,7 @@ export function independentReferences(recipe: RecipeState): SingleReference[] {
   const add = (entry: Omit<SingleReference, 'source'> & { source?: string }) => {
     if (entry.source) rows.push({ ...entry, source: entry.source })
   }
-  if (portrait) add({ kind: 'portrait', id: portrait.id, label: '人像', name: portrait.标题, variants: [],
+  if (portrait) add({ kind: 'portrait', id: portrait.id, label: portrait.settingCard ? '角色设定卡' : '人像', name: portrait.标题, variants: [],
     source: portrait.原图 || portrait.缩略图 })
   if (costume) add({ kind: 'costume', id: costume.id, label: '服装', name: costume.服装名称,
     variants: [costume.views?.find((view) => view.id === costume.selectedView)?.label || costume.selectedView || ''].filter(Boolean),

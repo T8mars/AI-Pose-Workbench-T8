@@ -95,6 +95,19 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
   if(!endPattern.test(n)||!bones[n])return false
   return n.startsWith('hand')?k==='wrist':k==='heel'||k==='sole'||k==='forefoot'&&!!bones[n.replace('foot','ball')]
  }
+ // Measure the exact constraint anchor. A toe / heel target is not the ankle
+ // bone and may be several inches from it even on a perfectly posed mesh.
+ function limbAudit(){
+  host.updateMatrixWorld(true)
+  return ['hand_l','hand_r','foot_l','foot_r'].map(id=>{
+   const lock=locks[id]
+   if(!supported||!bones[id])return {id,status:'unavailable'}
+   if(!lock)return {id,status:'unlocked'}
+   const gap=contact(id,lock.kind).distanceTo(V().fromArray(lock.p))
+   if(!Number.isFinite(gap))throw Error('无法量测手脚锁点。')
+   return {id,kind:lock.kind,gap,status:gap>.015?'drift':'ok'}
+  })
+ }
  function hold(){
   for(const [n,l] of Object.entries(locks)){
    const b=bones[n],goal=V().fromArray(l.p)
@@ -269,5 +282,5 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
   }
   host.updateMatrixWorld(true)
  }
- return {move,rotate,solve,hold,lock,place,contact,hand,finger,preset,mirror,state,restore}
+ return {move,rotate,solve,hold,limbAudit,lock,place,contact,hand,finger,preset,mirror,state,restore}
 }

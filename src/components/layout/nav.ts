@@ -10,6 +10,7 @@ import {
   ShirtIcon,
   SparklesIcon,
   UserRoundIcon,
+  UserRoundCogIcon,
   type LucideIcon,
 } from 'lucide-react'
 
@@ -36,8 +37,9 @@ export const navGroups: NavGroup[] = [
     ],
   },
   {
-    label: '三大参考图库',
+    label: '参考图库',
     items: [
+      { title: '角色设定库', to: '/characters', icon: UserRoundCogIcon },
       { title: '动作姿势库', to: '/poses', icon: PersonStandingIcon },
       { title: '服装穿搭库', to: '/costumes', icon: ShirtIcon },
       { title: '人像颜值库', to: '/portraits', icon: UserRoundIcon },

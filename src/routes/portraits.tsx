@@ -1,3 +1,4 @@
+import { galleryMatcher } from '@/lib/gallerySearch'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { LockedReferenceHint } from '@/components/common/CustomReferenceLibrary'
 import { useSuspenseQuery } from '@tanstack/react-query'
@@ -32,7 +33,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
 import { CUSTOM_REFERENCE_SECTIONS, referenceImageUrl } from '@/lib/recipeImages'
-import { localSearchText, portraitStyle, portraitTitle, t, term } from '@/i18n'
+import { useLang, portraitStyle, portraitTitle, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/portraits')({
   staticData: { title: '人像颜值库' },
@@ -69,7 +70,8 @@ function PortraitsPage() {
     return [...new Set(sub.map((p) => p.发型名称).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   }, [portraits, section, hair])
 
-  const q = query.trim().toLowerCase()
+  const lang = useLang()
+  const q = useMemo(() => galleryMatcher(query, lang), [query, lang])
 
   const filtered = useMemo(() => {
     const source = section === CUSTOM_FACE_SECTION ? customFaces.items : portraits
@@ -78,7 +80,7 @@ function PortraitsPage() {
       if (hair && item.发长 !== hair) return false
       if (styleName !== 'all' && item.发型名称 !== styleName) return false
       if (onlyHot && !item.热门) return false
-      if (q && !`${item.id} ${item.发型名称} ${item.标题} ${item.检索} ${isT8Portrait(item) ? 'T8原创' : ''} ${localSearchText([item.分区, item.发长, item.发型名称, item.标题])}`.toLowerCase().includes(q)) return false
+      if (!q(item)) return false
       return true
     })
     return latest && section !== CUSTOM_FACE_SECTION ? sortCatalogByDate(hits, (item) => item.catalogAddedOn, (a, b) => Number(isMaintainedPortrait(b)) - Number(isMaintainedPortrait(a))) : hits

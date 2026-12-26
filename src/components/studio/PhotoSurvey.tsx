@@ -15,6 +15,8 @@ import { filterName, surveyText as label } from '@/lib/photoSurveyLabels'
 import { useStudio } from '@/store/studioStore'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import type { GenerationHistoryItem } from '@/types/gallery'
+import { LocalInpaintButton } from './LocalInpaintButton'
+import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { PhotoSurveyContinue } from './PhotoSurveyContinue'
 import { PhotoSurveyViewport } from './PhotoSurveyViewport'
 
@@ -31,6 +33,7 @@ export function PhotoSurvey({ items, initialId, close }: {
 }) {
   const { privacyMarks, privacyReady, seedanceBatch, history } = useStudio()
   const [activeId, setActiveId] = useState(initialId)
+  const [pinnedKey, setPinnedKey] = useState<string>()
   const [perPage, setPerPage] = useState(4)
   const [filter, setFilter] = useState<ReviewFilter>('all')
   const [view, setView] = useState(FIT)
@@ -53,14 +56,15 @@ export function PhotoSurvey({ items, initialId, close }: {
     return () => { mounted = false; latestItems.current = [] }
   }, [])
 
-  const rows = items.map((item, index) => ({ item, index, review: reviews?.[reviewKey(item)] }))
-    .filter(row => reviewMatches(filter, row.item, row.review))
+  const all = items.map((item, index) => ({ item, index, review: reviews?.[reviewKey(item)] }))
+  const pinned = pinnedKey ? all.find(row => reviewKey(row.item) === pinnedKey) : undefined
+  const rows = all.filter(row => row !== pinned && reviewMatches(filter, row.item, row.review))
   // A pass/repair mark can remove the active photo from the filtered results.
   // Continue at its successor (or the last remaining photo), not page one.
   const anchor = items.findIndex(item => item.id === activeId)
   const current = rows.find(row => row.index >= anchor) ?? rows.at(-1)
   const page = current ? Math.floor(rows.indexOf(current) / perPage) : 0
-  const cards = rows.slice(page * perPage, (page + 1) * perPage)
+  const cards = pinned ? (current ? [pinned,current] : [pinned]) : rows.slice(page * perPage, (page + 1) * perPage)
   const pages = Math.ceil(rows.length / perPage)
   const columns = cards.length === 1 ? 'grid-cols-1' : cards.length === 2 ? 'grid-cols-2'
     : cards.length === 3 ? 'grid-cols-2 md:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'
@@ -74,15 +78,21 @@ export function PhotoSurvey({ items, initialId, close }: {
     if (card && card.getBoundingClientRect().bottom > list.getBoundingClientRect().bottom) {
       list.scrollTo({ top: card.getBoundingClientRect().top - list.getBoundingClientRect().top - 4 })
     }
-  }, [page, perPage, filter, scroller])
+  }, [page, perPage, filter, scroller, pinnedKey])
 
+  const position = current ? rows.indexOf(current) : -1
+  function stepBy(step: number) {
+    const next = rows[position+step]
+    if (next && !saving) selectPhoto(next.item.id)
+  }
   function selectPhoto(id: string | undefined) {
+    if (pinned && id === pinned.item.id) return
     setDrawing(false)
     setActiveId(id)
   }
 
   async function mark(item: GenerationHistoryItem, action: ReviewAction) {
-    if (!reviews || saving) return
+    if (!reviews || saving || reviewKey(item) === pinnedKey) return
     setDrawing(false)
     setSaving(true)
     setError('')
@@ -121,7 +131,15 @@ export function PhotoSurvey({ items, initialId, close }: {
     'Local review marks are not masks. ZIP contains only kept, non-private local images from this group.',
     'บันทึกเครื่องหมายในเครื่องเท่านั้น ไม่ใช่มาสก์ ZIP รวมเฉพาะรูปที่เก็บและไม่เป็นส่วนตัวในเครื่อง')
   return <Dialog open onOpenChange={open => { if (!open && !saving && !packing) close() }}>
-    <DialogContent onEscapeKeyDown={event => {
+    <DialogContent onKeyDown={event => {
+      if (!pinned || !current || drawing || saving || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+          !(event.target instanceof HTMLElement) || event.target.isContentEditable || event.target.closest('input,select,textarea') ||
+          event.target.closest('[role=dialog]') !== event.currentTarget) return
+      const key = event.key.toLowerCase()
+      if (key !== 'j' && key !== 'k') return
+      event.preventDefault()
+      stepBy(key === 'j' ? 1 : -1)
+    }} onEscapeKeyDown={event => {
       if (drawing) { event.preventDefault(); setDrawing(false) }
     }} className="h-[94dvh] w-[97vw] max-w-[97vw] grid-cols-1 grid-rows-[auto_minmax(13.5rem,1fr)_auto] gap-3 overflow-y-auto p-3 sm:max-w-[96vw] sm:p-5">
       <DialogHeader className="min-w-0 gap-2 text-left">
@@ -161,7 +179,17 @@ export function PhotoSurvey({ items, initialId, close }: {
           <span className="text-xs text-muted-foreground">{drawing
             ? label('在一张图上拖出标记框', 'Drag a box on one image', 'ลากกรอบบนรูปหนึ่งรูป')
             : label('放大后拖动任一张', 'Zoom, then drag any image', 'ซูมแล้วลากรูปใดก็ได้')}</span>
-          {items.length > 2 && <div className="ml-auto flex items-center gap-1">
+          {items.length > 1 && <Button size="sm" variant={pinned ? 'default' : 'outline'} aria-pressed={!!pinned}
+            disabled={saving || (!pinned && rows.length < 2)} onClick={() => {
+              setDrawing(false)
+              setPinnedKey(!pinned && current ? reviewKey(current.item) : undefined)
+            }}>{pinned ? t('取消固定') : t('固定左图')}</Button>}
+          {pinned && <div className="ml-auto flex items-center gap-1 text-xs tabular-nums">
+            <span>{t('只标记右图')} · {position+1}/{rows.length}</span>
+            <Button size="xs" variant="outline" disabled={position <= 0 || saving} onClick={()=>stepBy(-1)}>{t('上一张')} K</Button>
+            <Button size="xs" variant="outline" disabled={position+1 >= rows.length || saving} onClick={()=>stepBy(1)}>{t('下一张')} J</Button>
+          </div>}
+          {!pinned && items.length > 2 && <div className="ml-auto flex items-center gap-1">
             <select className="h-8 rounded-md border bg-background px-2 text-xs" aria-label={label('每页张数', 'Photos per page', 'จำนวนรูปต่อหน้า')}
               value={perPage} onChange={e => { setDrawing(false); setPerPage(Number(e.target.value)) }}>
               {[2, 4, 8].map(size => <option key={size} value={size}>{size} / {label('页', 'page', 'หน้า')}</option>)}
@@ -175,21 +203,22 @@ export function PhotoSurvey({ items, initialId, close }: {
         </div>
       </DialogHeader>
       <div ref={setScroller} className="min-h-0 min-w-0 overflow-y-auto p-1">
-        {cards.length ? <div key={page + ':' + perPage} className={'grid min-h-full auto-rows-fr gap-3 ' + columns}>
+        {cards.length ? <div key={pinned ? 'pinned' : page + ':' + perPage} className={'grid min-h-full auto-rows-fr gap-3 ' + columns}>
           {cards.map(({ item, index, review }) => {
+            const fixed = item === pinned?.item
             const active = current?.item.id === item.id
             const source = projected.get(item.id)
             const title = '#' + (index + 1) + ' · ' + item.recipeSummary
             return <div key={item.id} data-current={active} className={'flex min-h-52 min-w-0 flex-col overflow-hidden rounded-lg border ' +
               (active ? 'border-primary ring-2 ring-primary ring-offset-1 ring-offset-background' : '')}>
-              <PhotoSurveyViewport imageUrl={item.imageUrl} alt={title} view={view} onView={setView} drawing={drawing} box={review?.box}
+              <PhotoSurveyViewport imageUrl={item.imageUrl} alt={title} view={view} onView={setView} drawing={!fixed && drawing} box={review?.box}
                 zoomToMark={active ? zoomToMark : undefined}
                 activate={() => selectPhoto(item.id)} onBox={box => void mark(item, { box })} />
-              <button type="button" className="min-w-0 cursor-pointer p-2 text-left text-xs hover:bg-muted" aria-pressed={active}
+              <button type="button" className="min-w-0 cursor-pointer p-2 text-left text-xs hover:bg-muted" aria-pressed={active} disabled={fixed}
                 onClick={() => selectPhoto(item.id)} title={title}>
                 <span className="flex items-center gap-1 font-medium">
                   {item.retained && <BookmarkIcon className="size-3 shrink-0 fill-current" />}
-                  <span className="truncate">{title}</span>
+                  <span className="truncate">{fixed && t('固定参考') + ' · '}{title}</span>
                 </span>
                 <span className="mt-1 block truncate text-muted-foreground">
                   {source?.round && <>{label('轮次', 'Round', 'รอบ')} {source.round} · </>}
@@ -205,6 +234,7 @@ export function PhotoSurvey({ items, initialId, close }: {
       </div>
       <div className="min-w-0 space-y-2">
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+        {pinned && !current && <p role="status" className="text-sm">{t('当前筛选没有候选图，请更换筛选或取消固定。')}</p>}
         {current && <div className="flex flex-wrap items-center gap-2">
           <div className="flex flex-wrap items-center gap-1">
             <span className="mr-1 text-xs font-medium">#{current.index + 1} · {filterName('repair')}</span>
@@ -214,6 +244,10 @@ export function PhotoSurvey({ items, initialId, close }: {
               {filterName(key)}
             </Button>)}
             {current.review?.box && <>
+              {privacyReady && !saving && !outputIsPrivate(current.item, privacyMarks) && editableRasterHref(current.item.imageUrl) &&
+                <LocalInpaintButton key={reviewKey(current.item)} item={current.item} survey={{
+                  box:current.review.box, issues:current.review.issues.map(filterName).join(' / '), onSaved:close,
+                }} />}
               <Button size="icon-sm" variant="outline" aria-label={label('放大标记框', 'Zoom to mark', 'ซูมกรอบ')}
                 onClick={() => { setDrawing(false); zoomToMark.current?.() }}><Maximize2Icon /></Button>
               <Button size="sm" variant="outline" disabled={saving} onClick={() => void mark(current.item, { box: undefined })}>

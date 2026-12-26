@@ -1,6 +1,7 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { Section } from '@/components/common/FormSection'
 import { PageHeader } from '@/components/common/PageHeader'
+import { VersionLog } from '@/components/layout/VersionLog'
 import { ProjectResources } from '@/components/common/ProjectResources'
 import { Badge } from '@/components/ui/badge'
 import { FAN_COSTUME_CLAIM } from '@/lib/fanCostumePack'
@@ -15,7 +16,7 @@ export const Route = createFileRoute('/guide')({
 function GuidePage() {
   return (
     <>
-      <PageHeader title={t('使用指南与免责声明')} />
+      <PageHeader title={t('使用指南与免责声明')} actions={<VersionLog />} />
 
       <ProjectResources />
 
@@ -45,6 +46,28 @@ function GuidePage() {
         </div>
       </Section>
 
+      <Section title={t('创作常见问题')} className="@lg/section:grid-cols-2">
+        {[
+          ['角色设定怎么用？',
+            '在「角色设定库」联网加载上游角色卡，或选本地设定图。到合成台再选姿势。图 1 定人物和服装，图 2 定动作；点「返回自由组合」恢复原配方。'],
+          ['怎么接着拍？',
+            '写真导演可先试 4 轮。重开系列卡，点「选中剩余」并核对变更。顺序执行时「本次最多新发」按张计，不是费用上限；暂停或重启后需要再次确认。'],
+          ['怎么把整批原图留下？',
+            '桌面版在写真导演勾「本批存到文件夹」。写入失败时先检查空间和权限，再从批次里补存，不要点重新生成。私密成片不外存，注意目录是否会自动同步。'],
+          ['怎么对比、局部修图？',
+            '整组选片中点「固定左图」，J 看下一张，K 看上一张。框选问题后点「按框局部修图」，涂红要修的部分，用保护笔锁住细节。框不是蒙版，确认提交才调用修图服务。'],
+          ['怎么找姿势、跳过问题视角？',
+            '用空格分开关键词，例如「俯视 坐姿」。在姿势大图点「跳过此视角」，线稿和深度图一起隐藏，其他视角保留。在「已跳过」中可恢复。'],
+          ['3D 摆姿前后怎么检查？',
+            '点「检查手脚与支撑」查看已锁关节偏移，点「侧看」检查接触，返回不改变输出机位。未锁定、未绑定不算通过，也不检测全身穿插。'],
+        ].map(([question, answer]) => (
+          <details key={question} className="rounded-xl bg-background p-4 text-sm">
+            <summary className="cursor-pointer font-medium">{t(question)}</summary>
+            <p className="mt-2 leading-relaxed text-muted-foreground">{t(answer)}</p>
+          </details>
+        ))}
+      </Section>
+
       <Section title={t('3D 摆姿：保存和打开可编辑工程')} className="@lg/section:grid-cols-1">
         <div className="space-y-2 rounded-2xl bg-background p-4 text-sm text-muted-foreground">
           <p>{t('在摆姿台的「可编辑工程」导出 ZIP。换电脑后用「导入工程 ZIP」，先核对快照，再打开编辑。不要解压，也不要把三通道出图 ZIP 当作工程。')}</p>
@@ -63,8 +86,9 @@ function GuidePage() {
       <Section title={t('T8粉丝套装：如何导入')} className="@lg/section:grid-cols-1">
         <div className="space-y-3 rounded-2xl bg-background p-4 text-sm">
           <p className="font-medium">{FAN_COSTUME_CLAIM}</p>
+          <p>{t('PNG 原图包不走「导入套装 ZIP」。')}{' '}{t('先解压，再到「服装穿搭库 → 上传服装」选择 PNG 图片。')}</p>
           <ol className="list-decimal space-y-1.5 pl-5 text-muted-foreground">
-            <li>{t('领取的是套装 ZIP，不用解压；如果还收到客户端 ZIP，只解压客户端。')}</li>
+            <li>{t('仅 T8 套装 ZIP 可直接导入。请勿解压套装，客户端另行解压。')}</li>
             <li>{t('打开服装穿搭库，点右上角「导入套装 ZIP」，选择领取的压缩包。')}</li>
             <li>{t('核对新增数量和占用空间，点击确认导入。随后在「T8粉丝套装」按套装包查看；合成台也可直接选择服装。')}</li>
           </ol>

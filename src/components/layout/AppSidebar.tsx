@@ -14,6 +14,7 @@ import {
   SidebarRail,
 } from '@/components/ui/sidebar'
 import { useStudio } from '@/store/studioStore'
+import { VersionLog } from './VersionLog'
 import { activeNavTo, navGroups } from './nav'
 import { t } from '@/i18n'
 import { T8_PROJECT_URL, UPSTREAM_PROJECT_URL } from '@/lib/projectLinks'
@@ -78,7 +79,7 @@ export function AppSidebar() {
                   <SparklesIcon className="size-4" />
                 </div>
                 <div className="grid flex-1 text-left text-xs leading-tight">
-                  <span className="truncate font-semibold">{t('角色配方槽 ({count}/3)', { count })}</span>
+                  <span className="truncate font-semibold">{recipe.portrait?.settingCard ? t('角色设定 ({count}/2)', { count }) : t('角色配方槽 ({count}/3)', { count })}</span>
                   <span className="truncate text-[11px] text-muted-foreground">
                     {count === 0 ? t('未选择 · 点击去捏人') : t('点击进入 AI 合成台')}
                   </span>
@@ -86,6 +87,7 @@ export function AppSidebar() {
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
+          <SidebarMenuItem><VersionLog sidebar /></SidebarMenuItem>
           <SidebarMenuItem>
             <SidebarMenuButton size="sm" asChild tooltip={t('T8 版仓库')}>
               <a href={T8_PROJECT_URL} target="_blank" rel="noopener noreferrer" className="text-xs text-muted-foreground">

@@ -1,3 +1,4 @@
+import { galleryMatcher } from '@/lib/gallerySearch'
 import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
 import { useSuspenseQuery } from '@tanstack/react-query'
@@ -14,6 +15,8 @@ import {
   SearchIcon,
 } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
+import { setPoseSkip } from '@/lib/poseSkips'
+import { assetIsPrivate } from '@/lib/manualPrivacy'
 import { toast } from '@/lib/notifications'
 import { ANGLES, isNsfwPose, isNsfwPoseSystem, isT8Pose, posesQuery } from '@/api/gallery'
 import { CatalogOrder } from '@/components/common/CatalogOrder'
@@ -31,7 +34,7 @@ import { CUSTOM_REFERENCE_SECTIONS, poseImagePath, poseThumbPath } from '@/lib/r
 import { cn } from '@/lib/utils'
 import { useStudio } from '@/store/studioStore'
 import type { PoseGroup, PoseItem } from '@/types/gallery'
-import { localSearchText, poseName, t, term } from '@/i18n'
+import { useLang, poseName, t, term } from '@/i18n'
 
 export const Route = createFileRoute('/poses')({
   staticData: { title: '动作姿势库' },
@@ -57,8 +60,11 @@ function PosesPage() {
 
 function BuiltInPoses() {
   const { data } = useSuspenseQuery(posesQuery)
-  const { recipe, togglePose, safeMode, requestUnlockNsfw, poseDepthMode, setPoseDepthMode } = useStudio()
+  const { recipe, togglePose, privacyReady, privacyMarks, safeMode, requestUnlockNsfw, poseDepthMode, setPoseDepthMode } = useStudio()
 
+  const [showSkipped, setShowSkipped] = useState(false)
+  const skipped = data.skippedViews.filter(item => privacyReady && (!safeMode ||
+    (!isNsfwPose(item) && !assetIsPrivate(item, privacyMarks))))
   const [t8Only, setT8Only] = useState(false)
   const [line, setLine] = useState('')
   const [category, setCategory] = useState('all')
@@ -69,7 +75,16 @@ function BuiltInPoses() {
   const [page, setPage] = useState(1)
   const shown = page * (viewMode === 'single' ? 96 : 60)
   const [hoverAngles, setHoverAngles] = useState<Record<string, string>>({})
-  const [viewer, setViewer] = useState<{ groupIndex: number; item: PoseItem } | null>(null)
+  const [viewerState, setViewer] = useState<{ groupIndex: number; item: PoseItem } | null>(null)
+
+  function skipView(item: PoseItem, skip: boolean) {
+    try {
+      setPoseSkip(item, skip)
+      setViewer(null)
+      setHoverAngles({})
+      toast.success(t(skip ? '已跳过此视角，其他视角仍可用。' : '已恢复此视角。'))
+    } catch { toast.error(t('无法保存跳过设置，请检查本机存储。')) }
+  }
 
   const activeLine = safeMode && line && isNsfwPoseSystem(line) ? '' : line
 
@@ -92,7 +107,8 @@ function BuiltInPoses() {
     return [...new Set(filtered.map((x) => x.分类).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'zh-CN'))
   }, [baseItems, activeLine, t8Only])
 
-  const q = query.trim().toLowerCase()
+  const lang = useLang()
+  const q = useMemo(() => galleryMatcher(query, lang), [query, lang])
 
   const filteredSingles = useMemo(() => {
     const hits = baseItems.filter((it) => {
@@ -100,7 +116,7 @@ function BuiltInPoses() {
       if (activeLine && it.体系 !== activeLine) return false
       if (category !== 'all' && it.分类 !== category) return false
       if (angle && it.角度 !== angle) return false
-      if (q && !`${it.姿势名称} ${it.id} ${it.分类} ${it.姿势编号} ${it.体系} ${it.角度} ${it.检索} ${isT8Pose(it) ? 'T8原创' : ''} ${localSearchText([poseName(it), it.分类, it.体系, it.角度])}`.toLowerCase().includes(q)) return false
+      if (!q(it)) return false
       return true
     })
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
@@ -113,6 +129,7 @@ function BuiltInPoses() {
     return latest ? sortCatalogByDate(hits, (g) => g.items.map((item) => item.catalogAddedOn ?? '').sort().at(-1)) : hits
   }, [baseGroups, latest, matched])
 
+  const viewer = viewerState && filteredGroups[viewerState.groupIndex]?.items.some(item => item.id === viewerState.item.id) ? viewerState : null
   const resetFilters = () => {
     setLine('')
     setCategory('all')
@@ -213,6 +230,21 @@ function BuiltInPoses() {
                 {t('单张')}
               </Button>
             </div>
+            <Button size="sm" variant="outline" aria-label={t('管理跳过的视角')} onClick={() => setShowSkipped(true)}>
+              {t('已跳过')} ({skipped.length})
+            </Button>
+            <Dialog open={showSkipped} onOpenChange={setShowSkipped}>
+              <DialogContent className="max-h-[85dvh] overflow-y-auto">
+                <DialogHeader><DialogTitle>{t('管理跳过的视角')}</DialogTitle></DialogHeader>
+                <p className="text-sm text-muted-foreground">{t('从大图预览跳过单个视角。白模与深度图一起跳过，随机和排表也会避开；已提交的任务不受影响。')}</p>
+                {!skipped.length && <p className="text-sm">{t('当前没有可恢复的视角。')}</p>}
+                {skipped.map(item => <div key={item.id} className="flex items-center gap-3">
+                  <img loading="lazy" width="48" alt="" src={'/'+poseThumbPath(item, poseDepthMode)} />
+                  <span className="flex-1 text-sm">{item.姿势编号} · {poseName(item)} · {term(item.角度)}</span>
+                  <Button size="sm" variant="outline" onClick={()=>skipView(item,false)}>{t('恢复此视角')}</Button>
+                </div>)}
+              </DialogContent>
+            </Dialog>
             <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewer(null); setPage(1) }} />
       </div>
 
@@ -616,6 +648,7 @@ function BuiltInPoses() {
                   </div>
 
                   <div className="flex flex-col gap-2">
+                    <Button size="sm" variant="outline" onClick={() => skipView(it,true)}>{t('跳过此视角')}</Button>
                     <Button onClick={() => togglePose(it)} variant={picked ? 'secondary' : 'default'}>
                       {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}
                       {picked ? t('已在角色配方中（点击移除）') : t('加入角色配方（{mode}）', { mode: poseDepthMode ? t('深度图') : t('白模') })}

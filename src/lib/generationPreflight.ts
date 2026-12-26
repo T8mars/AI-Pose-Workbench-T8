@@ -1,3 +1,5 @@
+import { settingIssue } from './characterCatalog'
+import { skippedPose } from './poseSkips'
 import { localLoraRecipeIssue } from '@/lib/comfyLocalLora'
 import { editBranchIssue } from '@/lib/editBranch'
 import { comfyTextOnlyIssue } from '@/lib/comfyInputMode'
@@ -22,9 +24,11 @@ export function generationPreflight(
   let references = provider === 'comfyui' ? workflow?.count ?? 0 : referencePlan.length
   const resolved = renderReferencePrompt(config, recipe, prompt, { refs: referencePlan })
   let size = hub ? '由应用决定' : provider === 'comfyui' ? '由工作流决定' : '由模型决定'
-  let issue: string | undefined = requireKey && provider !== 'comfyui' && !endpoint.apiKey.trim() ? '请先配置当前渠道的 API Key。' : undefined
+  let issue: string | undefined = skippedPose(recipe.pose) ? '此视角已跳过，请换一个或在动作姿势库中恢复。' : requireKey && provider !== 'comfyui' && !endpoint.apiKey.trim() ? '请先配置当前渠道的 API Key。' : undefined
   const block = (message: string) => { issue ??= message }
 
+  const setting = settingIssue(recipe, provider, config.sendStitchedSheet)
+  if (setting) block(setting)
   const deliveryIssue = referenceDeliveryIssue(config, recipe)
   if (recipe.editBranch?.target !== 'mask' && resolved.problems.length) block(referenceRoleError(resolved.problems[0]))
   if (deliveryIssue) block(deliveryIssue)

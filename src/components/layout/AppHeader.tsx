@@ -32,6 +32,10 @@ export function AppHeader() {
   const selectedCount = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length
 
   const handleRandom = async () => {
+    if (recipe.portrait?.settingCard) {
+      randomizeRecipe({ poses: (await qc.ensureQueryData(posesQuery)).items })
+      return
+    }
     const [posesRes, costumes, portraits] = await Promise.all([
       qc.ensureQueryData(posesQuery),
       qc.ensureQueryData(costumesQuery),
@@ -85,7 +89,7 @@ export function AppHeader() {
         </Button>
         <Button variant="outline" size="sm" onClick={handleRandom} className="hidden @3xl/header:inline-flex">
           <DicesIcon className="size-3.5" />
-          {t('随机捏人')}
+          {recipe.portrait?.settingCard ? t('随机换姿势') : t('随机捏人')}
         </Button>
         <Button size="sm" asChild>
           <Link to="/studio" aria-label={t('AI 合成台，已选 {n} 项参考图', { n: selectedCount })}>
@@ -93,7 +97,7 @@ export function AppHeader() {
             <span className="hidden @lg/header:inline">{t('AI 合成台')}</span>
             {selectedCount > 0 && (
               <span className="ml-1 rounded-full bg-primary-foreground/20 px-1.5 py-0.2 text-[11px] font-bold">
-                {selectedCount}/3
+                {selectedCount}/{recipe.portrait?.settingCard ? 2 : 3}
               </span>
             )}
           </Link>

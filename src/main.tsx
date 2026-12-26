@@ -1,3 +1,5 @@
+import { activePoseCatalog, posesQuery } from '@/api/gallery'
+import { watchPoseSkips } from '@/lib/poseSkips'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
@@ -20,6 +22,11 @@ const queryClient = new QueryClient({
     },
   },
 })
+
+const stopWatchingSkips = watchPoseSkips(() => {
+  queryClient.setQueryData(posesQuery.queryKey, current => current && activePoseCatalog(current.allItems))
+})
+if (import.meta.hot) import.meta.hot.dispose(stopWatchingSkips)
 
 const router = createRouter({
   routeTree,

@@ -54,6 +54,15 @@ export async function createRig(canvas,notify){
   up();applySupport(supportTools.preset(id,support));framed(cam.position.clone().sub(orbit.target));shot=camera();updatedSkin()
  }
  function supportSnap(id){up();applySupport(supportTools.align(support,id));updatedSkin()}
+ function inspectSide(id){
+  if(!/^(hand|foot)_[lr]$/.test(id)||!bones[id])throw Error('该关节未绑定。')
+  const previous=camera()
+  const center=bones[id].getWorldPosition(V())
+  const eye=center.clone().add(V(id.endsWith('_l')?.94:-.94,.08,.04))
+  setRigCamera({p:eye.toArray(),t:center.toArray(),zoom:1})
+  // A temporary viewport only: never adopt this camera as the output shot.
+  return ()=>setRigCamera(previous)
+ }
  function supportAudit(){return supportTools.measure(support)}
  function stageSet(h){stage=Math.max(0,Math.min(.6,+h||0));pad.visible=stage>.001;pad.scale.y=Math.max(.001,stage);pad.position.set(-.25,stage/2,.14);draw()}
  function say(s){if(lastWarning.text!==s){lastWarning.text=s;notify('status',s)}}
@@ -313,7 +322,7 @@ export async function createRig(canvas,notify){
    const channel=depth==='skeleton'?'skeleton':depth?'depth':'model'
    return (await captureBundle({angle,channels:[channel],fit:false})).images[channel]
  }
- return {load,mode:setMode,dragTool,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,supportSet,supportPose,supportSnap,supportAudit,pose,restore,view,adopt:()=>{shot=camera()},capture,captureBundle,resize,
+ return {load,mode:setMode,dragTool,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,supportSet,supportPose,supportSnap,supportAudit,limbAudit:()=>controls.limbAudit(),inspectSide,pose,restore,view,adopt:()=>{shot=camera()},capture,captureBundle,resize,
   cancel:()=>{const changed=gest?.moved;up();return changed},get kind(){return kind},get supported(){return supported},get keys(){return Object.keys(bones)},get selected(){return selected},get modelSha(){return modelSha},
   dispose(){dead=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();Object.entries(evs).forEach(([e,h])=>canvas.removeEventListener(e,h));release(host);release(grid);release(pad);furniture.clear();propMesh.dispose();propMaterial.dispose();markerGeo.dispose();matList.forEach(m=>m.dispose());modelMaterial.dispose();rend.dispose();rend.forceContextLoss()}
  }

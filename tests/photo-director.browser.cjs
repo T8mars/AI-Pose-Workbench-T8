@@ -166,6 +166,13 @@ const root=process.env.T8_PHOTO_QA
  await noteArea.evaluate(t=>t.setSelectionRange(3,10))
  await b('插入变量总轮数',dlg).click()
  assert.equal(await noteArea.inputValue(),'第{{总轮数}}拍')
+ // Do not let a delayed caret restoration eat the first part of a fast paste.
+ assert.deepEqual(await noteArea.evaluate(async t=>{
+   const inserted=[document.activeElement===t,t.selectionStart,t.selectionEnd]
+   t.select()
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+   return [inserted,t.selectionStart,t.selectionEnd]
+ }),[[true,8,8],0,9])
  await noteArea.fill('字'.repeat(794)+'{{动作}}')
  await noteArea.evaluate(t=>t.setSelectionRange(796,796))
  await b('插入变量场景',dlg).click()

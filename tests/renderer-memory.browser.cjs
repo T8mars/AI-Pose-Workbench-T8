@@ -99,7 +99,7 @@ async function main(){
     console.log('INPUT',JSON.stringify(seedData))
     console.log('DETAIL',JSON.stringify(rows))
     console.log('SUMMARY',JSON.stringify({version,unit:'MiB',rssAtHistory:rows[1].rss,finalRSS:lastRow.rss,peak:lastRow.peak,private:lastRow.private,originals:lastRow.originals,shown:lastRow.shown,posts:lastRow.writes}))
-    if(version==='2.5.0')assert(rows.every(x=>x.originals===0))
+    if(['2.5.0','2.5.1'].includes(version))assert(rows.every(x=>x.originals===0))
     assert(lastRow.shown>0)
  }finally{await app.close().catch(()=>{})}
 }

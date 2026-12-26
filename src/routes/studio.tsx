@@ -1,3 +1,6 @@
+import { SerialPermit } from '@/components/studio/SerialPermit'
+import { newSubmissionLimit } from '@/lib/seedanceBatch'
+import { CharacterLibraryButton } from '@/components/studio/CharacterLibrary'
 import { HairDesigner } from '@/components/studio/HairDesigner'
 import { replaceHairLayer } from '@/lib/hairDesign'
 import { DraftNotice } from '@/components/common/DraftNotice'
@@ -103,6 +106,7 @@ import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { outputIsPrivate,recipeIsPrivate,isMarked } from '@/lib/manualPrivacy'
 import { historyMediaStatus, recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { PoseSequenceEditor } from '@/components/studio/PoseSequenceEditor'
+import { checkPoseList } from '@/lib/poseSkips'
 import { MAX_POSE_SEQUENCE, planExplicitPoseSequence, PoseSequenceError, poseSequenceKey, validPoseSequenceLength, type PoseSequenceRow } from '@/lib/poseSequence'
 import type { PoseItem } from '@/types/gallery'
 import type {
@@ -131,7 +135,7 @@ function StudioPage() {
   const { batch: targetBatch, item: targetItem } = Route.useSearch()
   const {
     hydrated, activeTask, resumeGeneration, comfyProfileCanSubmit, stopTracking, abandonTask, recoverProviderTask, seedanceBatch, customPoses, safeMode, poseDepthMode,
-    recipe,privacyReady,privacyMarks,setDraftPrivate,draftLocked,
+    recipe,privacyReady,privacyMarks,setDraftPrivate,draftLocked,chooseSetting,
     apiConfig,
     history,
     customPrompt,
@@ -167,6 +171,7 @@ function StudioPage() {
   const [comparisonResult, setComparisonResult] = useState<GenerationHistoryItem | null>(null)
   const [batchCount, setBatchCount] = useState<number>(1)
   const [openGallerySlot, setOpenGallerySlot] = useState<ReferenceSlot | null>(null)
+  const [serialCap,setSerialCap]=useState('')
   const [serialMode, setSerialMode] = useState(false)
   const [serialKind, setSerialKind] = useState<'random' | 'fixed'>('random')
   const [poseSequence, setPoseSequence] = useState<PoseSequenceRow[]>([])
@@ -204,12 +209,14 @@ function StudioPage() {
   const maskedEdit = recipe.editBranch?.target === 'mask' ? recipe.editBranch : undefined
   const maskedGuideMissing = Boolean(maskedEdit?.guideRequired && !maskedGuideReady)
   const useBatch = !maskedEdit && isBatchProvider(activeProvider)
-  const canSerial = !maskedEdit && isRunningHubProvider(activeProvider)
+  const setting = recipe.portrait?.settingCard ? recipe.portrait : null
+  const canSerial = !setting && !maskedEdit && isRunningHubProvider(activeProvider)
   const serial = canSerial && serialMode
   const fixedSerial = serial && serialKind === 'fixed'
   const previewRecipe = fixedSerial && poseSequence[0] ? { ...recipe, pose: poseSequence[0].pose } : recipe
   const effectiveRounds = fixedSerial ? poseSequence.length : serialRounds
-  const serialReady = !serial || (!activeTask && (fixedSerial
+  const maxNew=newSubmissionLimit(serialCap)
+  const serialReady = !serial || (maxNew!==null && !activeTask && (fixedSerial
     ? !!recipe.portrait && !!recipe.costume && validPoseSequenceLength(poseSequence.length)
     : REFERENCE_SLOTS.some(slot => serialSlots[slot]) && REFERENCE_SLOTS.every(slot => !serialSlots[slot] || Boolean(recipe[slot]))))
   const legacyRunningHub = isRunningHubProvider(activeTask?.task?.provider ?? activeTask?.provider)
@@ -462,6 +469,7 @@ function StudioPage() {
 
 
   const processFiles = async (files: File[]) => {
+    if (setting) { toast.info(t('角色设定仅使用设定卡与姿势。')); return }
     if (!files.length) return
     if (uploadingSlot !== null) { toast.error(t('图片处理中，请稍后再添加。')); return }
     if (activeProvider === 'pixai') { toast.error(t('PixAI 仅支持三张独立参考图，请使用各槽位的上传按钮')); return }
@@ -508,6 +516,10 @@ function StudioPage() {
   })
 
   const handleRandom = async () => {
+    if (recipe.portrait?.settingCard) {
+      randomizeRecipe({ poses: (await qc.ensureQueryData(posesQuery)).items })
+      return
+    }
     const [posesRes, costumes, portraits] = await Promise.all([
       qc.ensureQueryData(posesQuery),
       qc.ensureQueryData(costumesQuery),
@@ -605,6 +617,8 @@ function StudioPage() {
     setSerialPlanning(true)
     try {
       if (fixedSerial) {
+        try { checkPoseList(poseSequence.map(row => row.pose)) }
+        catch (error) { toast.error((error as Error).message); return }
         const needsBuiltin = poseSequence.some(row => row.pose.source !== 'upload')
         const builtin = needsBuiltin ? (await qc.ensureQueryData(posesQuery)).items : []
         const ordered = planExplicitPoseSequence(recipe, poseSequence, [...builtin, ...customPoses.items], safeMode)
@@ -618,7 +632,7 @@ function StudioPage() {
           try { await image.decode() }
           catch { throw new PoseSequenceError('missing', pose.姿势编号 || pose.id) }
         }
-        await seedanceBatch.drive({ serial: rows, fixedPoseSequence: true })
+        await seedanceBatch.drive({ serial: rows, fixedPoseSequence: true, maxNew:maxNew??undefined })
         return
       }
       const [poses, costumes, portraits] = await Promise.all([
@@ -631,7 +645,7 @@ function StudioPage() {
         portraits, costumes: costumes.filter(item => !safeMode || !isNsfwCostume(item)),
         poses: poses.filter(item => !safeMode || !isNsfwPose(item)),
       }, recipe.pose?.useDepth ?? poseDepthMode)
-      await seedanceBatch.drive({ serial: recipes.map(next => ({
+      await seedanceBatch.drive({ maxNew:maxNew??undefined, serial: recipes.map(next => ({
         recipe: next, prompt: withStyle(replaceHairLayer(customPrompt ?? buildStudioRecipePrompt(next, apiConfig), next, apiConfig)),
       })) })
     } catch (failure) {
@@ -703,10 +717,10 @@ function StudioPage() {
         title={t('AI 写真创作工作台')}
         actions={<>
           <NamedDraftShelf />
-          <CreativeCardShelf />
-          <RunningHubAngleEdit provider={isRunningHubProvider(activeProvider) ? activeProvider : undefined}
+          {!setting && <CreativeCardShelf />}
+          {!setting && <RunningHubAngleEdit provider={isRunningHubProvider(activeProvider) ? activeProvider : undefined}
             keys={{ 'runninghub-cn': apiConfig.providers['runninghub-cn'].apiKey, 'runninghub-global': apiConfig.providers['runninghub-global'].apiKey }}
-            privateDraft={currentPrivate} disabled={batchControlsDisabled || hasQueuedBatch} />
+            privateDraft={currentPrivate} disabled={batchControlsDisabled || hasQueuedBatch} />}
           <Button variant="outline" size="sm" asChild><Link to="/history"><HistoryIcon />{t('历史记录')}</Link></Button>
           {activeProvider === 'comfyui' ? <ComfyConnectionStatus compact /> : <Button variant="outline" size="sm" asChild>
             <Link to="/settings">
@@ -729,10 +743,10 @@ function StudioPage() {
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDropFiles}
         >
-          {!maskedEdit && <PhotoDirector disabled={batchControlsDisabled || !!activeTask} />}
+          {!setting && !maskedEdit && <PhotoDirector disabled={batchControlsDisabled || !!activeTask} />}
           {/* 1. 参考图组合 */}
           <Section
-            title={t('1. 参考图组合')}
+            title={t(setting?'1. 角色设定 + 姿势':'1. 参考图组合')}
             className="@lg/section:grid-cols-1"
             actions={
               <div className="flex flex-wrap items-center gap-1.5">
@@ -744,6 +758,7 @@ function StudioPage() {
                   className="hidden"
                   onChange={handleUploadFiles}
                 />
+                {!recipe.editBranch&&<CharacterLibraryButton disabled={batchControlsDisabled}/>}
                 <ReferenceGalleryPicker disabled={uploadingSlot !== null || randomizingSlot !== null}
                   openSlot={openGallerySlot} onOpenSlot={slot => {
                     setOpenGallerySlot(slot)
@@ -759,9 +774,9 @@ function StudioPage() {
                   onClick={handleRandom}
                 >
                   <DicesIcon className="size-3.5" />
-                  {t('随机')}
+                  {setting ? t('随机换姿势') : t('随机')}
                 </Button>
-                {hasAnyRef && hasStitchRefs && (
+                {!setting && hasAnyRef && hasStitchRefs && (
                   <Button
                     variant="ghost"
                     size="sm"
@@ -783,7 +798,14 @@ function StudioPage() {
               </div>
             )}
             {/* 3 个核心图库槽位：手机端单列舒展展示，平板/桌面端三列并排 */}
-            <div className="grid min-w-0 grid-cols-1 gap-2 @min-[42rem]/section:grid-cols-3">
+            <div className={setting?'grid min-w-0 grid-cols-1 gap-2 @min-[34rem]/section:grid-cols-2':'grid min-w-0 grid-cols-1 gap-2 @min-[42rem]/section:grid-cols-3'}>
+              {setting ? <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-background p-2.5">
+                <button type="button" className="cursor-zoom-in" onClick={()=>setZoomImageUrl(setting.原图)}>
+                  <img className="mx-auto max-h-40 w-full rounded-lg object-contain" src={setting.缩略图} alt={setting.标题}/>
+                </button>
+                <p className="text-xs font-medium">{t('图 1 · 角色设定卡')} · {setting.标题}</p>
+                <Button variant="outline" size="sm" onClick={()=>void chooseSetting(null).catch(err=>toast.error(t(err.message)))}>{t('返回自由组合')}</Button>
+              </div> : <>
               {/* 人像槽 */}
               <div className={`relative flex min-w-0 flex-wrap items-start gap-2.5 rounded-xl bg-background p-2.5 ${showReferenceErrors && missingReferences.includes('人像') ? 'ring-1 ring-destructive' : ''}`}>
                 {recipe.portrait ? (
@@ -896,6 +918,8 @@ function StudioPage() {
                 {randomControls('costume', '服装')}
               </div>
 
+              {/* end mix slots */}
+              </>}
               {/* 姿势槽 */}
               <div className={`relative flex min-w-0 flex-wrap items-start gap-2.5 rounded-xl bg-background p-2.5 ${showReferenceErrors && missingReferences.includes('姿势') ? 'ring-1 ring-destructive' : ''}`}>
                 {recipe.pose ? (
@@ -990,7 +1014,7 @@ function StudioPage() {
               </div>
             </div>
 
-            {/* 附加参考图列表 + 可视化拖拽/粘贴上传框 */}
+            {setting ? <p className="text-xs text-muted-foreground">{t('仅发送设定卡和姿势。切回自由组合可恢复原参考与提示词。')}</p> :
             <div className="space-y-2 pt-1">
               {extraImages.length > 0 && (
                 <div className="grid min-w-0 grid-cols-1 gap-2 @min-[42rem]/section:grid-cols-3">
@@ -1086,7 +1110,7 @@ function StudioPage() {
                 </div>
               )}
               </>}
-            </div>
+            </div>}
           </Section>
 
           {/* 2. 协议、模型与可折叠高级参数 */}
@@ -1114,7 +1138,10 @@ function StudioPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {PROVIDER_ORDER.map((pid) => (
+                  {setting && !isBatchProvider(activeProvider) && (
+                    <SelectItem value={activeProvider} disabled>{t(providerMeta.name)} · {t('请切换渠道')}</SelectItem>
+                  )}
+                  {PROVIDER_ORDER.filter(pid=>!setting||isBatchProvider(pid)).map((pid) => (
                     <SelectItem key={pid} value={pid}>
                       {t(PROVIDER_META[pid].name)}
                     </SelectItem>
@@ -1342,8 +1369,8 @@ function StudioPage() {
               </Select>
             </Field>
 
-            <HairDesigner disabled={batchControlsDisabled} serial={serial} privateDraft={currentPrivate}
-              referenceIssue={anglePlan.contract.issue || undefined} />
+            {!setting && <HairDesigner disabled={batchControlsDisabled} serial={serial} privateDraft={currentPrivate}
+              referenceIssue={anglePlan.contract.issue || undefined} />}
 
             {activeProvider === 'comfyui' && (
               <>
@@ -1772,7 +1799,7 @@ function StudioPage() {
                           {apiConfig.sendStitchedSheet ? t('同时发送拼图') : t('仅发单图序列')}
                         </span>
                         <Switch
-                          checked={apiConfig.sendStitchedSheet}
+                          disabled={!!setting} checked={apiConfig.sendStitchedSheet}
                           onCheckedChange={(v) => updateApiConfig({ sendStitchedSheet: v })}
                         />
                       </div>
@@ -1836,6 +1863,7 @@ function StudioPage() {
                 <Switch id="rh-serial-mode" checked={serial} onCheckedChange={setSerialMode} disabled={serialPlanning} />
               </div>
               {serial && <>
+                      <SerialPermit total={effectiveRounds} disabled={serialPlanning} value={serialCap} set={setSerialCap}/>
                 <div className="flex flex-wrap gap-2" role="group" aria-label={t('换样方式')}>
                   <Button type="button" size="sm" variant={serialKind === 'random' ? 'default' : 'outline'}
                     onClick={() => setSerialKind('random')} aria-pressed={serialKind === 'random'} disabled={serialPlanning}>{t('随机换样')}</Button>

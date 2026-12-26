@@ -18,11 +18,12 @@ import { costumeName, portraitStyle, portraitTitle, poseName, t } from '@/i18n'
 
 export function RecipeDock() {
   const { pathname } = useLocation()
-  const { recipe, apiConfig, customPrompt, hydrated, privacyReady, draftLocked, isGenerating, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe } = useStudio()
+  const { recipe, apiConfig, customPrompt, hydrated, privacyReady, draftLocked, isGenerating, chooseSetting, setPortrait, setCostume, setPose, toggleRecipePoseDepth, clearRecipe, randomizeRecipe } = useStudio()
   const qc = useQueryClient()
   const extraCount = (recipe.extraImages || []).length
   const workflowImages = apiConfig.activeProvider === 'comfyui' && recipe.workflowImagesIdentity === workflowIdentity(apiConfig.comfyuiParams.workflowJson)
     ? Object.entries(recipe.workflowImages || {}) : []
+  const setting = !!recipe.portrait?.settingCard
   const count = [recipe.portrait, recipe.costume, recipe.pose].filter(Boolean).length + extraCount + workflowImages.length
 
   // 在合成台、设置页、指南页隐藏底部悬浮栏，避免与页面内组件重复
@@ -33,6 +34,10 @@ export function RecipeDock() {
   if (!hydrated || !privacyReady || draftLocked) return <DraftNotice />
 
   const handleRandom = async () => {
+    if (recipe.portrait?.settingCard) {
+      randomizeRecipe({ poses: (await qc.ensureQueryData(posesQuery)).items })
+      return
+    }
     const [posesRes, costumes, portraits] = await Promise.all([
       qc.ensureQueryData(posesQuery),
       qc.ensureQueryData(costumesQuery),
@@ -62,7 +67,7 @@ export function RecipeDock() {
   return (
     <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-30 mx-auto mt-4 w-full max-w-5xl [@media(max-height:30rem)]:static">
       <div className="flex flex-col gap-2 rounded-2xl border border-border/80 bg-card/95 p-2 shadow-lg backdrop-blur-md @3xl/main:flex-row @3xl/main:items-center @3xl/main:justify-between sm:px-3.5 sm:py-2.5">
-        <div className="grid min-w-0 max-w-full flex-1 grid-cols-3 gap-1.5 sm:gap-2">
+        <div className={`grid min-w-0 max-w-full flex-1 gap-1.5 sm:gap-2 ${setting ? 'grid-cols-2' : 'grid-cols-3'}`}>
           {/* Slot 1: Portrait */}
           <div className="relative flex min-w-0 flex-col items-start gap-1.5 rounded-xl bg-muted/80 p-1.5 @md/main:flex-row @md/main:items-center sm:gap-2 sm:p-2">
             {recipe.portrait ? (
@@ -73,12 +78,12 @@ export function RecipeDock() {
                   className="h-8 w-7 shrink-0 rounded-md object-cover sm:h-10 sm:w-8"
                 />
                 <div className="min-w-0 max-w-full flex-1">
-                  <div className="truncate text-[11px] font-medium sm:text-xs">{portraitStyle(recipe.portrait)}</div>
+                  <div className="truncate text-[11px] font-medium sm:text-xs">{setting ? t('角色设定卡') : portraitStyle(recipe.portrait)}</div>
                 </div>
                 <button
                   type="button"
-                  aria-label={t('清除人像参考图')}
-                  onClick={() => setPortrait(null)}
+                  aria-label={setting ? t('返回自由组合') : t('清除人像参考图')}
+                  onClick={() => setting ? void chooseSetting(null).catch(err=>toast.error(t(err.message))) : setPortrait(null)}
                   className="absolute top-1 right-1 shrink-0 rounded-full p-0.5 text-muted-foreground hover:text-foreground @md/main:static"
                 >
                   <XIcon className="size-3" />
@@ -95,7 +100,7 @@ export function RecipeDock() {
           </div>
 
           {/* Slot 2: Costume */}
-          <div className="relative flex min-w-0 flex-col items-start gap-1.5 rounded-xl bg-muted/80 p-1.5 @md/main:flex-row @md/main:items-center sm:gap-2 sm:p-2">
+          {!setting && <div className="relative flex min-w-0 flex-col items-start gap-1.5 rounded-xl bg-muted/80 p-1.5 @md/main:flex-row @md/main:items-center sm:gap-2 sm:p-2">
             {recipe.costume ? (
               <>
                 <img
@@ -123,7 +128,7 @@ export function RecipeDock() {
                 <span className="truncate text-[11px] sm:text-xs">{t('服装')}</span>
               </Link>
             )}
-          </div>
+          </div>}
 
           {/* Slot 3: Pose */}
           <div className="relative flex min-w-0 flex-col items-start gap-1.5 rounded-xl bg-muted/80 p-1.5 @md/main:flex-row @md/main:items-center sm:gap-2 sm:p-2">
@@ -172,7 +177,7 @@ export function RecipeDock() {
         <div className="flex flex-wrap items-center justify-end gap-1.5">
           <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs" onClick={handleRandom}>
             <DicesIcon className="size-3.5" />
-            {t('随机')}
+            {setting ? t('随机换姿势') : t('随机')}
           </Button>
           {count > 0 && (
             <>

@@ -9,6 +9,14 @@ if (location.pathname === '/setup.html') {
     importBackup: () => ipcRenderer.invoke('gallery-storage:import'),
   })
 } else {
+  contextBridge.exposeInMainWorld('batchOutput', {
+    choose: input => ipcRenderer.invoke('batch-output:choose',input),
+    stage: input => ipcRenderer.invoke('batch-output:stage',input),
+    publish: handle => ipcRenderer.invoke('batch-output:publish',handle),
+    cancel: handle => ipcRenderer.invoke('batch-output:cancel',handle),
+    audit: input => ipcRenderer.invoke('batch-output:audit',input),
+    reveal: input => ipcRenderer.invoke('batch-output:reveal',input),
+  })
   contextBridge.exposeInMainWorld('workbenchHealth', {
     status: () => ipcRenderer.invoke('health:status'),
     takeFresh: () => ipcRenderer.invoke('health:take-fresh'),

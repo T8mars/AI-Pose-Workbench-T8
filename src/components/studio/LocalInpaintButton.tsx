@@ -17,6 +17,10 @@ import { ReviewedBackgroundEdgeButton } from './ReviewedBackgroundEdgeButton'
 import { MaskedContactReviewButton } from './MaskedContactReviewButton'
 import type { GenerationHistoryItem } from '@/types/gallery'
 
+import { surveyFocus, surveyMatte } from '@/lib/surveyRetouch'
+import type { Rect } from '@/lib/photoSurvey'
+
+type SurveyTarget = { box: Rect; issues: string; onSaved: () => void }
 type Scope = 'free' | InpaintTemplate
 type MaskLayer = { kind:'brush'; stroke:InpaintStroke; guard?:boolean } | { kind:'polygon'; points:InpaintPoint[]; erase:boolean } |
   {kind:'color';bits:Uint8Array;initial:boolean} | {kind:'edge';patch:RetouchEdgePatch;erase:boolean}
@@ -53,17 +57,19 @@ function paintLayer(ctx:CanvasRenderingContext2D,layer:MaskLayer) {
   ctx.restore()
 }
 
-export function LocalInpaintButton({ item, compact = false }: { item: GenerationHistoryItem; compact?: boolean }) {
+export function LocalInpaintButton({ item, compact = false, survey }: { item: GenerationHistoryItem; compact?: boolean; survey?: SurveyTarget }) {
   const [open, setOpen] = useState(false)
   const [handoff,setHandoff]=useState<ContactMaskHandoff>()
+  const name = survey ? t('按框局部修图') : t('局部修图')
   function changeOpen(next:boolean){setOpen(next);if(!next)setHandoff(undefined)}
   return <><Dialog open={open} onOpenChange={changeOpen}>
     <DialogTrigger asChild><Button type="button" size={compact ? 'icon-sm' : 'sm'} variant="outline"
-      aria-label={t('局部修图')} title={t('局部修图')}><BrushIcon />{!compact && t('局部修图')}</Button></DialogTrigger>
-    {open && <LocalInpaintEditor key={handoff?handoff.binding.itemId+":prepared":item.id} item={item} handoff={handoff} close={() => changeOpen(false)} />}
+      aria-label={name} title={name}><BrushIcon />{!compact && name}</Button></DialogTrigger>
+    {open && survey && <BrushInpaintEditor item={item} survey={survey} close={()=>changeOpen(false)} />}
+    {open && !survey && <LocalInpaintEditor key={handoff?handoff.binding.itemId+":prepared":item.id} item={item} handoff={handoff} close={() => changeOpen(false)} />}
   </Dialog>
-    <ReviewedBackgroundEdgeButton item={item} compact={compact} />
-    <MaskedContactReviewButton item={item} compact={compact} continueEdit={value=>{setHandoff(value);setOpen(true)}} />
+    {!survey && <><ReviewedBackgroundEdgeButton item={item} compact={compact} />
+    <MaskedContactReviewButton item={item} compact={compact} continueEdit={value=>{setHandoff(value);setOpen(true)}} /></>}
   </>
 }
 
@@ -129,7 +135,9 @@ function PreparedMaskEditor({handoff,close}:{handoff:ContactMaskHandoff;close:()
   </DialogContent>
 }
 
-function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; close: () => void }) {
+function BrushInpaintEditor({ item, close, survey }: { item: GenerationHistoryItem; close: () => void; survey?: SurveyTarget }) {
+  const [focused, setFocused] = useState(!!survey)
+  const focus = survey && focused ? surveyFocus(survey.box) : undefined
   const { apiConfig, startMaskedEditBranch } = useStudio()
   const navigate = useNavigate()
   const overlay = useRef<HTMLCanvasElement | null>(null)
@@ -185,11 +193,12 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
     const rgba = buffer.ctx.getImageData(0,0,width,height).data
     const data = new Uint8Array(width*height)
     for (let i=0;i<data.length;i++) data[i] = rgba[i*4+3]
-    const guardRgba = template && guards.current?.ctx.getImageData(0,0,width,height).data
+    const guardRgba = (survey || template) && guards.current?.ctx.getImageData(0,0,width,height).data
     const guardAlpha = guardRgba ? new Uint8Array(data.length) : undefined
     if (guardRgba && guardAlpha) {
       for (let i=0;i<guardAlpha.length;i++) guardAlpha[i]=guardRgba[i*4+3]
     }
+    if (survey) return surveyMatte(data,width,height,feather,survey.box,guardAlpha)
     return templateMatte(data,width,height,feather,template,guardAlpha)
   }
 
@@ -210,12 +219,20 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
       }
       ctx.putImageData(colors,0,0)
     } else {
+      ctx.save()
+      if (survey) {
+        const {x,y,width:w,height:h}=survey.box
+        ctx.beginPath()
+        ctx.rect(x*width,y*height,w*width,h*height)
+        ctx.clip()
+      }
       ctx.drawImage(buffer.canvas,0,0)
       ctx.globalCompositeOperation = 'source-in'
       ctx.fillStyle = scope==='background'?'#00c5bd':'#ff2650'
       ctx.fillRect(0,0,width,height)
       ctx.globalCompositeOperation = 'source-over'
       if (guards.current) ctx.drawImage(guards.current.canvas,0,0)
+      ctx.restore()
       const [first,...rest]=polygon.current
       if (first) {
         const line=Math.max(2,width/480)
@@ -365,7 +382,7 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
       setPreview(false);setCoverage(undefined);show()
       return
     }
-    active.current={ id:e.pointerId, guard:tool==='guard', stroke:{points:[point], radius, erase:tool==='guard'?template==='garment':erase} }
+    active.current={ id:e.pointerId, guard:tool==='guard', stroke:{points:[point], radius, erase:tool==='guard'?!!survey||template==='garment':erase} }
     e.currentTarget.setPointerCapture(e.pointerId)
     strokeMask(raw.current.ctx,active.current.stroke)
     setPreview(false);setCoverage(undefined)
@@ -391,6 +408,7 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
   }
   async function save() {
     if (!dims || !provider || !cloudReady || pending || active.current || draftScope || polygon.current.length || edge.current
+      || survey && (!preview || !coverage?.editable)
       || template && (!preview || !coverage?.editable || !coverage.protected || !description.trim())) return
     setError('')
     setPending(true)
@@ -399,10 +417,11 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
       if (template && !finalMask.some(value=>value===0)) throw new Error(t('模板必须同时包含修改区与保护区。'))
       const png=await encodeInpaintMask(finalMask,dims.width,dims.height)
       await startMaskedEditBranch(item.id,{ maskPng:png,width:dims.width,height:dims.height,cloudProvider:provider,
-        ...(template?{template,...(colorGuide?{targetColor}:{})}:{}) },template?description.trim():undefined,guide)
+        ...(template?{template,...(colorGuide?{targetColor}:{})}:{}) },template?description.trim():undefined,guide,survey?{surveyItem:item}:undefined)
       setClosing(true)
       toast.success(t('已保存蒙版草稿，未提交生成。'))
       close()
+      survey?.onSaved()
       void navigate({ to:'/studio' })
     } catch (failure) { setError(failure instanceof Error ? failure.message : t('无法创建编辑分支。')) }
     finally { setPending(false) }
@@ -410,7 +429,11 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
 
   return <DialogContent className="max-h-[94dvh] max-w-5xl overflow-auto sm:max-w-5xl" onEscapeKeyDown={event => { if (pending) event.preventDefault() }} onPointerDownOutside={event => { if (pending) event.preventDefault() }}>
     <DialogHeader><DialogTitle>{t('局部修图')}</DialogTitle><DialogDescription>{t('涂红需要改动的区域。其余区域从原图保留，不会被生成结果覆盖。')}</DialogDescription></DialogHeader>
-    {INPAINT_TEMPLATES_ENABLED && <div role="group" aria-label={t('局部修图模板')} className="flex flex-wrap gap-2">
+    {survey && <div className="flex flex-wrap items-center gap-2 rounded border p-2 text-sm">
+      <span className="flex-1">{survey.issues && <strong>{survey.issues} · </strong>}{t('框内默认不涂色。涂红修改区，用保护笔锁住要保留的细节。羽化后框外与锁区不变。')}</span>
+      <Button size="sm" variant="outline" aria-pressed={focused} onClick={()=>setFocused(!focused)}>{focused?t('查看整张'):t('定位问题框')}</Button>
+    </div>}
+    {!survey && INPAINT_TEMPLATES_ENABLED && <div role="group" aria-label={t('局部修图模板')} className="flex flex-wrap gap-2">
       {(['free','background','garment'] as const).map(value=><Button key={value} type="button" size="sm" variant={scope===value?'default':'outline'} aria-pressed={scope===value} disabled={pending}
         onClick={()=>changeScope(value)}>{t(value==='background'?'只换背景':value==='garment'?'只改服装':'自由蒙版')}</Button>)}
     </div>}
@@ -421,12 +444,18 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
     </div>}
     <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_16rem]">
       <div className="flex min-w-0 flex-col items-center gap-2 rounded-lg bg-muted p-2">
-        {dims && <div className="relative" style={{ aspectRatio: dims.width / dims.height, width: 'min(100%, ' + (49*dims.width/dims.height) + 'vh)' }}>
+        {dims && <div className="relative overflow-hidden" style={{ aspectRatio: dims.width / dims.height, width: 'min(100%, ' + (49*dims.width/dims.height) + 'vh)' }}>
+          <div className="relative size-full" style={focus ? {
+            transform:'scale('+focus.scale+') translate('+(50-focus.x*100)+'%, '+(50-focus.y*100)+'%)'
+          } : undefined}>
           <img src={item.imageUrl} draggable={false} alt={t('待编辑成片')} className="pointer-events-none block size-full" />
           <canvas ref={overlay} width={dims.width} height={dims.height} aria-label={t('局部修图蒙版画布')}
             className="absolute inset-0 size-full cursor-crosshair touch-none opacity-55"
             onPointerDown={begin} onPointerMove={move} onPointerUp={end} onPointerCancel={event => end(event,true)}
             onLostPointerCapture={event => end(event,true)} />
+          {survey && <div className="pointer-events-none absolute border border-dashed border-white outline outline-1 outline-black/70"
+            style={{ left:survey.box.x*100+'%',top:survey.box.y*100+'%',width:survey.box.width*100+'%',height:survey.box.height*100+'%' }} />}
+          </div>
         </div>}
         {dims && <p className="text-xs text-muted-foreground">{dims.width} × {dims.height}</p>}
         {template && <p className="text-xs text-muted-foreground">{t(scope==='background'?'用青色圈出要保留的人、头发和前景；轮廓以外才是新背景。':'只标要修改的布料；把皮肤、头发、背景和不改的饰品留在红区之外。')}</p>}
@@ -462,6 +491,8 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
           {template&&<>
             <Button type="button" size="sm" variant={tool==='edge'?'default':'outline'} aria-pressed={tool==='edge'} disabled={pending||!!outlineCount||!count}
               onClick={()=>setTool('edge')}>{t('旧色跟边')}</Button>
+          </>}
+          {(template || survey)&&<>
             <Button type="button" size="sm" variant={tool==='guard'?'default':'outline'} aria-pressed={tool==='guard'} disabled={pending||!!outlineCount||!!edgeCount}
               onClick={()=>setTool('guard')}>{t('保护笔')}</Button>
           </>}
@@ -516,7 +547,7 @@ function BrushInpaintEditor({ item, close }: { item: GenerationHistoryItem; clos
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <div className="flex justify-end gap-2">
       <Button type="button" variant="outline" disabled={pending || closing} onClick={close}>{t('取消')}</Button>
-      <Button type="button" disabled={!count || !!outlineCount || !cloudReady || pending || closing || !!draftScope || !!edgeCount || Boolean(template && (!preview || !description.trim()))} onClick={() => void save()}>{t('保存蒙版草稿')}</Button>
+      <Button type="button" disabled={!count || !!outlineCount || !cloudReady || pending || closing || !!draftScope || !!edgeCount || Boolean(survey && (!preview || !coverage?.editable)) || Boolean(template && (!preview || !description.trim()))} onClick={() => void save()}>{t('保存蒙版草稿')}</Button>
     </div>
   </DialogContent>
 }

@@ -59,6 +59,18 @@ try {
     await joint.waitFor()
   }
   await open()
+  await button('检查手脚与支撑').click()
+  const limbPanel=editor.getByRole('region',{name:'手脚检查结果'})
+  assert.equal(await limbPanel.getByText(/未锁定，未检查/).count(),4)
+  await button('侧看左手').click()
+  assert.equal(await joint.inputValue(),'hand_l')
+  assert.equal(await button('采用当前视角').count(),0)
+  await button('返回检查前视角').click()
+  await button('采用当前视角').waitFor()
+  await button('锁定手腕').click()
+  await button('检查手脚与支撑').click()
+  await limbPanel.getByText(/左手.*手腕.*正常/).waitFor()
+  await button('撤销').click()
   await joint.selectOption('head')
   await button('关闭摆姿台').click()
   if (!await button('继续编辑').count()) {

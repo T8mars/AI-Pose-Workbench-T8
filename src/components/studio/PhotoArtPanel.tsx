@@ -100,6 +100,16 @@ export function PhotoArtPanel({ value, onChange, defaultOpen = false }: Props) {
     setFull(undefined)
     onChange(next)
   }
+  // Restore this insertion's caret at commit, before the next user input.
+  // A later animation frame could otherwise steal focus or undo a fresh selection.
+  const insertion = React.useRef<{ owner: PhotoArt; caret: number } | null>(null)
+  React.useLayoutEffect(() => {
+    const pending = insertion.current
+    insertion.current = null
+    if (!pending || pending.owner !== value || !notes.current) return
+    notes.current.focus()
+    notes.current.setSelectionRange(pending.caret, pending.caret)
+  }, [value])
   function insert(name: string) {
     const start = notes.current?.selectionStart ?? value.notes.length
     const end = notes.current?.selectionEnd ?? start
@@ -108,11 +118,9 @@ export function PhotoArtPanel({ value, onChange, defaultOpen = false }: Props) {
       setFull(value)
       return
     }
-    update({ ...value, notes: next.notes })
-    requestAnimationFrame(() => {
-      notes.current?.focus()
-      notes.current?.setSelectionRange(next.caret, next.caret)
-    })
+    const owner = { ...value, notes: next.notes }
+    insertion.current = { owner, caret: next.caret }
+    update(owner)
   }
   return <details className="min-w-0 rounded-xl border bg-card text-xs text-card-foreground" open={open}
     onToggle={event => setOpen(event.currentTarget.open)}>

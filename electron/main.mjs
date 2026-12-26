@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
+import { registerBatchOutput } from './batch-output.mjs'
 import { createHealthMonitor } from './health.mjs'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
@@ -75,7 +76,7 @@ async function openWorkbench() {
     callback({ requestHeaders: headers })
   })
 
-  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/guide', '/history', '/gallery', '/settings', '/performance', '/setup.html'])
+  const pages = new Set(['/', '/studio', '/poses', '/portraits', '/costumes', '/characters', '/guide', '/history', '/gallery', '/settings', '/performance', '/setup.html'])
   const isLocal = (url) => {
     if (!URL.canParse(url)) return false
     const target = new URL(url)
@@ -121,6 +122,7 @@ async function openWorkbench() {
     return { version: app.getVersion(), executable: portable && isAbsolute(portable) ? portable : process.execPath,
       profile: app.getPath('userData'), galleryPath, galleryMode }
   })
+  registerBatchOutput({ipcMain,dialog,shell,window,profile:app.getPath('userData'),isLocal})
   let storageDialog = false
   function storage(channel, operation, allowSetup = false) {
     ipcMain.handle('gallery-storage:' + channel, async event => {

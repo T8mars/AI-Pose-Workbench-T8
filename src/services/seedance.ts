@@ -1,3 +1,4 @@
+import { settingIssue } from '@/lib/characterCatalog'
 import { GenerationResultUnavailable, ReferenceUploadAccessError } from '@/lib/generationFailure'
 import { blobToDataUrl, rasterImageMime } from '@/lib/imageFiles'
 import { referenceDeliveryIssue, referencePromptForRequest } from '@/lib/referenceRoles'
@@ -274,6 +275,8 @@ export async function prepareSeedanceGeneration(params: SeedanceGenerationParams
   const model = seedanceModel(id)
   if (!model) throw new SeedanceRejectedError('[真真 AI] 请选择受支持的模型')
   const settings = config.seedanceParams[id]
+  const settingError = settingIssue(recipe, 'seedance', config.sendStitchedSheet || !!params.prepareStitchedSheet)
+  if (settingError) throw new SeedanceRejectedError(settingError)
   const refs = requestReferencePlan(recipe, Boolean(params.prepareStitchedSheet))
   const imageCount = refs.length
   const issue = referenceDeliveryIssue(config, recipe)

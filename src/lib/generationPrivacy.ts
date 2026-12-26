@@ -5,7 +5,7 @@ import type { GenerationHistoryItem, RecipeState } from '@/types/gallery'
 
 export type KnownMediaStatus = 'restricted' | 'unclassified' | 'no-restriction-mark'
 export function recipeHasRestrictedReference(recipe: RecipeState | null | undefined) {
-  return Boolean(recipeIsPrivate(recipe) || recipe?.editBranch?.restricted || recipe?.pose && isNsfwPose(recipe.pose) || recipe?.costume && isNsfwCostume(recipe.costume))
+  return Boolean(recipeIsPrivate(recipe) || recipe?.portrait?.settingCard?.restricted || recipe?.editBranch?.restricted || recipe?.pose && isNsfwPose(recipe.pose) || recipe?.costume && isNsfwCostume(recipe.costume))
 }
 
 /** Uses stored markers, not an image-content classifier. */

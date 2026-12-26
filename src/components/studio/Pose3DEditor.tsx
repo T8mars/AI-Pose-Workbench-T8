@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKey } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKey } from 'react'
 import { Box } from 'lucide-react'
 import { useBlocker } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { useStudio } from '@/store/studioStore'
 import { discardUnusedPoseScene, knownPoseModel, persistScene, reopenScene, type Output, type ScenePose, type Rig, type PoseCapabilities, type SupportPreset } from '@/lib/pose3dSession'
+import { usePoseInspection } from './Pose3DLimbPanel'
 import { Pose3DSupportPanel } from './Pose3DSupportPanel'
 import { Pose3DProjectPanel, downloadLocalBlob } from './Pose3DProjectPanel'
 import { exportPoseProject, inspectPoseProject, MAX_POSE_MODEL, MAX_POSE_PROJECT, poseProjectFilename, poseSha, type PoseProject } from '@/lib/pose3dProject'
@@ -60,6 +61,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  }>({state:null,back:false,forward:false,external:false})
  const history=useRef<{back:ScenePose[];forward:ScenePose[]}>({back:[],forward:[]})
  const [version,refresh]=useState(0),[source,setSource]=useState('正在打开 3D 场景…'),[keys,setKeys]=useState<string[]>([])
+ const inspection=usePoseInspection(version)
  const [caps,setCaps]=useState(NO_CAPS),[detail,setDetail]=useState('')
  const [part,setPart]=useState('hand_r'),[canPose,setCanPose]=useState(false),[mode,setMode]=useState<'pose'|'camera'>('pose')
  const [presetGroup,setPresetGroup]=useState('全部'),[presetSearch,setPresetSearch]=useState(''),[presetId,setPresetId]=useState('')
@@ -83,6 +85,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   const r=rig.current;if(!r||!ready||busy||pending)return
   const h=history.current,from=redo?h.forward:h.back,to=redo?h.back:h.forward
   const s=from.at(-1);if(!s)return
+  inspection.back()
   const prev=r.pose()
   try{r.restore(s);from.pop();to.push(prev);dirty.current=true;bump()}catch(e){say('无法恢复这一步：'+why(e))}
  }
@@ -92,6 +95,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   try{f(r);const now=r.pose();if(JSON.stringify(before)!==JSON.stringify(now))record(before,now)}catch(e){say('操作未完成：'+why(e))}
  }
  async function loadModel(r:Rig,blob:Blob|null,id='builtin',s?:ScenePose,obsolete=()=>!active.current,project?:NonNullable<PoseProject['editor']>){
+  inspection.back()
   const result=await r.load(blob?await blob.arrayBuffer():null,id,s,project?.model.sha256,project?.controls.joint)
   if(obsolete())return
   if(lost.current)throw Error('图形环境不可用，请关闭后重开。')
@@ -106,6 +110,8 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   selectedJoint.current=sel
   setOutputSettings(poseOutputOptions(s?.outputSettings));bump();dirty.current=false
  }
+ // Use the current model loader without recreating the canvas on every inspection.
+ const initializeModel=useEffectEvent(loadModel)
  const first=useRef(initial)
  useEffect(()=>{let stale=false;active.current=true;lost.current=false;const dlg=dialog.current!;dlg.showModal()
   const unload=(e:BeforeUnloadEvent)=>{if(dirty.current){e.preventDefault();e.returnValue=''}}
@@ -129,9 +135,9 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
    if(id){
     // An existing picture is never silently replaced by the default mannequin on a failed read.
     const {scene,blob}=await reopenScene(id);if(stale)return
-    await loadModel(r,blob||null,scene.source,scene,()=>stale)
+    await initializeModel(r,blob||null,scene.source,scene,()=>stale)
     if(!stale&&views.includes(item.角度)){r.view(item.角度);r.adopt()}
-   }else await loadModel(r,null,'builtin',undefined,()=>stale)
+   }else await initializeModel(r,null,'builtin',undefined,()=>stale)
   }catch(e){if(!stale){setReady(false);setSource('场景未打开');say('无法打开场景：'+why(e))}}finally{if(!stale)setBusy(false)}})()
   return ()=>{stale=true;active.current=false;window.removeEventListener('beforeunload',unload);rig.current?.dispose();rig.current=null;dlg.close()}
  },[])
@@ -220,6 +226,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   setBusy(true)
   try{
    const title=name.trim().slice(0,70)||'我的 3D 姿势'
+   if(!inspection.check(r,true))return
    const scene={...r.pose(),outputSettings}
    const snapshot=await r.captureBundle({...outputSettings,channels:['model']})
    if(!active.current||lost.current)return
@@ -240,6 +247,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   setBusy(true)
   try{
    const title=name.trim().slice(0,70)||'我的 3D 姿势'
+   if(!inspection.check(r,action!=='preview'))return
    const allChannels:Output[]=canPose?['model','depth','skeleton']:['model','depth']
    if(action==='preview'||action==='bundle'){
     const capture=preview ?? await r.captureBundle({...outputSettings,channels:allChannels})
@@ -352,7 +360,8 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  <fieldset disabled={busy||!ready}><legend>视角</legend><div className="p3d-row">
  {canPose&&btn('摆姿',()=>changeMode('pose'),mode==='pose')}
  {btn('观察镜头',()=>changeMode('camera'),mode==='camera')}</div>
- <div className="p3d-row">{views.map(v=>btn(v,()=>{r?.view(v);setPreview(null)}))}</div>{btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
+ <div className="p3d-row">{views.map(v=>btn(v,()=>{inspection.back();r?.view(v);setPreview(null)}))}</div>{!inspection.inspecting&&btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
+ {ready&&r&&inspection.panel(r,busy,select,say)}
  {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine?.supportPresets??[]}/>}
  {canPose&&<><fieldset disabled={!ready||busy}><legend>姿势预设</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
  {presets.length>0&&<div className="p3d-presets">

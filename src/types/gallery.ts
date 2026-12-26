@@ -63,6 +63,8 @@ export interface CostumeItem extends CatalogEntry {
 }
 
 export interface PortraitItem extends CatalogEntry {
+  /** A full character sheet occupies the first input, not an extra after the pose. */
+  settingCard?: { origin: 'upstream' | 'local'; restricted: boolean }
   source?: 'upload' | 'local'
   id: string
   分区: string

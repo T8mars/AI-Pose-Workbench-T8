@@ -1,3 +1,5 @@
+import { diskBlocked,type BatchFolder,type DiskState } from './batchDisk'
+import { addReceipt, type Exposure, type SeriesRequest, type ShootLedger } from './shootProgress'
 import { isRunningHubProvider, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import type { RunningHubTaskHandle } from '@/services/runningHub'
 import type { SeedanceTaskHandle } from '@/services/seedance'
@@ -9,8 +11,22 @@ import { outputIsPrivate, type PrivacyMarks } from './manualPrivacy'
 
 export const BATCH_COUNTS = [1, 2, 4, 8] as const
 export const PHOTO_BATCH_LIMIT = 800
+export function newSubmissionLimit(value:string):number|undefined|null {
+  if (!value.trim()) return undefined
+  const n=Number(value.trim())
+  return /^[1-9][0-9]*$/.test(value.trim()) && n<=PHOTO_BATCH_LIMIT ? n : null
+}
+export function grantSize(total:number, limit?:number) {
+  if(limit===undefined)return total
+  if(!Number.isInteger(limit)||limit<1||limit>PHOTO_BATCH_LIMIT)throw new Error('无效的单次提交上限。')
+  return Math.min(limit,total)
+}
+
 export interface PhotoBatchPlan {
-  rows: Array<{ recipe: RecipeState; prompt: string; label: string; hair?: GenerationSnapshot['settings']['hair'] }>
+  maxNew?: number
+  shoot?: SeriesRequest
+  saveToFolder?: boolean
+  rows: Array<{ exposure?: Exposure; recipe: RecipeState; prompt: string; label: string; hair?: GenerationSnapshot['settings']['hair'] }>
   serial: boolean
   hold: boolean
   title: string
@@ -26,6 +42,8 @@ export const batchProvider = (batch: Pick<SeedanceBatch, 'snapshot'>): BatchProv
 }
 
 export interface BatchItem {
+  exposure?: Exposure
+  disk?: DiskState
   id: string
   status: 'queued' | 'preparing' | 'submitting' | 'running' | 'attention' | 'unknown' | 'done' | 'failed'
   // Only actionable while a live window also holds this confirmation.
@@ -48,17 +66,19 @@ export interface BatchItem {
 }
 
 export interface SeedanceBatch {
+  folder?: BatchFolder
   id: string
   createdAt: number
   snapshot: GenerationSnapshot
   summary: string
   paused: boolean
   serial?: true
-  director?: { title: string }
+  director?: { title: string; shoot?: SeriesRequest }
   items: BatchItem[]
 }
 
 export interface SeedanceQueue {
+  shoots?: ShootLedger
   batches: SeedanceBatch[]
   /** Legacy pause for receipt tracking; never set by the new submission pause. */
   paused: boolean
@@ -73,6 +93,7 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
   capture: (recipe: RecipeState, prompt: string) => Promise<GenerationSnapshot>): Promise<SeedanceBatch> {
   if (!plan.rows.length || plan.rows.length > PHOTO_BATCH_LIMIT) throw new Error('写真批次需要 1–800 张。')
   const confirmation = plan.hold ? undefined : crypto.randomUUID()
+  const allowed = plan.serial ? grantSize(plan.rows.length, plan.maxNew) : plan.rows.length
   const portraits = new Map<RecipeState['portrait'], RecipeState['portrait']>()
   const angles = new Map<RecipeState['characterAngles'], RecipeState['characterAngles']>()
   const costumes = new Map<RecipeState['costume'], RecipeState['costume']>()
@@ -80,7 +101,7 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
   const extras = new Map<RecipeState['extraImages'], RecipeState['extraImages']>()
   const items: BatchItem[] = []
   let first: BatchItem['variant']
-  for (const { recipe, prompt, label, hair } of plan.rows) {
+  for (const { recipe, prompt, label, hair, exposure } of plan.rows) {
     const { portrait, characterAngles, costume, pose, extraImages } = recipe
     const saved = await capture({
       ...recipe, workflowImages: {}, workflowImagesIdentity: undefined,
@@ -104,11 +125,12 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
     const summary = label.trim() || '写真 #' + (items.length + 1)
     const variant = { snapshot, summary }
     first ??= variant
-    items.push({ id: crypto.randomUUID(), status: 'queued', confirmation, attemptGroup: confirmation, variant })
+    const grant=items.length<allowed?confirmation:undefined
+    items.push({ id: crypto.randomUUID(), status: 'queued', confirmation:grant, attemptGroup:grant, variant, ...(exposure?{exposure}:{}) })
   }
   return {
     id: crypto.randomUUID(), createdAt: Date.now(), ...first!, paused: false, items,
-    serial: plan.serial ? true : undefined, director: { title: plan.title.trim() || '写真计划' },
+    serial: plan.serial ? true : undefined, director: { title: plan.title.trim() || '写真计划', ...(plan.shoot?{shoot:plan.shoot}:{}) },
   }
 }
 
@@ -135,9 +157,10 @@ export function appendBatch(stored: SeedanceQueue, batch: SeedanceBatch, hold: b
     (entry.serial ? batchHasPending(entry) : entry.items.some(job => ['attention', 'unknown'].includes(job.status))))) {
     throw new Error('请先处理当前渠道的未完成任务，再开始循环。')
   }
+  const shoots=addReceipt(stored.shoots,batch)
   const finished = stored.batches.filter(entry => !batchHasPending(entry)).slice(-19)
-  return { ...stored, paused: hold ? stored.paused : false,
-    batches: [...stored.batches.filter(entry => batchHasPending(entry) || finished.includes(entry)), batch] }
+  return { ...stored, ...(shoots?{shoots}:{}), paused: hold ? stored.paused : false,
+    batches: [...stored.batches.filter(entry => batchHasPending(entry) || entry.items.some(diskBlocked) || finished.includes(entry)), batch] }
 }
 
 export type StoredSeedanceQueue = SeedanceQueue | SeedanceBatch
@@ -308,12 +331,33 @@ export function requeueRunningHubCapacity(queue: SeedanceQueue, id: string) {
     : item)
 }
 
+// Materialize a fixed list before sending. A skipped/rejected task never
+// transfers its authorization to a different task beyond the selected prefix.
+export function serialPrefix(batch:SeedanceBatch, limit?:number) {
+  if(!batch.serial) return []
+  const allowed=grantSize(batch.items.length,limit)
+  const ids:string[]=[]
+  for(const item of batch.items) {
+    if(item.status==='done'||item.skipped||abandonedTracking(item))continue
+    if(item.status!=='queued'||ids.length>=allowed)break
+    ids.push(item.id)
+  }
+  return ids
+}
+
 export function authorizeBatchItems(queue: SeedanceQueue, ids: ReadonlySet<string>, confirmation: string, observed = queue) {
   if (queue.submissionPaused) return queue
   checkBatchIntent(queue, observed, ids)
+  const claimedSerial = new Set<string>()
   // Do not leave a "selected" later serial row silently armed behind a gap.
   for (const batch of queue.batches) {
     if (!batch.serial) continue
+    if (batch.items.some(item=>ids.has(item.id))) {
+      // A smaller re-grant must revoke any previous queued tail, but may
+      // not invalidate another window's intervening confirmation.
+      checkBatchIntent(queue,observed,new Set(batch.items.filter(i=>i.status==='queued').map(i=>i.id)))
+      claimedSerial.add(batch.id)
+    }
     let blocked = false
     for (const item of batch.items) {
       if (item.status === 'done' || item.skipped || abandonedTracking(item)) continue
@@ -322,7 +366,8 @@ export function authorizeBatchItems(queue: SeedanceQueue, ids: ReadonlySet<strin
     }
   }
   return editBatchItems(queue, (item, batch) => ids.has(item.id) && item.status === 'queued'
-    ? { ...item, confirmation, ...(batch.director ? { attemptGroup: confirmation } : {}) } : item)
+    ? { ...item, confirmation, ...(batch.director ? { attemptGroup: confirmation } : {}) }
+    : claimedSerial.has(batch.id) && item.status==='queued' && item.confirmation ? {...item,confirmation:undefined} : item)
 }
 
 export function pauseBatchSubmissions(queue: SeedanceQueue) {

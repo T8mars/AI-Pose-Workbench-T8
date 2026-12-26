@@ -6,7 +6,11 @@ import { pathToFileURL } from 'node:url'
 
 const hex = /^[a-f0-9]{64}$/
 export const PUBLIC_ID_SCAN = 'ascii-utf16le-utf16be-v1'
-const expectedRanges = ['501-600', '1201-1300', '1301-1400']
+// A public note never authorizes shipping the associated assets. The first
+// collections also have WebP pairs; later releases are original PNG sets.
+const webpRanges = ['501-600', '1201-1300', '1301-1400', '1401-1500', '1501-1600', '1601-1700']
+const pngRanges = Array.from({ length: 20 }, (_, i) => (1701 + 100 * i) + '-' + (1800 + 100 * i))
+const expectedRanges = [...webpRanges, ...pngRanges]
 const textFile = /\.(?:c?js|mjs|json|map|csv|svg|html?|te?xt|md|css|ya?ml|xml)$/i
 const opaqueArchive = /\.(?:zip|7z|rar|tar(?:\.gz)?|tgz|asar|cab|gz|zst|bz2|xz|wim|exe|msi)(?:\.\d+)?$/i
 
@@ -29,9 +33,14 @@ async function readRegistry(registryFile) {
   const denied = new Set()
   for (const pack of registry.excludedPacks) {
     const range = Array.isArray(pack.idRange) && pack.idRange.length === 2 && pack.idRange.every(Number.isSafeInteger) ? pack.idRange.join('-') : ''
+    const pngOnly = pngRanges.includes(range)
+    // Only explicitly listed PNG ranges can use one digest per outfit.
+    // Downgrading a range with an import archive would omit its thumbnails.
     if (!range || ranges.has(range) || pack.idRange[0] > pack.idRange[1] ||
+        pngOnly !== (pack.sourceFormat === 'png-original') ||
+        (pngOnly && !hex.test(pack.archiveSHA256)) ||
         !Array.isArray(pack.mediaSHA256Deny) || pack.mediaSHA256Deny.some(value => !hex.test(value)) ||
-        new Set(pack.mediaSHA256Deny).size < 2 * (pack.idRange[1] - pack.idRange[0] + 1)) {
+        new Set(pack.mediaSHA256Deny).size < (pngOnly ? 1 : 2) * (pack.idRange[1] - pack.idRange[0] + 1)) {
       throw new Error('Invalid or incomplete public guard coverage.')
     }
     ranges.add(range)

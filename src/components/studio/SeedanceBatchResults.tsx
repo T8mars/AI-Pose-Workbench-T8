@@ -1,3 +1,6 @@
+import { BatchFolderPanel } from './BatchFolderPanel'
+import { SerialPermit } from './SerialPermit'
+import { newSubmissionLimit } from '@/lib/seedanceBatch'
 import { HistoryThumbnail } from '@/components/common/HistoryThumbnail'
 import { historyImageType } from '@/lib/historyMedia'
 import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
@@ -133,6 +136,9 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
 }) {
   const { safeMode,privacyMarks,privacyReady } = useStudio()
   const [recovery, setRecovery] = useState<{ itemId: string; taskId: string } | null>(null)
+  const [permit,setPermit]=useState({id:'',text:''})
+  const limitText=permit.id===batch.id?permit.text:''
+  const maxNew=newSubmissionLimit(limitText)
   const [packing, setPacking] = useState<'all' | 'retained' | 'page' | null>(null)
   const targetPage = Math.max(0, Math.floor(batch.items.findIndex(item => item.id === targetItem) / PAGE_SIZE))
   const pages = Math.ceil(batch.items.length / PAGE_SIZE)
@@ -217,6 +223,7 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
         <span className="max-w-full truncate font-mono text-xs text-muted-foreground" title={model || modelLabel}>{modelLabel}</span>
         <time className="text-xs text-muted-foreground tabular-nums" dateTime={new Date(batch.createdAt).toISOString()}>{new Date(batch.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
       </div>
+      {batch.folder && <BatchFolderPanel key={batch.id} batch={batch} state={state} results={results} hidden={hidden}/>}
       {batch.director && !batch.serial && <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="font-medium">{t('并发写真')}</span>
         {staged.length > 0 && <>
@@ -234,9 +241,11 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
         {head && <span className="text-muted-foreground">{t(['failed', 'unknown', 'attention'].includes(head.status)
           ? '循环已暂停；先处理当前轮，不会自动重试或跳过。'
           : '上一张出图并保存后，才发送下一轮。')}</span>}
-        {head?.status === 'queued' && !state.authorizedIds.has(head.id) && <Button type="button" size="sm" variant="outline"
-          disabled={submissionPaused || staged.length !== batch.items.filter(item => item.status === 'queued').length}
-          onClick={() => void drive({ resumeSerial: batch.id })}>{batch.director ? t('按序提交剩余 {n} 张', { n: staged.length }) : t('继续循环')}</Button>}
+        {head?.status === 'queued' && !state.authorizedIds.has(head.id) && <>
+          <SerialPermit value={limitText} set={text=>setPermit({id:batch.id,text})} total={staged.length} />
+          <Button type="button" size="sm" variant="outline"
+          disabled={maxNew===null || submissionPaused || staged.length !== batch.items.filter(item => item.status === 'queued').length}
+          onClick={() => void drive({ resumeSerial: batch.id, maxNew:maxNew??undefined })}>{maxNew ? t('按序提交 {n} 项',{n:Math.min(staged.length,maxNew)}) : batch.director ? t('按序提交剩余 {n} 张', { n: staged.length }) : t('继续循环')}</Button></>}
         {hasQueuedRounds && <Button type="button" size="sm" variant="outline"
           onClick={() => { if (window.confirm(t('结束循环只取消未提交的轮次，已提交的任务继续跟踪。'))) void drive({ stopSerial: batch.id }) }}>
           {t('结束循环')}
