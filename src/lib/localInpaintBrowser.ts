@@ -8,7 +8,7 @@ import { monochromeRetouchPlate, tintRetouchSelection, transferGarmentSurface } 
 import type { EditBranchReference, RecipeState } from '@/types/gallery'
 
 export type MaskedEdit = Extract<EditBranchReference, { target: 'mask' }>
-export type MaskedEditInput = Pick<Extract<MaskedEdit, { cloudProvider: string }>, 'maskPng' | 'width' | 'height' | 'cloudProvider' | 'template' | 'targetColor'>
+export type MaskedEditInput = Pick<Extract<MaskedEdit, { cloudProvider: string }>, 'surveyStamp' | 'maskPng' | 'width' | 'height' | 'cloudProvider' | 'template' | 'targetColor'>
 
 const dataRaster = /^data:image\/(?:png|jpe?g|webp|gif|avif);base64,[a-z\d+/=]+$/i
 const localRaster = /^\/(?:assets|img|thumbs)\/[a-z\d._\/-]+\.(?:png|jpe?g|webp|gif|avif)$/i

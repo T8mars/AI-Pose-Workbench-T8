@@ -75,10 +75,10 @@ async function readHeader(blob: Blob, requirePng: boolean, preview: boolean): Pr
 export async function portableWorkRaster(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX) {
   const expected = await workImageSize(blob, requirePng, maxBytes)
   const bitmap = await createImageBitmap(blob).catch(invalid)
+  const canvas = document.createElement('canvas')
   try {
     const view = size(bitmap.width, bitmap.height)
     if (bitmap.width * bitmap.height !== expected.width * expected.height) return invalid()
-    const canvas = document.createElement('canvas')
     canvas.width = view.width; canvas.height = view.height
     const ctx = canvas.getContext('2d')
     if (!ctx) return invalid()
@@ -86,5 +86,5 @@ export async function portableWorkRaster(blob: Blob, requirePng = false, maxByte
     const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('资料包图片无法重新编码。')), 'image/png'))
     if (png.size > maxBytes) throw new Error('资料包中的文件超过大小限制。')
     return { blob: png, ...view }
-  } finally { bitmap.close() }
+  } finally { bitmap.close(); canvas.width=canvas.height=1 }
 }

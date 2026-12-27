@@ -5,9 +5,11 @@ import { rasterImageMime } from './imageFiles'
 import { idbReadMany } from './idbStorage'
 import { readReviews, reviewKey, SURVEY_KEY, type Reviews } from './photoSurvey'
 import type { GenerationHistoryItem } from '@/types/gallery'
-import type { SeedanceBatch } from './seedanceBatch'
+import { BATCH_STORAGE_KEY, seedanceQueue, type SeedanceBatch, type StoredSeedanceQueue } from './seedanceBatch'
+import { belongsToShot, joinedHistory, shareableLink, shootLinks, receiptExpected } from './shootLinks'
+import type { ShootLedger } from './shootProgress'
 
-export type PassedFile = { key: string; stem: string; size: number; read: (stillOpen?:()=>boolean) => Promise<Blob> }
+export type PassedFile = { key: string; stem: string; planId?: string; size: number; read: (stillOpen?:()=>boolean) => Promise<Blob> }
 const limit = 256 * 1024 * 1024
 const overhead = 512 // two headers, descriptor and central directory per short ASCII name
 
@@ -32,7 +34,7 @@ export function passedVolumes(files: readonly PassedFile[], cap = limit) {
 }
 
 /** Only owned in-memory originals or local raster data. Network and unowned blob: URLs are not opened. */
-function localImage(url: string) {
+export function localImage(url: string) {
   const blob = ownedHistoryImage(url)
   if (blob && blob.size > 0 && blob.size <= limit - overhead) return { size: blob.size, read: async () => blob }
   if (!/^data:image\/(?:png|jpeg|webp|gif|avif);base64,/i.test(url)) return
@@ -54,9 +56,11 @@ function localImage(url: string) {
 // Record identity, not filtered row numbers. Old and multi-batch history with
 // no trustworthy round/copy gets a stable opaque local label instead.
 export function historyDelivery(items: readonly GenerationHistoryItem[], marks: PrivacyMarks, reviews: Reviews,
-  batches: readonly SeedanceBatch[], checked=false) {
+  batches: readonly SeedanceBatch[], checked=false, ledger?: ShootLedger) {
+  const linked = joinedHistory(items,batches,ledger)
   const common = items[0]?.batchId && items.every(item => item.batchId === items[0].batchId)
     ? batches.find(batch => batch.id === items[0].batchId) : undefined
+  const safeCommon = !linked && receiptExpected(common,ledger) ? undefined : common
   const candidates: PassedFile[] = []
   const skipped = { private:0, unavailable:0, invalid:0 }
   const counts = new Map<string,number>()
@@ -69,7 +73,9 @@ export function historyDelivery(items: readonly GenerationHistoryItem[], marks: 
     if (outputIsPrivate(item,marks) || historyMediaStatus(item)==='restricted') { skipped.private++; continue }
     const image = localImage(item.imageUrl)
     if (!image) { skipped.unavailable++; continue }
-    const jobs = common?.items.filter(job => job.id === item.id)
+    const link = linked?.get(item.id)
+    if (link && !shareableLink(link,marks)) { skipped.private++; continue }
+    const jobs = link ? [link.job] : safeCommon?.items.filter(job => job.id === item.id)
     if (jobs && jobs.length>1) { skipped.invalid++; continue }
     const job=jobs?.[0]
     let stem = 'photo-' + key
@@ -78,7 +84,7 @@ export function historyDelivery(items: readonly GenerationHistoryItem[], marks: 
       try { stem = exposureName(job.exposure.round, job.exposure.copy) } catch { skipped.invalid++; continue }
     }
     slots.set(stem,(slots.get(stem)??0)+1)
-    candidates.push({ ...image, key, stem })
+    candidates.push({ ...image, key, stem, ...(link?{planId:link.batch.director!.shoot!.planId}:{}) })
   }
   const files=candidates.filter(photo=>slots.get(photo.stem)===1)
   skipped.invalid+=candidates.length-files.length
@@ -92,14 +98,22 @@ export function historyPassed(items: readonly GenerationHistoryItem[], marks: Pr
 
 // Re-read the original records and marks together, including edits from another window.
 export async function verifyHistoryPasses(part: readonly PassedFile[], selected: readonly GenerationHistoryItem[], checked=false) {
-  const [rows, labels, reviews] = await idbReadMany([HISTORY_KEY, PRIVACY_MARKS_KEY, SURVEY_KEY])
+  const [rows, labels, reviews, stored] = await idbReadMany([HISTORY_KEY, PRIVACY_MARKS_KEY, SURVEY_KEY, BATCH_STORAGE_KEY])
   if (!Array.isArray(rows) || labels !== undefined && (!labels || typeof labels !== 'object' || Array.isArray(labels))) throw Error()
   const saved = readReviews(reviews as Reviews)
-  for (const { key } of part) {
+  const queue=seedanceQueue(stored as StoredSeedanceQueue)
+  const plan=part.find(f=>f.planId)?.planId
+  const linked=plan?shootLinks(plan,queue.batches,queue.shoots):undefined
+  for (const { key,planId,stem } of part) {
     const choices = selected.filter(item => reviewKey(item) === key)
     const previous = choices[0]
     const matches = rows.filter(row => row.id === previous?.id)
     const current = matches[0]
+    if(planId){
+      const link=linked?.get(previous?.id)
+      if(plan!==planId || !previous || !link || !belongsToShot(previous,link) || !shareableLink(link,(labels??{}) as PrivacyMarks) ||
+        exposureName(link.round,link.copy)!==stem)throw Error('Series receipt changed')
+    }
     if ((!checked && !saved[key]?.pass) || choices.length!==1 || matches.length!==1 ||
         current.createdAt !== previous.createdAt || current.batchId !== previous.batchId ||
         outputIsPrivate(previous,labels as PrivacyMarks) || historyMediaStatus(previous)==='restricted' ||

@@ -40,7 +40,7 @@ const exe=path.resolve('release-local/win-unpacked/AI 写真创作工作台.exe'
  const promptAt=i=>cards.nth(i).locator('details p').last().textContent()
  const original=await promptAt(0)
  assert.ok(original)
- await b('先试 4 轮',director).click()
+ await b('选前 4 轮 · 4 张',director).click()
  await b('保存为待提交',director).click()
  await b('确认暂存',director).click()
  await director.waitFor({state:'hidden'})

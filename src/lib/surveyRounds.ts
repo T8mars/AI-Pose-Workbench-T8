@@ -1,6 +1,8 @@
 import type { GenerationHistoryItem } from '@/types/gallery'
 import type { SeedanceBatch } from './seedanceBatch'
 import type { PrivacyMarks } from './manualPrivacy'
+import type { ShootLedger } from './shootProgress'
+import { joinedHistory, receiptExpected } from './shootLinks'
 import { historyDelivery } from './passedPhotos'
 import { readReviews, reviewChange, reviewKey, type Reviews } from './photoSurvey'
 
@@ -9,12 +11,25 @@ export type Round={round:number;slots:(Photo|undefined)[]}
 
 // Only use real job receipts. Do not infer an identity from reverse history
 // order, the displayed title, the filtered row number or older batch summaries.
-export function historyRounds(items: readonly Photo[], batches:readonly SeedanceBatch[], marks: PrivacyMarks):Round[] {
+export function historyRounds(items: readonly Photo[], batches:readonly SeedanceBatch[], marks: PrivacyMarks, ledger?: ShootLedger):Round[] {
+  const linked=joinedHistory(items,batches,ledger)
+  if(linked){
+    const allowed=new Set(historyDelivery(items,marks,{},batches,true,ledger).files.map(f=>f.key))
+    const groups=new Map<number,Round>()
+    for(const item of items){
+      if(!allowed.has(reviewKey(item)))continue
+      const {round,copy,copies}=linked.get(item.id)!
+      const group=groups.get(round)??{round,slots:Array(copies).fill(undefined)}
+      group.slots[copy-1]=item
+      groups.set(round,group)
+    }
+    return [...groups.values()].sort((a,b)=>a.round-b.round)
+  }
   const id=items[0]?.batchId
   if(!id||items.some(item=>item.batchId!==id))return []
   const matches=batches.filter(b=>b.id===id)
   const batch=matches[0], shoot=batch?.director?.shoot
-  if(matches.length!==1 || !shoot?.planId || ![2,4,8].includes(shoot.copies) ||
+  if(receiptExpected(batch,ledger)||matches.length!==1 || !shoot?.planId || ![2,4,8].includes(shoot.copies) ||
       !Number.isInteger(shoot.rounds)||shoot.rounds<1||shoot.rounds>100)return []
   const ids=new Map(items.map(item=>[item.id,item]))
   if(ids.size!==items.length || new Set(batch.items.map(row=>row.id)).size!==batch.items.length)return []

@@ -164,32 +164,37 @@ export function createBatchOutputStore(profile, makeThumbnail) {
   function sameExposure(a,b) {
     return a && a.id===b.id && a.round===b.round && a.copy===b.copy
   }
-  async function lookup({token,dir},item) {
+  async function lookup({token,dir},item,receiptFound) {
     const ledger=readReceipt(token,item.id)
     const stat=await lstat(ledger)
     requireThat(stat.isFile()&&!stat.isSymbolicLink()&&stat.size<=512,'CONFLICT')
     const {ext,size,sha}=JSON.parse(await readFile(ledger,'utf8'))
     requireThat(Number.isSafeInteger(size)&&size>8&&size<=MAX_BYTES&&typeof sha==='string'&&/^[0-9a-f]{64}$/.test(sha),'CONFLICT')
     const path=join(dir,filename(item,ext))
+    receiptFound?.()
     requireThat(await realpath(path)===path,'CONFLICT')
     return {path,proof:{...item,ext,size,sha}}
   }
   async function catalog(request) {
     const scope=await load(request)
     const expected=new Map(scope.items.map(item=>[item.id,item]))
-    const verified=[]
+    const verified=[], unavailable=[]
     for(const item of cleanItems(request.items)) {
       if(!sameExposure(expected.get(item.id),item))continue
+      let hasReceipt=false
       try{
-        const {path,proof}=await lookup(scope,item)
+        const {path,proof}=await lookup(scope,item,()=>{hasReceipt=true})
         await verify(path,proof)
         verified.push(proof)
-      }catch{
-        // Leave the hole in the queue; do not guess from names or substitutes.
+      }catch(e){
+        // Scope was checked above. Never return paths or raw OS errors.
+        const reason=e?.code==='ENOENT'?(hasReceipt?'missing':'receipt'):
+          hasReceipt&&e?.code==='CONFLICT'?'changed':'unverified'
+        unavailable.push({...item,reason})
       }
     }
     await load(request)
-    return {verified}
+    return request.details===true?{verified,unavailable}:{verified}
   }
   let reading=false
   async function picture(request) {

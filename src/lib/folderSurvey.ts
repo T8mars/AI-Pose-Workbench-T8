@@ -1,5 +1,5 @@
 import type { GenerationHistoryItem } from '@/types/gallery'
-import { folderKey, type BatchOutput, type OutputIdentity, type OutputProof } from './batchDisk'
+import { folderKey, type BatchOutput, type OutputIdentity, type OutputIssue, type OutputProof } from './batchDisk'
 import { historyMediaStatus, recipeHasRestrictedReference } from './generationPrivacy'
 import { HISTORY_KEY } from './historyMedia'
 import { idbReadMany, idbUpdate } from './idbStorage'
@@ -17,7 +17,7 @@ export type FolderSlot = {
   inHistory: boolean
   retained: boolean
 }
-export type FolderPhoto = FolderSlot & { proof?: OutputProof }
+export type FolderPhoto = FolderSlot & { proof?: OutputProof; reason?: OutputIssue['reason'] }
 export type FolderDecision = Record<string, true>
 
 const uuid = (s: string) => typeof s === 'string' && /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(s)
@@ -126,12 +126,20 @@ export async function folderSnapshot(batch: SeedanceBatch) {
   return { slots: folderSlots(list[0], history ?? [], (raw ?? {}) as PrivacyMarks), marks: readFolderMarks(reviews) }
 }
 
-export async function scanFolder(batch: SeedanceBatch, slots: readonly FolderSlot[], desktop = window.batchOutput) {
+export async function scanFolder(batch: SeedanceBatch, slots: readonly FolderSlot[], desktop = window.batchOutput, details = false) {
   const items = slots.flatMap(row => row.available && row.exposure ? [row.exposure] : [])
   if (!items.length) return joinFolderProofs(slots, [])
-  const reply = await desktop?.catalog?.({ ...folderKey(batch), items })
+  const reply = await desktop?.catalog?.({ ...folderKey(batch), items, ...(details ? { details: true } : {}) })
   if (!reply?.verified || reply.error) throw Error('Folder unavailable')
-  return joinFolderProofs(slots, reply.verified)
+  const rows = joinFolderProofs(slots, reply.verified)
+  if (!details || !Array.isArray(reply.unavailable)) return rows
+  const issues = new Map(reply.unavailable.map(p => [p.id, p]))
+  return rows.map(row => {
+    const p = issues.get(row.id)
+    if (row.proof || !row.available || !row.exposure || !p || p.round !== row.exposure.round ||
+        p.copy !== row.exposure.copy || !['missing','changed','receipt','unverified'].includes(p.reason)) return row
+    return { ...row, reason: p.reason }
+  })
 }
 
 // Serialized reads. A stale page may finish its current thumbnail but cannot

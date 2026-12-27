@@ -1,3 +1,4 @@
+import { managedPurpose,purposeLines } from './extraPurpose'
 import { reviewDirections, type Decision, type DirectionReview } from './directionWarnings'
 import { settingPrompt } from './characterCatalog'
 import { activeHair, replaceHairLayer } from './hairDesign'
@@ -410,7 +411,7 @@ function supplementalReferences(recipe: RecipeState, config: ApiConfig, workflow
   const lines: string[] = []
   if (workflow.some(image => image.role === 'character_sheet')) lines.push(referenceHints.sheet)
   if (workflow.some(image => image.role !== 'character_sheet')) lines.push(referenceHints.workflow)
-  if (recipe.extraImages?.length && config.activeProvider !== 'pixai') lines.push(referenceHints.extras)
+  if (recipe.extraImages?.some(e=>!e.purpose) && config.activeProvider !== 'pixai') lines.push(referenceHints.extras)
   return lines
 }
 
@@ -452,7 +453,7 @@ const inheritedStyles = new Map(Object.values(STYLE_PRESETS).filter(style => sty
 const portraitTitle = '只生成一张完整的人像作品，画面无文字和水印。'
 const outfitTitle = '只生成一张完整的人物穿搭展示图，画面无文字和水印。'
 function generatedReference(line: string) {
-  return line.startsWith('• ') && referenceTemplates.has(line.slice(2).replace(/图[1-9]\d*|<Picture [1-9]\d*>/, '#'))
+  return managedPurpose(line)||line.startsWith('• ') && referenceTemplates.has(line.slice(2).replace(/图[1-9]\d*|<Picture [1-9]\d*>/, '#'))
 }
 function previousDirections(source: string, values: Values, generated: Set<string>, overrideCamera: boolean, faceless: boolean) {
   return source.split('\n').flatMap(line => {
@@ -470,7 +471,7 @@ function previousDirections(source: string, values: Values, generated: Set<strin
 
 
 export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig, customPrompt: string | null,
-  index: number, total: number, seed: number, groupSeed = seed, choice?:Decision): {
+  index: number, total: number, seed: number, groupSeed = seed, choice?:Decision, position?:{index:number;total:number}): {
     prompt:string; description:string; warnings:string[]; review?:DirectionReview; manualHair?:boolean
   } {
   const warnings: string[] = []
@@ -571,8 +572,8 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   }
   const used = new Set<string>()
   const expand = (source: string, layer: 'field' | 'script' | 'text' = 'text') => source.replace(/\{\{\s*([^{}\n]+?)\s*\}\}/g, (token, key: string) => {
-    if (key === '轮次' || key === 'index') return String(index + 1)
-    if (key === '总轮数' || key === 'total') return String(total)
+    if (key === '轮次' || key === 'index') return String((position?.index??index) + 1)
+    if (key === '总轮数' || key === 'total') return String(position?.total??total)
     const role = REFERENCE_ROLES.find(role => key === role || key === REFERENCE_ROLE_LABELS[role])
     if (role) {
       if (!recipe[role]) warnings.push('变量 ' + token + ' 缺少' + REFERENCE_ROLE_LABELS[role] + '参考图，请补齐或删除变量。')
@@ -611,6 +612,8 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   const notes = expand(art.notes.trim())
   const card = expand(note)
   const lines = textOnly||sheet ? [] : referenceLines(art, recipe, config, values, action, faceless, workflow)
+  if(!textOnly&&!sheet&&!base.split('\n').some(managedPurpose))
+    for(const line of purposeLines(recipe,config))if(line)lines.push(line.slice(2))
   const instructions = ART_KEYS.filter(key => values[key] && !used.has(key) && !base.includes(values[key]!))
     .map(key => ART_FIELDS[key].label + '：' + values[key])
   if (instructions.length) lines.push(instructions.join('；').replace(/。；/g, '；').replace(/。?$/, '。'))
@@ -624,4 +627,23 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   const description = REFERENCE_ROLES.reduce((s, role) => s.replaceAll(referenceRoleToken(role), REFERENCE_ROLE_LABELS[role] + '参考图'), summary)
   const prompt=[base, ...lines.map(line => '• ' + line)].filter(Boolean).join('\n')
   return { ...(review?{review,manualHair}:{}),prompt:replaceHairLayer(prompt,recipe,config,check?.omit), description, warnings: [...new Set(warnings)] }
+}
+
+// Resolve just the non-test fields at this shot's original position. A grid
+// must not draw a different scene or advance a multi-line script four times.
+export function shotTrialArt(art:PhotoArt,seed:number,groupSeed:number,index:number) {
+  const {labels}=resolveChoices(art,seed,groupSeed,index,[])
+  const script=artSteps(art.script)
+  const next=trialArt({...art,series:false,script:script.length?script[index%script.length]:''})
+  for(const k of ART_KEYS){
+    const label=labels[k]
+    if(!label||art.choices[k].mode==='custom')continue
+    if(k==='framing'||k==='light'){
+      const other=next.choices[k].values.find(v=>v!==label)!
+      next.choices[k]=choice(k,'range',[label,other])
+      // Keep the source in A, regardless of the normal field sort order.
+      next.choices[k].values=[label,other]
+    }else next.choices[k]=choice(k,'fixed',[label])
+  }
+  return next
 }

@@ -1,3 +1,4 @@
+import { purposeLine, purposeLines } from '@/lib/extraPurpose'
 import { replaceHairLayer } from '@/lib/hairDesign'
 import { STYLE_PRESETS } from '@/lib/stylePresets'
 export { STYLE_PRESETS } from '@/lib/stylePresets'
@@ -157,12 +158,12 @@ export function buildStudioRecipePrompt(recipe: RecipeState, config: ApiConfig, 
   const input = config.activeProvider === 'pixai' ? { ...recipe, extraImages: [] } : recipe
   const projection = projectReferenceRoles(config, input)
   const prompt=buildRecipePrompt(input, config.stylePreset, workflowImages,
-    role => projection[role]?.index ? referenceRoleToken(role) : REFERENCE_ROLE_LABELS[role] + '参考图')
+    role => projection[role]?.index ? referenceRoleToken(role) : REFERENCE_ROLE_LABELS[role] + '参考图', purposeLines(input,config))
   return replaceHairLayer(prompt, input, config)
 }
 
 export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic', workflowImages: ExtraReferenceImage[] = [],
-  roleRef: (role: ReferenceKind, index: number) => string = (_role,index) => '图' + index): string {
+  roleRef: (role: ReferenceKind, index: number) => string = (_role,index) => '图' + index, purposes?:string[]): string {
   const styleInfo = STYLE_PRESETS[stylePreset] ?? STYLE_PRESETS.realistic
   if (recipe.portrait?.settingCard) return settingPrompt(recipe, styleInfo.prompt)
   const isPhoto = PHOTO_STYLES.has(stylePreset)
@@ -220,8 +221,9 @@ export function buildRecipePrompt(recipe: RecipeState, stylePreset = 'realistic'
     clauses.push(`• 工作流参考：参考图${idx}（${reference.name || '补充参考'}）中的相关元素，具体用途以工作流要求为准。`)
     idx++
   }
-  for (const extra of recipe.extraImages || []) {
-    clauses.push(
+  for (const [n,extra] of (recipe.extraImages || []).entries()) {
+    const intended=purposes?purposes[n]:purposeLine(extra,'图'+idx)
+    clauses.push(intended||
       `• 附加参考：融合图${idx}（${extra.name || '补充元素'}）中的元素、配饰、背景或光影细节。`
     )
     idx++
@@ -1627,7 +1629,7 @@ async function prepareComfyWorkflow(params: ComfyPreparation, trial?: TrialChoic
 
 export async function prepareComfyTrial({recipe,prompt,config,onProgress,signal,choice}: Omit<ComfyPreparation,'baseUrl'|'apiKey'> & {choice:TrialChoice}) {
   const origin = typeof window !== 'undefined' ? window.location.origin : ''
-  const issue = trialEnvironmentIssue(config,recipe,origin) || referenceDeliveryIssue(config,recipe) || editBranchIssue(recipe,config,prompt)
+  const issue = trialEnvironmentIssue(config,recipe,origin) || referenceDeliveryIssue(config,recipe,prompt) || editBranchIssue(recipe,config,prompt)
     || localLoraRecipeIssue(config,recipe,origin)
   if (issue) throw new Error(issue)
   const baseUrl = profileLocalBase(config,origin)!
@@ -1704,7 +1706,7 @@ export async function generateCharacterImage(params: {
 }): Promise<{ imageUrl: string; modelUsed: string; providerUsed: ImageProviderId }> {
   const { recipe, config, onProgress } = params
   let { prompt } = params
-  const deliveryIssue = referenceDeliveryIssue(config, recipe)
+  const deliveryIssue = referenceDeliveryIssue(config, recipe,prompt)
   if (deliveryIssue) throw new Error(deliveryIssue)
   // Block missing tags before any network/upload. The Comfy adapter rechecks the fixed graph.
   const branchIssue = editBranchIssue(recipe, config, prompt)

@@ -1,3 +1,4 @@
+import { purposeIssue } from './extraPurpose'
 import { t } from '@/i18n'
 import { independentReferences, requestReferencePlan, type RequestReference } from './requestReferences'
 import type { ReferenceKind } from './recipeImages'
@@ -125,6 +126,8 @@ export function referenceRoleError({role,reason}: ReferenceRoleProblem) {
 }
 
 export function numberedReferencePromptForRequest(recipe: RecipeState, prompt: string, refs: RequestReference[]) {
+  const purpose=purposeIssue(recipe,{activeProvider:'runninghub-cn'},prompt)
+  if(purpose)throw Error(t(purpose))
   return validatedPrompt(renderWithProjection(recipe, prompt, numberedRoles(refs)))
 }
 
@@ -138,8 +141,10 @@ export function referencePromptForRequest(config: ApiConfig, recipe: RecipeState
 }
 
 /** Distinguish missing source and deliberately sheet-only references from silently skipped inputs. */
-export function referenceDeliveryIssue(config: ApiConfig, recipe: RecipeState) {
+export function referenceDeliveryIssue(config: ApiConfig, recipe: RecipeState,prompt?:string) {
   if (recipe.editBranch?.target === 'mask') return undefined
+  const purpose=purposeIssue(recipe,config,prompt)
+  if(purpose)return purpose
   const rows = independentReferences(recipe)
   for (const role of REFERENCE_ROLES) {
     if (recipe[role] && !rows.some(ref => ref.kind === role)) return t('「{label}」缺少图片文件；请重新选择或上传。', {label:t(REFERENCE_ROLE_LABELS[role])})

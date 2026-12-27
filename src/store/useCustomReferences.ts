@@ -120,7 +120,7 @@ export function useCustomReferences<K extends ReferenceKind>(kind: K, access: Ac
     const [old, raw] = await idbReadMany([storageKey, PRIVACY_MARKS_KEY])
     const { safeMode, ready: loaded } = currentAccess.current
     if (!loaded || !ready || (old !== undefined && !Array.isArray(old))) throw new Error()
-    const { decisions, fresh, within, existing, sameName } = planReferenceImport(old ?? [], incoming, safeMode, readMarks(raw))
+    const { decisions, fresh, within, existing, sameName, added } = planReferenceImport(old ?? [], incoming, safeMode, readMarks(raw))
     let used = false
     async function commit({ keepCopies, privateBatch }: ImportChoice) {
       if (used) throw new Error()
@@ -138,7 +138,21 @@ export function useCustomReferences<K extends ReferenceKind>(kind: K, access: Ac
         return { rows: [...add, ...previous], labels, count: add.length }
       })
     }
-    return { fresh, within, existing, sameName, skipped, commit }
+    async function compare(signal: AbortSignal) {
+      const version = epoch.current
+      const [previous, rawLabels] = await idbReadMany([storageKey, PRIVACY_MARKS_KEY])
+      if (used || !currentAccess.current.ready || currentAccess.current.safeMode !== safeMode ||
+        (previous !== undefined && !Array.isArray(previous))) throw new Error()
+      const labels = readMarks(rawLabels)
+      const { checkSimilarity } = await import('@/lib/referenceSimilarity')
+      const result = await checkSimilarity(added, previous ?? [], labels, signal)
+      const [after] = await idbReadMany([PRIVACY_MARKS_KEY])
+      signal.throwIfAborted()
+      if (used || version !== epoch.current || !currentAccess.current.ready || currentAccess.current.safeMode !== safeMode ||
+          JSON.stringify(readMarks(after)) !== JSON.stringify(labels)) throw new Error()
+      return result
+    }
+    return { fresh, within, existing, sameName, skipped, commit, compare }
   }
 
   function remove(id: string) {

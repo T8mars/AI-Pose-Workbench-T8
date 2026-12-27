@@ -1,3 +1,6 @@
+import { draftOptions,matchesLink,resolveLink,type DraftOption } from '@/lib/seriesDrafts'
+import { SeriesInspector } from './SeriesInspector'
+import { PlanSurvey } from './PlanSurvey'
 import { continuationChanges,resumeRows,shootSignature,shootStatus,takenRounds } from '@/lib/shootProgress'
 import { takeContinuation } from '@/lib/photoSurvey'
 import { t,useLang } from '@/i18n'
@@ -19,24 +22,26 @@ import type { RecipeState } from '@/types/gallery'
 import { isBatchProvider } from '@/lib/seedanceBatch'
 import { recipeIsPrivate } from '@/lib/manualPrivacy'
 import { recipeHasRestrictedReference } from '@/lib/generationPrivacy'
-import { referenceImageUrl } from '@/lib/recipeImages'
+import { referenceImageUrl, validDepthPath } from '@/lib/recipeImages'
 import { independentReferences } from '@/lib/requestReferences'
 import { renderReferencePrompt,channelReferencePlan } from '@/lib/referenceRoles'
 import { generationPreflight } from '@/lib/generationPreflight'
 import { fanFullCostume } from '@/lib/fanPackStorage'
 import { selectCostumeView } from '@/lib/costumeSources'
 import { PROVIDER_META } from '@/services/aiGenerator'
-import { fillSeriesGap } from '@/lib/seriesRepair'
+import { ShotEditor } from './ShotEditor'
+import { chairStoryboard, editShot, moveShot, resolveTrialBase, shotArt, type Shot } from '@/lib/photoShots'
+import { fillSeriesGap, replaceSeriesCell, OccupiedRound } from '@/lib/seriesRepair'
 import { SeriesGapPicker } from './SeriesGapPicker'
 import { TrialSetup, TrialGrid } from './TrialGrid'
-import { carryTrial, trialArt, trialIssue, directArt, applyArtPreset, defaultArt, normalizeArt, setArtChoice } from '@/lib/photoArt'
+import { carryTrial, shotTrialArt, trialArt, trialIssue, trialPair, directArt, applyArtPreset, defaultArt, normalizeArt, setArtChoice } from '@/lib/photoArt'
 import { PhotoArtPanel } from './PhotoArtPanel'
 import { ReferenceGalleryPicker } from './ReferenceGalleryPicker'
 import { field } from './photoFields'
 import { PhotoRange, Mini } from './PhotoRange'
 import { seedValid,seedHint,noLocks,photoSlots,lineKey,combinationKey,actionKey,photoTitle,rerollCell,type PhotoRow,type PhotoSlot,type Locks,type Strategy } from '@/lib/photoPlan'
-import { accessible, available,buildPools,defaultFilters,indexPools,slotNames,staleInput } from '@/lib/photoPools'
-import { currentSeries,readSeries,saveSeries,removeSeries,resolveSeries,buildSeries,seriesLimit,type Series,type PhotoSettings } from '@/lib/photoSeries'
+import { accessible, available,buildPools,cameraOptions,defaultFilters,indexPools,slotNames,staleInput } from '@/lib/photoPools'
+import { baseKey,rowKeys,currentSeries,readSeries,saveSeries,removeSeries,resolveSeries,buildSeries,seriesLimit,type Series,type DraftLink,type PhotoSettings } from '@/lib/photoSeries'
 
 const seedNumber=()=>crypto.getRandomValues(new Uint32Array(1))[0]
 const errorText=(e:unknown)=>e instanceof Error?e.message:'无法完成此操作'
@@ -74,16 +79,17 @@ export function SlotLock({slot}:{slot:PhotoSlot}){
   </button>
 }
 
-export function PhotoDirector({disabled}:{disabled:boolean}){
+export function PhotoDirector({disabled,locate}:{disabled:boolean;locate?:(batch:string,item:string)=>boolean}){
   const {recipe,apiConfig:config,safeMode,privacyMarks,photoLocks:freeLocks,setPhotoLocks:setFreeLocks,seedanceBatch:queue,
-    customFaces,customCostumes,customPoses,fanCostumes,poseDepthMode,customPrompt,applyPhoto,shortcuts}=useStudio()
+    customFaces,customCostumes,customPoses,fanCostumes,poseDepthMode,customPrompt,applyPhoto,shortcuts,restoreNamedDraft,privacyReady}=useStudio()
   const sheet=!!recipe.portrait?.settingCard
   // The fixed card is a two-input flow. Never update the free mix's lock preferences.
   const [sheetLocks,setSheetLocks]=useState<Locks>({portrait:true,costume:true,pose:false})
   const normalLocks=sheet?sheetLocks:freeLocks
   const setLocks=sheet?setSheetLocks:setFreeLocks
   const [open,setOpen]=useState(false)
-  const [gap,setGap]=useState<{i:number;slot:PhotoSlot}|null>(null)
+  const [gap,setGap]=useState<{i:number;slot:PhotoSlot;replace?:boolean}|null>(null)
+  const [editor,setEditor]=useState<number|null>(null)
   const [picker,setPicker]=useState<PhotoSlot|null>(null)
   const [opts,setOpts]=useState(()=>{
     const init=defaults(poseDepthMode)
@@ -94,14 +100,33 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   const gridError=trialIssue(opts.art)
   const locks=grid?fixed:normalLocks
   const [draftRows,setRows]=useState<PhotoRow[]>([])
+  const [survey,setSurvey]=useState<string>()
   const [planId,setPlanId]=useState(()=>String(crypto.randomUUID()))
   const progress=queue.shoots?.[planId]
   const rows=useMemo(()=>resumeRows(draftRows,progress),[draftRows,progress])
   type Draft={opts:PhotoSettings;locks:Locks;rows:PhotoRow[];title:string;planId:string}
   const [undo,setUndo]=useState<Draft|null>(null)
-  const original=useRef<Draft|null>(null)
+  const [original,setOriginal]=useState<Draft|null>(null)
   const [title,setTitle]=useState(sheet?'设定卡连拍':'我的写真')
   const [shelf,setShelf]=useState<Series[]>([])
+  const [shelfOpen,setShelfOpen]=useState(false)
+  const [inspecting,setInspecting]=useState<Series>()
+  const [links,setLinks]=useState<DraftOption[]>([])
+  const [binding,setBinding]=useState<DraftLink>()
+  const chosenDraft=links.find(d=>matchesLink(d.link,binding))
+  useEffect(()=>{
+    if(!open||!shelfOpen||!privacyReady)return
+    let revision=0
+    function refresh(){
+      const request=++revision
+      void draftOptions(safeMode,recipe,customPrompt,config).then(result=>{
+        if(request===revision)setLinks(result)
+      }).catch(()=>{if(request===revision)setLinks([])})
+    }
+    refresh()
+    window.addEventListener('focus',refresh)
+    return ()=>{revision++;window.removeEventListener('focus',refresh);setLinks([])}
+  },[open,shelfOpen,safeMode,privacyReady,privacyMarks,recipe,customPrompt,config])
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const [tab,setTab]=useState<'all'|'checked'|'alerts'>('all')
@@ -126,12 +151,16 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   const items=useMemo(()=>available(catalog,opts.lens),[opts.lens,catalog])
   const lang=useLang()
   const {pools,missing}=useMemo(()=>buildPools(recipe,items,opts.filters,locks,shortcuts.data,lang),[recipe,items,opts.filters,locks,shortcuts.data,lang])
+  const gridBase=useMemo(()=>resolveTrialBase(recipe,catalog,opts),[recipe,catalog,opts])
+  const extraViews=!!gap?.replace&&gap.slot==='pose'||rows.some(r=>r.camera)
+  const views=useMemo(()=>extraViews?cameraOptions(catalog,opts.lens,pools.pose,recipe.pose,opts.filters.pose,shortcuts.data.pose,lang):[],
+    [extraViews,catalog,opts.lens,pools.pose,recipe.pose,opts.filters.pose,shortcuts.data.pose,lang])
   const cap=useMemo(()=>seriesLimit(recipe,pools,opts,locks),[recipe,pools,opts,locks])
   const provider=config.activeProvider
   const batch=isBatchProvider(provider)
   const blocked=recipeIsPrivate(recipe,privacyMarks)||safeMode&&recipeHasRestrictedReference(recipe)
   const setup=(patch:Partial<PhotoSettings>,clear=true)=>{
-    setGap(null);setOpts(current=>({...current,...patch}))
+    setGap(null);setEditor(null);setOpts(current=>({...current,...patch}))
     setConfirm(null);setError('')
     if(clear){
       if(rows.length)setUndo({opts,locks,rows,title,planId})
@@ -144,7 +173,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
   function restoreLocks(settings:PhotoSettings,target:Locks){
     // Grid locks are temporary; don't write them to studio lock preferences.
     if(settings.art.grid){
-      if(!grid)original.current={opts,locks,rows,title,planId}
+      if(!grid)setOriginal({opts,locks,rows,title,planId})
       bypass.current=locks!==fixed
       return
     }
@@ -158,20 +187,72 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     setPlanId(undo.planId);setOpts(undo.opts);setTitle(undo.title);setRows(undo.rows);setTab('all');setUndo(null);setError('');setConfirm(null);moveToPlan()
   }
   function leaveTrial(index?:number){
-    const saved=original.current
+    const saved=original
     if(!saved){
-      setup({art:{...opts.art,grid:false},repeat:photoSlots.every(k=>normalLocks[k])})
+      setup({trial:undefined,art:{...opts.art,grid:false},repeat:photoSlots.every(k=>normalLocks[k])})
       return
     }
     const use=index!==undefined
     if(use&&gridError){setError(gridError);return}
-    const art=use?carryTrial(saved.opts.art,opts.art,index):saved.opts.art
+    const source=opts.trial
+    let back=saved.rows
+    let art=saved.opts.art
+    if(use&&source){
+      const target=saved.rows[source.index]
+      if(saved.planId!==source.planId||!target||target.pinned||target.queued||
+        takenRounds(queue.shoots?.[source.planId]).has(source.index+1)||
+        rowKeys(target).some((key,j)=>key!==source.keys[j])){
+        setError('原镜头已更改或入队，不能覆盖。请退出试拍。');return
+      }
+      const [framing,light]=trialPair(opts.art,index)
+      back=editShot(back,source.index,{...target.shot,framing,light})
+    }else if(use){
+      art=carryTrial(saved.opts.art,opts.art,index)
+      // A whole-plan carry replaces only these two shot fields, never a sent shot.
+      back=saved.rows.map((row,i)=>{
+        if(!row.shot||row.queued||takenRounds(queue.shoots?.[saved.planId]).has(i+1))return row
+        const shot={...row.shot}
+        delete shot.light;delete shot.framing
+        return {...row,shot,decision:undefined}
+      })
+    }
     restoreLocks(saved.opts,saved.locks)
-    setOpts({...saved.opts,art});setRows(saved.rows);setTitle(saved.title);setPlanId(saved.planId)
+    setOpts({...saved.opts,art});setRows(back);setTitle(saved.title);setPlanId(saved.planId)
     setUndo(use?saved:null);setTab('all');setConfirm(null);setError('');setGap(null)
-    original.current=null
+    setOriginal(null)
     if(saved.rows.length)moveToPlan()
-    if(use)toast.success(t('景别和灯光已带回原计划。已入队轮次不变，未自动提交。'))
+    if(use)toast.success(t(source?'仅本轮更新景别与灯光，请重新勾选。':'景别和灯光已带回原计划。已入队轮次不变，未自动提交。'))
+  }
+  function trialRow(i:number){
+    const row=rows[i]
+    if(grid||!row||row.pinned||row.queued||row.missing?.length||!independentReferences(row.recipe).length)return
+    try{
+      const art=shotTrialArt(shotArt(opts.art,row.shot),row.seed??opts.seed,opts.groupSeed??opts.seed,row.shot?.take??i)
+      const trial={planId,keys:rowKeys(row),index:i,total:rows.length,note:row.note}
+      const next:PhotoSettings={...opts,trial,art,rounds:4,copies:1,repeat:true,start:'pool',uniqueActions:false,requirePortrait:false}
+      if(!resolveTrialBase(recipe,catalog,next))throw Error('本轮试拍参考已不可用，请重新选取。')
+      const shots=buildSeries(row.recipe,pools,next,fixed)
+      restoreLocks(next,fixed)
+      setOpts(next);setRows(shots);setPlanId(crypto.randomUUID());setUndo(null);setConfirm(null)
+      setTitle(t('第 {n} 轮 · 四格试拍',{n:i+1}));setTab('all');setError('');moveToPlan()
+    }catch(e){setError(errorText(e))}
+  }
+  function storyboard(){
+    try{
+      if(!seedValid(opts.seed))throw Error(seedHint)
+      const board=chairStoryboard(recipe,catalog.pose,opts)
+      if(rows.length&&!window.confirm(t('将打开一份独立的四镜样板，不会取消已有任务。可撤销，是否继续？')))return
+      restoreLocks(board.settings,{portrait:true,costume:true,pose:false})
+      if(rows.length)setUndo({opts,locks,rows,title,planId})
+      setOpts(board.settings);setRows(board.rows);setTitle(t('灰棚一把椅'));setPlanId(crypto.randomUUID())
+      setTab('all');setError('');setConfirm(null);moveToPlan()
+    }catch(e){setError(errorText(e))}
+  }
+  function changeShot(i:number,edit:Shot|-1|1){
+    try{
+      const changed=typeof edit==='number'?moveShot(rows,i,edit,opts):editShot(rows,i,edit)
+      setUndo({opts,locks,rows,title,planId});setRows(changed);setEditor(null);setConfirm(null);setError('');setTab('all')
+    }catch(e){setEditor(null);setError(errorText(e))}
   }
   function toggleGrid(){
     const art=trialArt(opts.art)
@@ -179,7 +260,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     if(issue){setError(issue);return}
     if(!independentReferences(recipe).length){setError('请先选好一套参考，再开始四格试拍。');return}
     restoreLocks({...opts,art},fixed)
-    setup({art,rounds:4,copies:1,repeat:true,start:'pool',uniqueActions:false,requirePortrait:false,groupSeed:undefined})
+    setup({trial:undefined,art,rounds:4,copies:1,repeat:true,start:'pool',uniqueActions:false,requirePortrait:false,groupSeed:undefined})
     setTitle('四格试拍');setPlanId(crypto.randomUUID());setUndo(null)
   }
   function preset(kind:Preset){
@@ -214,7 +295,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     }
     changeLocks(kind==='all'?noLocks:still?fixed:{portrait:true,pose:kind==='costume',costume:kind==='pose'})
     setTitle(sheet&&kind==='pose'?'设定卡连拍':presets[kind])
-    setup({...next,uniqueActions:false})
+    setup({...next,trial:undefined,uniqueActions:false})
     setOpen(true)
   }
   const resumePreset=useEffectEvent((intent:Preset)=>{if(!blocked)preset(intent)})
@@ -242,23 +323,24 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     return ()=>{active=false;window.removeEventListener('focus',refresh)}
   },[open])
   const resetTrial=useEffectEvent(()=>{
-    setUndo(null);original.current=null
-    if(grid)setOpts(prev=>({...prev,art:{...prev.art,grid:false},repeat:photoSlots.every(k=>normalLocks[k])}))
+    setUndo(null);setOriginal(null)
+    if(grid)setOpts(prev=>({...prev,trial:undefined,art:{...prev.art,grid:false},repeat:photoSlots.every(k=>normalLocks[k])}))
   })
   useEffect(()=>{
     const old=snapshot.current
     snapshot.current={recipe,config,customPrompt,locks,safeMode}
     if(old.recipe!==recipe||old.config!==config||old.safeMode!==safeMode||old.customPrompt!==customPrompt){
-      resetTrial()
+      resetTrial();setBinding(undefined);setInspecting(undefined)
     }
     if(old.locks!==locks&&!bypass.current)setOpts(prev=>({...prev,repeat:photoSlots.every(k=>locks[k]),uniqueActions:locks.pose?false:prev.uniqueActions}))
     if(old.recipe!==recipe||old.config!==config||old.customPrompt!==customPrompt||old.safeMode!==safeMode||old.locks!==locks&&!bypass.current){
-      setGap(null);setRows([]);setConfirm(null)
+      setEditor(null);setGap(null);setRows([]);setConfirm(null)
     }
     bypass.current=false
   },[recipe,config,customPrompt,locks,safeMode])
   const index=useMemo(()=>open&&rows.length>0?indexPools(pools):null,[pools,open,rows.length])
-  const stale=!!index&&rows.some((r,i)=>staleInput(r.recipe,recipe,locks,index,opts.repeat||opts.start==='current'&&i===0,r.missing)||
+  const viewIndex=useMemo(()=>index&&extraViews?indexPools({...pools,pose:views}):null,[index,extraViews,pools,views])
+  const stale=!gridBase||!!index&&rows.some((r,i)=>staleInput(r.recipe,gridBase,locks,r.camera&&viewIndex?viewIndex:index,opts.repeat||opts.start==='current'&&i===0,r.missing)||
     (safeMode&&recipeHasRestrictedReference(r.recipe))||recipeIsPrivate(r.recipe,privacyMarks))
   const rendered=useMemo(()=>!open||blocked||stale?[]:rows.map((r,i)=>{
     const refs=channelReferencePlan(config,r.recipe)
@@ -270,8 +352,9 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       const frozen=r.submitted??{prompt:'',preview:'',info:'此前已入队，实际提示词请在批次或历史记录中查看。',warnings:[] as string[]}
       return {...r,...frozen,issue:undefined,refs,i}
     }
-    const art=r.note.trim()?{...opts.art,notes:[opts.art.notes,r.note.trim()].filter(Boolean).join('\n')}:opts.art
-    const directed=directArt(art,r.recipe,config,opts.rebuild?null:customPrompt,i,rows.length,r.seed??opts.seed,opts.groupSeed??opts.seed,r.decision)
+    const style=shotArt(opts.art,r.shot)
+    const art=r.note.trim()?{...style,notes:[style.notes,r.note.trim()].filter(Boolean).join('\n')}:style
+    const directed=directArt(art,r.recipe,config,opts.rebuild?null:customPrompt,r.shot?.take??i,rows.length,r.seed??opts.seed,opts.groupSeed??opts.seed,r.decision,opts.trial??{index:i,total:rows.length})
     const prompt=directed.prompt
     const prepared=renderReferencePrompt(config,r.recipe,prompt)
     const run=batch?generationPreflight(config,r.recipe,prompt,1,undefined,{requireKey:false}):undefined
@@ -279,11 +362,11 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     if(!opts.rebuild && customPrompt && lineKey(r.recipe)!==lineKey(recipe))warnings.push('已沿用手写词，请复核写死的服装、图号与动作。')
     if(r.recipe.characterAngles?.views.length && provider!=='comfyui')warnings.push('当前常规渠道不会额外发送角色卡多角图。')
     return {...r,review:directed.review,manualHair:directed.manualHair,prompt,preview:prepared.text,info:directed.description,warnings,issue:run?.issue,refs,i}
-  }),[open,blocked,stale,rows,opts.art,opts.seed,opts.groupSeed,opts.rebuild,config,customPrompt,batch,provider,recipe])
+  }),[open,blocked,stale,rows,opts.trial,opts.art,opts.seed,opts.groupSeed,opts.rebuild,config,customPrompt,batch,provider,recipe])
   const chosen=rendered.filter(r=>r.selected&&!r.queued&&!r.missing?.length)
   const pending=rendered.filter(r=>!r.queued&&!r.missing?.length)
   const gaps=rendered.filter(r=>r.missing?.length)
-  const substitutes=gap?(opts.filters[gap.slot].scope==='chosen'?items[gap.slot]:pools[gap.slot]):[]
+  const substitutes=gap?(!gap.replace&&opts.filters[gap.slot].scope==='chosen'?items[gap.slot]:pools[gap.slot]):[]
   const linked=shelf.some(card=>(card.planId??card.id)===planId)
   const keepForLater=chosen.length>0&&chosen.length<pending.length&&!linked
   const stats=progress?shootStatus(progress,queue.batches):undefined
@@ -305,11 +388,12 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       if(!opts.repeat && !photoSlots.some(k=>!locks[k])){
         throw Error('全部已固定，请切换至同组多轮，或解锁一项')
       }
-      if(opts.repeat&&!independentReferences(recipe).length)throw Error('当前配方没有参考图，请先选图。')
+      if(!gridBase)throw Error('试拍参考已不可用，请退出后重新选择。')
+      if(opts.repeat&&!independentReferences(gridBase).length)throw Error('当前配方没有参考图，请先选图。')
       const keepSeries=changeSeed&&rows.some(r=>r.pinned||r.queued)
       const next={...opts,seed:changeSeed?seedNumber():opts.seed,groupSeed:keepSeries?opts.groupSeed??opts.seed:undefined}
-      const planned=buildSeries(recipe,pools,next,locks)
-      if(!changeSeed && rows.some((r,i)=>r.queued||r.pinned||!r.selected||r.note.trim()||r.decision||lineKey(r.recipe)!==lineKey(planned[i].recipe))
+      const planned=buildSeries(gridBase,pools,next,locks)
+      if(!changeSeed && rows.some((r,i)=>r.queued||r.pinned||!r.selected||r.note.trim()||r.shot||r.decision||lineKey(r.recipe)!==lineKey(planned[i].recipe))
         &&!window.confirm('重新排表会重置勾选、手动调整和逐轮补充，不会取消已提交的任务。继续吗？'))return
       if(changeSeed){
         const keep=rows.map((r,i)=>r.pinned||r.queued?i:-1).filter(i=>i>=0)
@@ -318,7 +402,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
         const spare=planned.filter(r=>!seen.has(key(r)))
         for(const [i,r] of rows.entries()){
           if(keep.includes(i))planned[i]={...r,seed:r.seed??opts.seed}
-          else {const replacement=spare.shift();if(!replacement)throw Error('保留项占用了全部可用组合');planned[i]={...replacement,selected:r.selected,note:r.note}}
+          else {const replacement=spare.shift();if(!replacement)throw Error('保留项占用了全部可用组合');planned[i]={...replacement,shot:r.shot,selected:r.selected,note:r.note}}
         }
       }
       if(rows.length)setUndo({opts,locks,rows,title,planId})
@@ -335,7 +419,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     try{
       const next=rerollCell(rows,i,k,pools[k],seedNumber(),opts.mode==='distinct',opts.start==='new'?recipe:undefined,opts.uniqueActions)
       if(next.exchange>=0&&!window.confirm('当前组合已排满，与第 '+(next.exchange+1)+' 轮交换搭配？'))return
-      setUndo({opts,locks,rows,title,planId});setRows(next.rows);setError('');setConfirm(null)
+      setUndo({opts,locks,rows,title,planId});setRows(next.rows.map((r,j)=>r===rows[j]?r:{...r,decision:undefined,...(k==='pose'?{camera:!pools.pose.some(p=>p?.id===r.recipe.pose?.id)?true:undefined}:{})}));setError('');setConfirm(null)
     }catch(e){setError(errorText(e))}
   }
   async function run(fn:()=>Promise<void>){
@@ -343,6 +427,27 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     inFlight.current=true
     setBusy(true);setError('')
     try{await fn()}catch(e){setError(errorText(e))}finally{inFlight.current=false;setBusy(false);setConfirm(null)}
+  }
+  async function saveCurrent(name:string){
+    const before=snapshot.current
+    if(binding){
+      if(!chosenDraft?.sameBase)throw Error(t('关联草稿已更改、移除或受限。原系列卡仍可查看。'))
+      await resolveLink(binding,safeMode,baseKey(recipe))
+      if(before!==snapshot.current)throw Error('合成参数已变，请重新选择。')
+    }
+    return saveSeries(name,recipe,opts,locks,rows,planId,binding)
+  }
+  function restoreBound(card:Series){
+    void run(async()=>{
+      const before=snapshot.current
+      const selected=currentSeries(await readSeries(),card)
+      if(!selected.draft)return
+      const draft=await resolveLink(selected.draft,safeMode,selected.base)
+      if(before!==snapshot.current)throw Error('合成参数已变，请重新选择。')
+      await restoreNamedDraft(draft)
+      setInspecting(undefined)
+      toast.success(t('已恢复关联草稿。请选择载入计划。'))
+    }).finally(()=>setInspecting(undefined))
   }
   function loadCard(card:Series,settingsOnly:boolean){
     void run(async()=>{
@@ -369,11 +474,14 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
         throw Error('正在读取系列所需的图库，请稍后再载入计划。')
       }
       if(sheet&&(!card.locks.portrait||!card.locks.costume))throw Error('设定卡连拍只支持固定角色与服装的计划。')
-      const opts={...defaults(poseDepthMode),...card.settings,art:normalizeArt(card.settings.art)}
+      const opts={...defaults(poseDepthMode),trial:undefined,...card.settings,art:normalizeArt(card.settings.art)}
       const pools=buildPools(recipe,available(catalog,opts.lens),opts.filters,card.locks,shortcuts.data)
-      const restored=settingsOnly?[]:resolveSeries(card,recipe,pools.pools,{allowGaps:true})
+      const trialBase=resolveTrialBase(recipe,catalog,opts)
+      if(!trialBase)throw Error('本轮试拍参考已不可用，请重新选取。')
+      const restored=settingsOnly?[]:resolveSeries(card,recipe,pools.pools,{allowGaps:true,trialBase,
+        views:cameraOptions(catalog,opts.lens,pools.pools.pose,recipe.pose,opts.filters.pose,shortcuts.data.pose,lang)})
       restoreLocks(opts,card.locks)
-      setup(opts);setPlanId(settingsOnly?crypto.randomUUID():card.planId??card.id);setTitle(card.name);setRows(restored)
+      setup(opts);setBinding(undefined);setPlanId(settingsOnly?crypto.randomUUID():card.planId??card.id);setTitle(card.name);setRows(restored)
       if(restored.length)moveToPlan()
     }catch(e){setError(errorText(e))}
   }
@@ -389,6 +497,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
     for(const row of chosen){
       const item=await full(row.recipe)
       if(recipeIsPrivate(item,marks)||safeMode&&recipeHasRestrictedReference(item))throw Error('受限素材，未提交。')
+      if(item.pose&&!validDepthPath(item.pose))throw Error('第 '+(row.i+1)+' 轮：深度图不可用，请换一个机位或素材。')
       const check=generationPreflight(config,item,row.prompt,1,undefined,{requireKey:!hold})
       if(check.issue)throw Error('第 '+(row.i+1)+' 轮：'+check.issue)
       for(const ref of independentReferences(item)){
@@ -413,7 +522,7 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       const latest=await readSeries()
       if(!latest.some(s=>(s.planId??s.id)===planId)) {
         shelfVersion.current++
-        setShelf(await saveSeries((title.trim()||'写真')+' · 续拍',recipe,opts,locks,rows,planId))
+        setShelf(await saveCurrent((title.trim()||'写真')+' · 续拍'))
       }
     }
     if(snapshot.current.recipe!==recipe||snapshot.current.config!==config||snapshot.current.safeMode!==safeMode||snapshot.current.locks!==locks||snapshot.current.customPrompt!==customPrompt)throw Error('合成参数已变，未提交。')
@@ -468,16 +577,27 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
       <Button size="sm" className="bg-teal-800 text-white hover:bg-teal-700" aria-label="写真导演" onClick={()=>setOpen(true)} disabled={blocked||busy}>
         {rows.length?'查看计划':'写真导演'}<ChevronRight/></Button>
     </div>
-    {gap&&open&&!stale&&!blocked&&<SeriesGapPicker slot={gap.slot} round={gap.i+1} items={substitutes} onClose={()=>setGap(null)}
+    {editor!==null&&open&&!stale&&!blocked&&rows[editor]&&!rows[editor].queued&&
+      <ShotEditor row={rows[editor]} round={editor+1} art={opts.art} close={()=>setEditor(null)} save={shot=>changeShot(editor,shot)}/>}
+    {gap&&open&&!stale&&!blocked&&rows[gap.i]&&!rows[gap.i].queued&&<SeriesGapPicker
+      current={gap.replace?rows[gap.i].recipe[gap.slot]:undefined} views={views} slot={gap.slot} round={gap.i+1} items={substitutes} onClose={()=>setGap(null)}
+      onLocate={n=>{
+        setTab('all');setGap(null)
+        requestAnimationFrame(()=>{
+          const target=display.current?.querySelector<HTMLElement>('[data-photo-round="'+n+'"]')
+          target?.scrollIntoView({block:'center'});target?.focus({preventScroll:true})
+        })
+      }}
       onSelect={entry=>{
         try{
-          const next=fillSeriesGap(rows,gap.i,gap.slot,entry,substitutes,opts,recipe)
+          const next=gap.replace?replaceSeriesCell(rows,gap.i,gap.slot,entry,substitutes,opts,recipe,locks,views)
+            :fillSeriesGap(rows,gap.i,gap.slot,entry,substitutes,opts,recipe)
           setUndo({rows,opts,locks,title,planId})
           setRows(next.rows);setOpts(next.settings);setConfirm(null);setTab('all');setError('')
           toast.success(t('已替换本轮参考，未提交。要保留调整，请另存系列卡。'))
-        }catch(e){return errorText(e)}
+        }catch(e){return {message:errorText(e),round:e instanceof OccupiedRound?e.round:undefined}}
       }}/>}
-    <Dialog open={open} onOpenChange={next=>{if(!busy){setGap(null);setPicker(null);setConfirm(null);setOpen(next)}}}>
+    <Dialog open={open} onOpenChange={next=>{if(!busy){setGap(null);setEditor(null);setPicker(null);setConfirm(null);setSurvey(undefined);setInspecting(undefined);setShelfOpen(false);setBinding(undefined);setOpen(next)}}}>
       <DialogContent className="flex h-[94dvh] w-[96vw] max-w-[96vw] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[min(96vw,92rem)]">
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b px-4 py-3 pr-14 md:gap-3 md:px-5 md:pr-14">
           <div className="mr-auto"><DialogTitle className="flex items-center gap-2"><Camera className="size-5 text-teal-600"/>写真导演</DialogTitle>
@@ -492,13 +612,14 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
         <div className={cn('grid min-h-0 flex-1 grid-cols-1 overflow-y-auto md:grid-cols-[minmax(320px,370px)_minmax(0,1fr)] md:overflow-hidden',busy&&'pointer-events-none opacity-60')} inert={busy||!!confirm}>
           <div ref={settingsPane} className="space-y-4 p-4 md:overflow-y-auto md:border-r">
             <div className="flex flex-wrap gap-1.5">{!grid&&(Object.keys(presets) as Preset[]).filter(k=>!sheet||['repeat','scene','pose'].includes(k)).map(k=><Button key={k} size="sm" variant={title===(sheet&&k==='pose'?'设定卡连拍':presets[k])?'default':'outline'} className="px-2 text-xs" disabled={k==='spring'&&(c.isPending||a.isPending)} onClick={()=>preset(k)}>{sheet&&k==='pose'?t('设定卡连拍'):presets[k]}</Button>)}
+              {!grid&&<Button size="sm" variant="outline" className="border-teal-700/50 px-2 text-xs" disabled={a.isPending} onClick={storyboard}>{t('四镜样板 · 灰棚一把椅')}</Button>}
               {!grid&&<Button size="sm" variant="outline" className="border-teal-700/50 px-2 text-xs" onClick={toggleGrid}>{t('四格试拍')}</Button>}</div>
             {grid&&<TrialSetup art={opts.art} locked={rows.some(r=>r.queued)} exit={()=>leaveTrial()} change={art=>setup({art},false)}/>}
             <section className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-semibold tracking-wide text-muted-foreground">01　参考与随机范围</h3>
                 <ReferenceGalleryPicker disabled={busy} openSlot={picker} onOpenSlot={setPicker}/></div>
               {sheet&&<div className="flex items-center gap-2 rounded-lg bg-teal-700/10 p-2 text-xs"><Mini item={recipe.portrait} className="size-12 shrink-0 rounded-md"/><div><b>{t('固定角色设定卡')}</b><p>{t('图 1 使用同一张设定卡，图 2 使用本轮姿势。不另加服装或拼图。')}</p></div></div>}
-              {grid&&<p className="text-xs text-muted-foreground">{t('试拍固定当前参考。要更换参考范围，请先退出四格。')}</p>}
+              {grid&&<p className="text-xs text-muted-foreground">{opts.trial?t('取自第 {n} 轮，带回只改该轮的景别、灯光。',{n:opts.trial.index+1}):t('试拍固定当前参考。要更换参考范围，请先退出四格。')}</p>}
               {!grid&&photoSlots.filter(k=>!sheet||k==='pose').map(k=><PhotoRange key={k} slot={k} base={recipe[k]} locked={locks[k]} items={items[k]}
                 stars={shortcuts.data[k]} choices={pools[k]} filter={opts.filters[k]} change={(locked,filter)=>{
                   const next={...locks,[k]:locked};changeLocks(next)
@@ -560,17 +681,30 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
               <Button className="w-full bg-teal-800 text-white hover:bg-teal-700" onClick={()=>plan()} disabled={busy||loadingPools||invalidRounds||invalidSeed||overLimit||!!gridError}>预览计划</Button>
               {(p.isError||a.isError||c.isError)&&<p className="text-xs text-destructive">部分图库加载失败，请在设置中检查图库目录。</p>}
             </section>
-            <details className="border-t pt-3 text-xs">
+            <details className="border-t pt-3 text-xs" onToggle={e=>setShelfOpen(e.currentTarget.open)}>
               <summary className="cursor-pointer font-semibold">系列卡 · 保存与复用（{shelf.length}）</summary>
               <p className="my-2 text-muted-foreground">本机保存筛选、创意参数和搭配编号。原人像与手写提示词请另存命名草稿。载入不生成。</p>
+              <label className="mb-2 grid gap-1">{t('关联草稿')}
+                <select className="w-full min-w-0 rounded-lg border bg-background p-1.5" aria-label={t('关联草稿')} disabled={busy}
+                  value={binding&&!chosenDraft?'stale':binding?.id??''} onChange={e=>setBinding(links.find(d=>d.link.id===e.target.value)?.link)}>
+                  <option value="">{t('不关联 · 只存系列卡')}</option>
+                  {binding&&!chosenDraft&&<option disabled value="stale">{t('请重新选择草稿')}</option>}
+                  {links.map(d=><option key={d.link.id} value={d.link.id} disabled={!d.sameBase}>
+                    {d.name} · v{d.link.revision}{!d.sameBase?' · '+t('参考不同'):''}</option>)}
+                </select>
+              </label>
+              {!!chosenDraft?.changes.length&&<p className="mb-2">{t('主要差异')}：{chosenDraft.changes.map(k=>t(k)).join(' · ')}</p>}
               <div className="flex gap-2"><Input className="h-8 text-xs" value={title} aria-label="系列名称" maxLength={48} onChange={e=>setTitle(e.target.value)}/>
-                <Button size="sm" variant="outline" disabled={busy||invalidRounds||invalidSeed||!!gridError} onClick={()=>void run(async()=>{shelfVersion.current++;setShelf(await saveSeries(title,recipe,opts,locks,rows,planId));toast.success('已保存系列卡')})}>另存</Button></div>
+                <Button size="sm" variant="outline" disabled={busy||invalidRounds||invalidSeed||!!gridError} onClick={()=>void run(async()=>{shelfVersion.current++;setShelf(await saveCurrent(title));toast.success('已保存系列卡')})}>另存</Button></div>
               {shelf.map(s=><div className="mt-2 flex flex-wrap items-center gap-1 border-t pt-2" key={s.id}><b className="w-full break-all">{s.name} · {s.rows.length?s.rows.length+' 轮':'仅设置'} · {new Date(s.date).toLocaleString()}</b>
                 {s.rows.length>0&&<span className="w-full text-xs text-muted-foreground">{(()=>{
                 const taken=takenRounds(queue.shoots?.[s.planId??s.id])
                 const rest=s.rows.filter((row,i)=>!row.queued&&!taken.has(i+1))
                 return '已选 '+rest.filter(row=>row.selected).length+' · 已入队 '+(s.rows.length-rest.length)+' · 剩余 '+rest.length+' 轮'
               })()}</span>}
+                <Button size="sm" variant="outline" disabled={busy} onClick={()=>setInspecting(s)}>{t('系列卡预览')}</Button>
+                {s.draft&&<span className="break-all">{links.find(r=>matchesLink(r.link,s.draft))?.name??t('请核对关联草稿')}</span>}
+                {!!queue.shoots?.[s.planId??s.id]&&<Button size="sm" variant="outline" disabled={busy} onClick={()=>setSurvey(s.planId??s.id)}>{t('整套选片')}</Button>}
                 <Button size="sm" variant="secondary" disabled={busy||!s.rows.length} onClick={()=>loadCard(s,false)}>载入计划</Button>
                 <Button size="sm" variant="ghost" disabled={busy} onClick={()=>loadCard(s,true)}>仅使用设置</Button>
                 <Button size="icon-sm" variant="ghost" aria-label="删除系列卡" disabled={busy} onClick={()=>deleteCard(s)}><Trash2/></Button></div>)}
@@ -597,10 +731,11 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
                   <p className="mr-auto break-words">{t('第 {n} 轮参考不可用，保留原轮号。本次不会提交这些轮次。',{n:gaps.map(r=>r.i+1).join('、')})}</p>
                   <Button size="sm" variant="outline" onClick={()=>{setTab('alerts');moveToPlan()}}>{t('查看缺项')}</Button>
                 </div>}
-                {grid&&<TrialGrid art={opts.art} rows={rows} carry={leaveTrial} toggle={i=>update(i,{selected:!rows[i].selected})}/>}
+                {grid&&<TrialGrid planId={planId} source={opts.trial} art={opts.art} rows={rows} canCarry={!!original&&(!opts.trial||opts.trial.planId===original.planId)} carry={leaveTrial} toggle={i=>update(i,{selected:!rows[i].selected})}/>}
                 {stats && <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
                   <span>已关联 {stats.planned} 份 · 已出图 {stats.done} · 待提交或进行中 {stats.pending} · 待处理或已跳过 {stats.attention}{stats.archived?' · 已移出队列 '+stats.archived:''}</span>
                   {!!pending.length&&<Button size="sm" disabled={busy} variant="secondary" onClick={()=>selectRows('all')}>选中剩余 {pending.length} 轮</Button>}
+                  <Button size="sm" disabled={busy} variant="outline" onClick={()=>setSurvey(planId)}>{t('整套选片')}</Button>
                   <span>已入队轮次不会重发。失败、跳过及待确认项请回原批次处理。</span>
                   {changes&&<span role="status">与上次不同：{changes}。只影响未入队轮次。</span>}
                 </div>}
@@ -612,11 +747,11 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
                   </>:<>
                     <Button className="ml-auto" variant="ghost" size="sm" disabled={!pending.length} onClick={()=>selectRows(chosen.length?'none':'all')}>{chosen.length?'全不选':'全选'}</Button>
                     {chosen.length>0&&chosen.length<pending.length&&<Button size="sm" variant="ghost" onClick={()=>selectRows('all')}>全选</Button>}
-                    <Button size="sm" variant="outline" disabled={!pending.length} onClick={()=>selectRows('trial')}>先试 4 轮</Button>
+                    <Button size="sm" variant="outline" disabled={!pending.length} title={t('仅勾选，不提交')} onClick={()=>selectRows('trial')}>{t('选前 {n} 轮 · {total} 张',{n:Math.min(pending.length,4),total:Math.min(pending.length,4)*opts.copies})}</Button>
                   </>}
                 </div>
                 <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(100%,274px),1fr))]">
-                {displayRows.map(r=><article key={r.i} className={cn('min-w-0 rounded-2xl border bg-background p-3',r.selected&&'border-teal-600/50',r.queued&&'opacity-70')}>
+                {displayRows.map(r=><article key={r.i} tabIndex={-1} data-photo-round={r.i+1} className={cn('min-w-0 rounded-2xl border bg-background p-3 focus:ring-2 focus:ring-teal-600',r.selected&&'border-teal-600/50',r.queued&&'opacity-70')}>
                   <div className="mb-2 flex items-center gap-1">
                     <label className="mr-auto flex items-center gap-2 font-medium"><input type="checkbox" checked={r.selected} disabled={r.queued||!!r.missing?.length} className="size-4 accent-teal-700" onChange={e=>update(r.i,{selected:e.target.checked})}/>第 {r.i+1} 轮</label>
                     {r.queued?<span className="text-xs">已入队</span>:<Button size="sm" aria-pressed={r.pinned} variant={r.pinned?'secondary':'ghost'} disabled={opts.start==='current'&&r.i===0} onClick={()=>update(r.i,{pinned:!r.pinned})}><Pin/>{r.pinned?'已钉选':'钉选'}</Button>}
@@ -624,13 +759,27 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
                       if(window.confirm('将本轮参考和提示词送回合成台？不自动生成，原草稿可撤销。')){await applyPhoto(await full(r.recipe),r.prompt,'manualHair'in r&&r.manualHair);setOpen(false)}
                     })}>用此配方</Button>
                   </div>
-                  <div className={cn('grid gap-2',sheet?'grid-cols-2':'grid-cols-3')}>{photoSlots.filter(k=>!sheet||k!=='costume').map(k=><button type="button" className="min-w-0 rounded-xl text-left enabled:hover:bg-muted" key={k}
+                  <div className={cn('grid gap-2',sheet?'grid-cols-2':'grid-cols-3')}>{photoSlots.filter(k=>!sheet||k!=='costume').map(k=><div key={k} className="min-w-0"><button type="button" className="w-full min-w-0 rounded-xl text-left enabled:hover:bg-muted" key={k}
                     aria-label={'第'+(r.i+1)+'轮重抽'+slotNames[k]} title={[photoTitle(r.recipe[k]),k==='pose'?poseFormat(r.recipe):r.recipe.costume&&k==='costume'?r.recipe.costume.selectedView:''].filter(Boolean).join(' · ')}
                     disabled={r.queued||!!r.missing?.length||locks[k]||r.pinned||opts.mode==='ordered'} onClick={()=>reroll(r.i,k)}>
                     <Mini item={r.recipe[k]} className="aspect-[4/5] w-full"/>
                     <span className="mt-1 flex items-center justify-center gap-1 text-xs">{r.queued||locks[k]||r.pinned?<Lock className="size-3"/>:<Dices className="size-3 text-teal-600"/>}{k==='pose'&&r.recipe.pose?.useDepth?'姿势 · 深度':slotNames[k]}</span>
                     <span className="block truncate text-center text-[11px] text-muted-foreground">{photoTitle(r.recipe[k])}</span>
-                  </button>)}</div>
+                  </button>
+                    {!r.queued&&!r.missing?.length&&!locks[k]&&!r.pinned&&!opts.repeat&&!grid&&opts.mode!=='ordered'&&(opts.start!=='current'||r.i>0)&&
+                      <button type="button" aria-label={t('第{n}轮指定{slot}',{n:r.i+1,slot:t(slotNames[k])})}
+                        className="mt-1 w-full rounded-md bg-teal-700/10 py-1.5 text-xs font-medium text-teal-800 hover:bg-teal-700/20 dark:text-teal-300"
+                        onClick={()=>setGap({i:r.i,slot:k,replace:true})}>{k==='pose'?t('指定 / 机位'):t('指定')}</button>}
+                  </div>)}</div>
+                  {!grid&&!r.queued&&!r.missing?.length&&!r.pinned&&<div className="mt-2 flex flex-wrap items-center gap-1">
+                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={()=>setEditor(r.i)}>{t('分镜')}</Button>
+                    <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={()=>trialRow(r.i)}>{t('本轮试四格')}</Button>
+                    {opts.mode!=='ordered'&&!rows.some(row=>row.queued)&&([-1,1] as const).map(step=>
+                      <Button key={step} size="sm" variant="ghost" className="h-7 px-2"
+                        aria-label={t(step===-1?'上移第 {n} 镜':'下移第 {n} 镜',{n:r.i+1})}
+                        disabled={!rows[r.i+step]||rows[r.i+step].pinned||!!rows[r.i+step].missing?.length}
+                        onClick={()=>changeShot(r.i,step)}>{step===-1?'↑':'↓'}</Button>)}
+                  </div>}
                   {!r.queued&&r.missing?.map(k=><Button size="sm" className="mt-2 mr-1" key={k} onClick={()=>setGap({i:r.i,slot:k})}>{t('补齐{slot}',{slot:t(slotNames[k])})}</Button>)}
                   <p className="mt-2 line-clamp-2 text-xs" title={r.info}>{r.info}</p>
                   {r.issue&&<p className="mt-1 text-xs text-destructive">{r.issue}</p>}
@@ -672,7 +821,9 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
             <label>每轮 <select className={cn(field,'w-auto')} aria-label="每轮张数" value={opts.copies} onChange={e=>setup({copies:Number(e.target.value)},false)}>{[1,2,4,8].map(n=><option key={n} value={n}>{n} 张</option>)}</select></label>
             <label><input type="checkbox" checked={opts.serial} aria-label="顺序执行" onChange={e=>setup({serial:e.target.checked},false)}/> 顺序执行</label>
       {opts.serial&&<SerialPermit total={total} value={permit} set={setPermit} />}
-            <Input className="h-8 w-24 text-xs" type="number" min={0} step="any" aria-invalid={invalidCost} aria-label="单任务费用" placeholder="单价选填" value={cost} onChange={e=>setCost(e.target.value)}/>
+            {opts.serial&&maxNew!==null&&sending<total&&<span className="font-medium text-teal-800 dark:text-teal-300">
+                {t('本次最多新发 {n} · 余 {left} 待确认',{n:sending,left:total-sending})}</span>}
+              <Input className="h-8 w-24 text-xs" type="number" min={0} step="any" aria-invalid={invalidCost} aria-label="单任务费用" placeholder="单价选填" value={cost} onChange={e=>setCost(e.target.value)}/>
             <b className="mr-auto max-md:w-full">{opts.serial?'顺序':'并发'} · {total} 个任务{!invalidCost&&estimateText()&&' · '+estimateText()}</b>
             <Button size="sm" className="max-md:flex-1" variant="outline" disabled={disabled||invalidCost||!total||stale||!!gridError} onClick={()=>launch('hold')}>保存为待提交</Button>
             <Button size="sm" className="bg-teal-800 text-white hover:bg-teal-700 max-md:flex-1" disabled={disabled||!!gridError||maxNew===null||invalidCost||!total||stale||queue.submissionPaused} onClick={()=>launch('send')}>提交所选</Button>
@@ -681,5 +832,12 @@ export function PhotoDirector({disabled}:{disabled:boolean}){
         </div>
       </DialogContent>
     </Dialog>
+    {open&&inspecting&&<SeriesInspector card={inspecting} drafts={links} busy={busy} close={()=>setInspecting(undefined)}
+      catalog={catalog} restore={()=>restoreBound(inspecting)} />}
+    {open&&survey&&<PlanSurvey planId={survey} close={()=>setSurvey(undefined)} locate={locate?(id,item)=>{
+      if(!locate(id,item))return false
+      setSurvey(undefined);setShelfOpen(false);setOpen(false)
+      return true
+    }:undefined}/>}
   </>
 }

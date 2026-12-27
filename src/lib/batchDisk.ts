@@ -10,8 +10,9 @@ type OutputKey={token:string;batchId:string}
 type Reply<T> = Partial<T> & {error?:string}
 export type OutputIdentity={id:string; round:number; copy:number}
 export type OutputProof=OutputIdentity & {size:number; sha:string; ext:string}
+export type OutputIssue=OutputIdentity & {reason:'missing'|'changed'|'receipt'|'unverified'}
 export interface BatchOutput {
-  catalog?:(args:OutputKey & {items:OutputIdentity[]})=>Promise<Reply<{verified:OutputProof[]}>>
+  catalog?:(args:OutputKey & {items:OutputIdentity[];details?:boolean})=>Promise<Reply<{verified:OutputProof[];unavailable?:OutputIssue[]}>>
   picture?:(args:OutputKey & OutputProof & {preview:boolean})=>Promise<Reply<{data:Uint8Array;sha:string}>>
   choose:(args:{batchId:string;items:{id:string;round:number;copy:number}[]})=>Promise<Reply<BatchFolder & {cancelled:boolean}>>
   stage:(args:OutputKey & {id:string;data:Uint8Array})=>Promise<Reply<{handle:string}>>

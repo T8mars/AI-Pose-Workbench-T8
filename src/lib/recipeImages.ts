@@ -39,6 +39,12 @@ export function poseImagePath(pose: PoseItem, useDepth = Boolean(pose.useDepth))
   return useDepth ? depthVariant(raw, 'img') : currentEditorialLinePath(raw)
 }
 
+export function validDepthPath(pose: PoseItem) {
+  if (pose.source === 'upload' || !pose.useDepth) return true
+  const depth = poseImagePath(pose)
+  return /^\/?(?:assets\/system-poses\/)?img\/depth\/(?!.*\.\.)[^?#:\\]+\.(?:png|webp|jpe?g)$/i.test(depth)
+}
+
 export function uploadedReferences(name: string, url: string, width: number, height: number, bytes: number) {
   const base = { id: crypto.randomUUID(), source: 'upload' as const, 原图: url, 缩略图: url, 检索: name }
   const portrait: PortraitItem = {

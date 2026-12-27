@@ -15,12 +15,12 @@ import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '
 import { useStudio } from '@/store/studioStore'
 import { ReviewedBackgroundEdgeButton } from './ReviewedBackgroundEdgeButton'
 import { MaskedContactReviewButton } from './MaskedContactReviewButton'
-import type { GenerationHistoryItem } from '@/types/gallery'
+import type { GenerationHistoryItem, SurveyStamp } from '@/types/gallery'
 
 import { surveyFocus, surveyMatte } from '@/lib/surveyRetouch'
 import type { Rect } from '@/lib/photoSurvey'
 
-type SurveyTarget = { box: Rect; issues: string; onSaved: () => void }
+type SurveyTarget = { stamp?: SurveyStamp; box: Rect; issues: string; onSaved: () => void }
 type Scope = 'free' | InpaintTemplate
 type MaskLayer = { kind:'brush'; stroke:InpaintStroke; guard?:boolean } | { kind:'polygon'; points:InpaintPoint[]; erase:boolean } |
   {kind:'color';bits:Uint8Array;initial:boolean} | {kind:'edge';patch:RetouchEdgePatch;erase:boolean}
@@ -416,7 +416,7 @@ function BrushInpaintEditor({ item, close, survey }: { item: GenerationHistoryIt
       const finalMask=matte()
       if (template && !finalMask.some(value=>value===0)) throw new Error(t('模板必须同时包含修改区与保护区。'))
       const png=await encodeInpaintMask(finalMask,dims.width,dims.height)
-      await startMaskedEditBranch(item.id,{ maskPng:png,width:dims.width,height:dims.height,cloudProvider:provider,
+      await startMaskedEditBranch(item.id,{ ...(survey?.stamp?{surveyStamp:survey.stamp}:{}),maskPng:png,width:dims.width,height:dims.height,cloudProvider:provider,
         ...(template?{template,...(colorGuide?{targetColor}:{})}:{}) },template?description.trim():undefined,guide,survey?{surveyItem:item}:undefined)
       setClosing(true)
       toast.success(t('已保存蒙版草稿，未提交生成。'))

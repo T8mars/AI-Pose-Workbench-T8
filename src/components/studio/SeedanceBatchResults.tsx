@@ -10,7 +10,7 @@ import { batchArchiveSelection } from '@/lib/batchArchive'
 import { surveyText as label } from '@/lib/photoSurveyLabels'
 import { Link } from '@tanstack/react-router'
 import { batchFailureGuidance, runningHubRejectionHint } from '@/lib/generationFailure'
-import { useEffect, useState } from 'react'
+import { useEffect, useImperativeHandle, useState, type Ref } from 'react'
 import { CircleAlertIcon, DownloadIcon, LoaderCircleIcon, RotateCcwIcon, ScanSearchIcon, Trash2Icon } from 'lucide-react'
 import { RetainHistoryButton } from '@/components/common/RetainHistoryButton'
 import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
@@ -37,7 +37,10 @@ const STATUS = {
 
 const PAGE_SIZE = 12
 
-export function SeedanceBatchResults({ state, history, zoom, compare, targetBatch, targetItem }: {
+export type BatchLocator = (batchId: string, itemId: string) => boolean
+
+export function SeedanceBatchResults({ state, history, zoom, compare, targetBatch, targetItem: requestedItem, locateRef }: {
+  locateRef?: Ref<BatchLocator>
   targetBatch?: string
   targetItem?: string
   state: ReturnType<typeof useSeedanceBatch>
@@ -46,12 +49,26 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
   compare: (item: GenerationHistoryItem) => void
 }) {
   const { privacyMarks,privacyReady,safeMode }=useStudio()
-  const [selection, setSelection] = useState<{ id: string; focus: string }>()
+  const [selection, setSelection] = useState<{ id: string; focus: string; item?: string }>()
   const [pagePositions, setPagePositions] = useState(() => new Map<string, number>())
   const [marks, setMarks] = useState(() => new Map<string, string | undefined>())
   const [authorizing, setAuthorizing] = useState(false)
   const { batches, busy, paused, submissionPaused, drive, error, setSubmissionPaused } = state
-  const focus = JSON.stringify([targetBatch, targetItem, batches.findLast(entry => entry.director)?.id])
+  const focus = JSON.stringify([targetBatch, requestedItem, batches.findLast(entry => entry.director)?.id])
+  const targetItem = selection?.focus === focus && selection.item ? selection.item : requestedItem
+  // Reveal an existing receipt in this panel. Do not navigate away from the draft,
+  // change queue selection, or let a remembered page obscure the requested item.
+  useImperativeHandle(locateRef, () => (id, item) => {
+    if (!privacyReady || !batches.some(b => b.id === id && b.items.some(j => j.id === item))) return false
+    setSelection({ id, item, focus })
+    setPagePositions(previous => {
+      const next = new Map(previous)
+      next.delete(JSON.stringify([id, item]))
+      return next
+    })
+    requestAnimationFrame(() => document.getElementById('studio-task-' + item)?.scrollIntoView({ block: 'center' }))
+    return true
+  }, [batches, focus, privacyReady])
   const selectedId = selection?.focus === focus ? selection.id : targetBatch
   const batch = batches.find((entry) => entry.id === selectedId) ?? batches.at(-1)
   const pageKey = JSON.stringify([batch?.id, targetItem])

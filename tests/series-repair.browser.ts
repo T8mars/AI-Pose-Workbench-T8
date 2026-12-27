@@ -75,7 +75,7 @@ try {
   await dlg.getByLabel('系列名称').fill('restore missing #8')
   await b('另存').click()
   await b('载入计划').first().waitFor()
-  await b('先试 4 轮').click()
+  await b('选前 4 轮 · 4 张').click()
   await b('全部').click()
   await check(5).check()
   await b('保存为待提交').click()

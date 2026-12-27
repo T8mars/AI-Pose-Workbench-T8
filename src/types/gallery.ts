@@ -81,7 +81,9 @@ export interface PortraitItem extends CatalogEntry {
   检索: string
 }
 
+export type ReferencePurpose='scene'|'lighting'|'accessory'
 export interface ExtraReferenceImage {
+  purpose?: ReferencePurpose
   role?: 'character_sheet'
   id: string
   name: string
@@ -92,9 +94,12 @@ export type CharacterAngleKind = 'front' | 'side' | 'half'
 export type CharacterAngleView = { kind: CharacterAngleKind; png: string; enabled?: false }
 export type CharacterAngles = { portraitId: string; views: CharacterAngleView[] }
 
+// Local linkage only. Never append this stamp to instructions or upload parameters.
+export type SurveyStamp={parent:string; index:number; point:string}
+
 export type EditBranchReference = { parentId: string; referenceId: string; restricted: boolean; privateLocal?: true } &
   ({ target: 'extra' } | { target: 'workflow'; nodeId: string; workflowId: string } |
-    ({ target: 'mask'; maskPng: string; width: number; height: number; template?: 'background' | 'garment'; targetColor?: string } &
+    ({ target: 'mask'; surveyStamp?:SurveyStamp; maskPng: string; width: number; height: number; template?: 'background' | 'garment'; targetColor?: string } &
       ({ cloudProvider: RunningHubProvider; guideRequired?: true; localBase?: never; checkpoint?: never; seed?: never; denoise?: never } |
        { cloudProvider?: never; guideRequired?: never; localBase: string; checkpoint: string; seed: number; denoise: number })))
 

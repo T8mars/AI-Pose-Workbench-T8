@@ -1,3 +1,4 @@
+import { ImportSimilarity } from './ImportSimilarity'
 import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { assetIsPrivate } from '@/lib/manualPrivacy'
 import { useStudio } from '@/store/studioStore'
@@ -32,6 +33,7 @@ export function CustomReferenceUpload(props:UploadProps){
   return <UploadForm key={String(safeMode)} {...props}/>
 }
 function UploadForm({ label, ready, upload, onOpen }:UploadProps) {
+  const { privacyReady, privacyMarks } = useStudio()
   const input = useRef<HTMLInputElement>(null)
   const busyRef = useRef(false)
   const [busy, setBusy] = useState(false)
@@ -113,6 +115,8 @@ function UploadForm({ label, ready, upload, onOpen }:UploadProps) {
           <p className="text-xs leading-relaxed text-muted-foreground">{tr('只按当前可见的同类原图逐字节查重。同名异图保留，旧素材不变。标签随记录保存，新副本不继承旧标签。', 'Exact bytes in the same visible library only. Different images with the same name are kept. Originals are untouched. Labels belong to each record and are not copied.', 'ตรวจซ้ำตามข้อมูลไฟล์ที่มองเห็นในหมวดเดียวกันเท่านั้น ภาพต่างกันชื่อเดียวกันจะถูกเก็บไว้ ไม่เปลี่ยนภาพเดิม ป้ายกำกับอยู่กับแต่ละรายการและไม่ถูกคัดลอก')}</p>
           {(preview.within + preview.existing > 0) && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={copies} onChange={e => setCopies(e.target.checked)} />{tr('仍保留重复副本', 'Keep duplicates too', 'เก็บสำเนาที่ซ้ำด้วย')}</label>}
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={privateBatch} onChange={e => setPrivateBatch(e.target.checked)} />{tr('本批新记录标为私密', 'Mark imported records private', 'ตั้งรายการนำเข้าเป็นส่วนตัว')}</label>
+          {ready && privacyReady && !busy && !privateBatch && preview.fresh > 0 &&
+            <ImportSimilarity key={JSON.stringify(Object.keys(privacyMarks).filter(key => key.startsWith('asset:')))} preview={preview} />}
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="outline" disabled={busy} onClick={() => setPreview(undefined)}>{t('取消')}</Button>
             <Button disabled={busy || !ready} onClick={() => void save()}>{total ? tr('确认导入', 'Import', 'ยืนยันนำเข้า') + ' (' + total + ')' : tr('跳过全部重复项', 'Skip duplicates', 'ข้ามรายการซ้ำทั้งหมด')}</Button>

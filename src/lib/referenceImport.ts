@@ -9,6 +9,7 @@ export type ReferencePreview = {
   existing: number
   sameName: number
   skipped: string[]
+  compare: (signal: AbortSignal) => Promise<import('./referenceSimilarity').SimilarityReview>
   commit: (choice: ImportChoice) => Promise<number>
 }
 

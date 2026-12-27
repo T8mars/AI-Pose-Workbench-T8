@@ -13,6 +13,7 @@ type SingleReference = {
 type SheetReference = { kind: 'sheet'; label: string; members: SingleReference[] }
 export type RequestReference = SingleReference | SheetReference
 
+export const purposeLabels={scene:'仅场景',lighting:'仅光色',accessory:'仅配饰'} as const
 export function independentReferences(recipe: RecipeState): SingleReference[] {
   const { portrait, costume, pose } = recipe
   const rows: SingleReference[] = []
@@ -28,7 +29,7 @@ export function independentReferences(recipe: RecipeState): SingleReference[] {
     variants: [pose.角度, frozenLabel(pose) || (pose.source === 'upload' ? '上传图' : pose.useDepth ? '深度图' : '白模')].filter(Boolean),
     source: poseImagePath(pose) })
   for (const extra of recipe.extraImages ?? []) {
-    add({ kind: 'extra', id: extra.id, label: '附加图', name: extra.name, variants: [], source: extra.url })
+    add({ kind: 'extra', id: extra.id, label: '附加图', name: extra.name, variants: extra.purpose&&Object.hasOwn(purposeLabels,extra.purpose)?[purposeLabels[extra.purpose]]:[], source: extra.url })
   }
   return rows
 }

@@ -10,7 +10,9 @@ import { useStudio } from '@/store/studioStore'
 import { toast } from '@/lib/notifications'
 import { t } from '@/i18n'
 
-export type ShelfRequest={mode:'shelf'|'clean'}|{mode:'add';historyId:string}
+import { attachFolderPhoto, type FolderOrigin } from '@/lib/folderBridge'
+
+export type ShelfRequest={mode:'folder'; source:FolderOrigin}|{mode:'shelf'|'clean'}|{mode:'add';historyId:string}
 const format=(n:number)=>new Intl.NumberFormat(undefined,{maximumFractionDigits:1}).format(n/(n>=1024*1024?1024*1024:1024))+
   (n>=1024*1024?' MiB':' KiB')
 function dayMatches(at:number,day:string){
@@ -40,7 +42,7 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
   const [error,setError]=useState('')
   const [cleaned,setCleaned]=useState<number>()
   const clean=request.mode==='clean'
-  const add=request.mode==='add'
+  const add=request.mode==='add'||request.mode==='folder'
   const nameLength=Array.from(name.trim().normalize('NFKC')).length
   const tooLong=nameLength>PROJECT_NAME_LIMIT
 
@@ -82,7 +84,8 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
   }
 
   const chosen=index?.projects.find(p=>p.id===projectId)||index?.projects[0]
-  const source=add?history.find(row=>row.id===request.historyId):undefined
+  const source=request.mode==='folder'?{id:request.source.proof.id,createdAt:request.source.batch.createdAt}
+    :request.mode==='add'?history.find(row=>row.id===request.historyId):undefined
   const sourceKey=source&&projectSourceKey(source.id)
   const query=search.trim().normalize('NFKC').toLowerCase()
   const visiblePicks=chosen?.picks.flatMap(pick=>{
@@ -90,7 +93,7 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
     if(!asset||!privacyReady||(safeMode&&entryIsPrivate(asset,privacyMarks)))return []
     return [{...pick,asset}]
   })||[]
-  const alreadyAdded=source&&visiblePicks.some(({asset})=>asset.source===sourceKey&&asset.sourceDate===source.createdAt)
+  const alreadyAdded=source&&visiblePicks.some(({asset})=>asset.source===sourceKey&&asset.sourceDate===source.createdAt&&(request.mode!=='folder'||asset.folderDigest===request.source.proof.sha))
   const titles=new Map<string,number>()
   for(const {asset} of visiblePicks)titles.set(asset.title,(titles.get(asset.title)||0)+1)
   const allowedPicks=visiblePicks.flatMap((pick,position)=>{
@@ -117,6 +120,7 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
           '项目选片单独保存在本机，不受临时历史上限影响；不会保存连接地址或密钥。')}</DialogDescription>
       </DialogHeader>
       {error&&<p role="alert" className="break-words text-sm text-destructive">{error}</p>}
+      {request.mode==='folder'&&<p className="text-xs text-muted-foreground">{t('从目录核验并单独保存这张图的本机副本，不还原配方，不写回历史。')}</p>}
       {clean? <>
         {cleaned!==undefined&&<p role="status" className="text-sm">{t('本次清理 {n} 条临时记录。',{n:cleaned})}</p>}
         {preview&&<div className="space-y-2">
@@ -172,7 +176,8 @@ export function ProjectShelfDialogs({request,onClose}:{request:ShelfRequest;onCl
             </select>
           </label>}
           {add?<Button type="button" size="sm" disabled={!chosen||busy||!privacyReady||alreadyAdded} onClick={()=>void operation(async()=>{
-            await attachProjectHistory(chosen!.id,request.historyId,safeMode,connectionValues)
+            if(request.mode==='folder')await attachFolderPhoto(chosen!.id,request.source)
+            else await attachProjectHistory(chosen!.id,request.historyId,safeMode,connectionValues)
             toast.success(t('成片已加入本机项目'))
             onClose()
           })}>{alreadyAdded?t('成片已加入本机项目'):t('保存此成片')}</Button>:chosen&&<>

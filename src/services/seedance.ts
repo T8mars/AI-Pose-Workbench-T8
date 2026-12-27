@@ -279,7 +279,7 @@ export async function prepareSeedanceGeneration(params: SeedanceGenerationParams
   if (settingError) throw new SeedanceRejectedError(settingError)
   const refs = requestReferencePlan(recipe, Boolean(params.prepareStitchedSheet))
   const imageCount = refs.length
-  const issue = referenceDeliveryIssue(config, recipe)
+  const issue = referenceDeliveryIssue(config, recipe,params.prompt)
   if (issue) throw new SeedanceRejectedError(issue)
   const prompt = referencePromptForRequest(config, recipe, params.prompt, { refs })
   seedancePayload(model, prompt, Array<string>(imageCount).fill('pending'), settings)

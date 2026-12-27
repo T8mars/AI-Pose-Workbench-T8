@@ -170,7 +170,11 @@ export function composePlan(base:RecipeState,pools:PhotoPools,count:number,seed:
   return rows
 }
 
-export interface PhotoRow { decision?:import('./directionWarnings').Decision; missing?:PhotoSlot[]; originalKeys?:string[]; submitted?:{manualHair?:boolean;prompt:string;preview:string;info:string;warnings:string[]}; seed?:number; recipe:RecipeState; pinned:boolean; selected:boolean; queued:boolean; note:string }
+export interface PhotoRow {
+  /** The creative controls travel with the shot; receipt positions never move. */
+  shot?:import('./photoShots').Shot
+  camera?:true
+  decision?:import('./directionWarnings').Decision; missing?:PhotoSlot[]; originalKeys?:string[]; submitted?:{manualHair?:boolean;prompt:string;preview:string;info:string;warnings:string[]}; seed?:number; recipe:RecipeState; pinned:boolean; selected:boolean; queued:boolean; note:string }
 export function rerollCell(rows:PhotoRow[],i:number,k:PhotoSlot,options:(PhotoItem|null)[],seed:number,distinct=false,excluded?:RecipeState,uniqueActions=false){
   const row=rows[i]
   if(!row||row.pinned||row.queued||row.missing?.length)throw Error('这轮已锁定或已加入队列')

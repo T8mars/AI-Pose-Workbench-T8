@@ -11,6 +11,8 @@ import {
   chooseFolderCopy, decideFolder, folderPassed, folderSlots, folderSnapshot, hasPassed, joinFolderProofs, readFolderPhoto, saveFolderMarks,
   scanFolder, verifyFolderPasses, type FolderDecision, type FolderPhoto,
 } from '@/lib/folderSurvey'
+import { ProjectShelfDialogs } from '@/components/history/ProjectShelfDialogs'
+import { FolderMatch } from './FolderMatch'
 import { PassedDownload } from './PassedDownload'
 
 const perPage = 12
@@ -58,6 +60,7 @@ export function FolderSurvey({ batch, close }: { batch: SeedanceBatch; close: ()
   const [marks, setMarks] = useState<FolderDecision>({})
   const [undo, setUndo] = useState<Undo>()
   const [retry, setRetry] = useState(0)
+  const [target,setTarget]=useState<{proof:OutputProof; mode:'folder'|'compare'; live:()=>boolean}>()
   const [active, setActive] = useState<string>()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -111,6 +114,10 @@ export function FolderSurvey({ batch, close }: { batch: SeedanceBatch; close: ()
   const passed = valid.filter(p => hasPassed(marks, p.proof))
   const downloads = folderPassed(owner, photos, marks)
   const enlarged = photos.find(row => row.id === active && row.proof)
+  const action=target&&photos.some(p=>p.proof===target.proof)?target:undefined
+  const original=action&&history.find(item=>item.id===action.proof.id&&item.batchId===owner.id)
+  const origin=action&&{batch:owner,proof:action.proof,live:action.live}
+  const selectProof=(proof:OutputProof,mode:'folder'|'compare')=>setTarget({proof,mode,live:()=>alive.current.has(proof)})
   const copies = owner.director?.shoot?.copies ?? 1
   const grouped = !!owner.director?.shoot?.planId && [2,4,8].includes(copies) &&
     photos.every(row => row.exposure && row.exposure.copy <= copies)
@@ -190,6 +197,10 @@ export function FolderSurvey({ batch, close }: { batch: SeedanceBatch; close: ()
                 {proof && <Button size="xs" disabled={saving} aria-pressed={yes} variant={yes ? 'default' : 'outline'} onClick={() => choose(proof)}>
                   {singleRound ? tr('选这张','Pick','เลือกรูปนี้') : yes ? tr('已通过','Passed','ผ่านแล้ว') : tr('通过','Pass','ผ่าน')}</Button>}
               </div>
+              {proof&&<div className="mt-1 flex flex-wrap gap-1">
+                <Button size="xs" variant="ghost" disabled={busy} onClick={()=>selectProof(proof,'folder')}>{t('加入项目')}</Button>
+                {row.inHistory&&<Button size="xs" variant="ghost" disabled={busy} onClick={()=>selectProof(proof,'compare')}>{t('比较标记')}</Button>}
+              </div>}
             </article>
           })}
         </div>}
@@ -200,6 +211,9 @@ export function FolderSurvey({ batch, close }: { batch: SeedanceBatch; close: ()
         <Button size="sm" variant="outline" disabled={busy || index+1 >= pages} onClick={next}>{singleRound ? tr('跳过本轮','Skip round','ข้ามรอบนี้') : t('下一页')}</Button>
         <Button size="sm" disabled={saving} onClick={close}>{t('完成')}</Button>
       </div>
+      {origin&&action.mode==='folder'&&<ProjectShelfDialogs request={{mode:'folder',source:origin}} onClose={()=>setTarget(undefined)} />}
+      {origin&&action.mode==='compare'&&original&&<FolderMatch item={original} source={origin} close={()=>setTarget(undefined)}
+        finish={next=>{setMarks(next);setTarget(undefined);setUndo(undefined);setNotice(t('已更新此份标记。'))}} />}
       {enlarged?.proof && <Dialog open onOpenChange={open => { if (!open) setActive(undefined) }}>
         <DialogContent className="sm:max-w-[88vw]">
           <DialogTitle>{caption(enlarged)}</DialogTitle>

@@ -8,7 +8,7 @@ import { appendCreativeCard, applyCreativeToNamed, captureCreativeCard, creative
   readableCreativeCards, type CaptureCreativeCard } from '@/lib/creativeCards'
 import { replaceHairLayer } from '@/lib/hairDesign'
 import { styleCardPrompt } from '@/lib/stylePresets'
-import { captureNamedDraft, NAMED_DRAFTS_KEY, prepareNamedDraft, type NamedDraft } from '@/lib/namedDrafts'
+import { captureNamedDraft, NAMED_DRAFTS_KEY, prepareNamedDraft, reviewedDraft, type NamedDraft } from '@/lib/namedDrafts'
 import { PIXAI_MODEL, PixAiRejectedError, PixAiTerminalError, resumePixAiTask, } from '@/services/pixai'
 import { isSeedanceTaskId, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError } from '@/services/seedance'
 import { resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError } from '@/services/runningHub'
@@ -174,6 +174,7 @@ interface StudioContextValue {
   addExtraImage: (item: { name: string; url: string; id?: string }) => void
   removeExtraImage: (id: string) => void
   moveExtraImage: (id: string, direction: -1 | 1) => void
+  updateExtraPurpose: (id:string, purpose:ExtraReferenceImage['purpose'])=>void
   updateExtraImageName: (id: string, name: string) => void
   setWorkflowImage: (nodeId: string, image: ExtraReferenceImage | null, identity: string) => void
   clearRecipe: () => void
@@ -623,6 +624,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
   const restoreNamedDraft = async (row: NamedDraft) => {
     const marks=await readPrivacyMarks()
+    reviewedDraft(await idbRead<NamedDraft[]>(NAMED_DRAFTS_KEY),row)
     const flagged=isMarked(marks,'draft',row.id) || recipeIsPrivate(row.draft.recipe,marks)
     if (flagged && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
     return applyDraft(current=>prepareNamedDraft(flagged ? {...row,draft:{...row.draft,recipe:{...row.draft.recipe,privateLocal:true}}} : row,current.apiConfig,current.safeMode))
@@ -802,6 +804,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       extraImages: (r.extraImages || []).filter((x) => x.id !== id),
       editBranch: (r.editBranch?.target === 'extra' || r.editBranch?.target === 'mask') && r.editBranch.referenceId === id ? undefined : r.editBranch,
     }))
+  }
+
+  const updateExtraPurpose=(id:string,purpose:ExtraReferenceImage['purpose'])=>{
+    setRecipe(r=>{
+      if(r.editBranch||!r.extraImages||r.extraImages.filter(x=>x.id===id&&!x.role).length!==1)return r
+      return {...r,extraImages:r.extraImages.map(x=>x.id===id?{...x,purpose}:x)}
+    })
   }
 
   const updateExtraImageName = (id: string, name: string) => {
@@ -1408,7 +1417,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         addExtraImage,
         removeExtraImage,
         moveExtraImage,
-        updateExtraImageName,
+        updateExtraImageName,updateExtraPurpose,
         setWorkflowImage,
         clearRecipe,
         photoLocks, setPhotoLocks,

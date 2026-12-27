@@ -16,6 +16,7 @@ import { filterName, repairName, surveyText as label } from '@/lib/photoSurveyLa
 import { useStudio } from '@/store/studioStore'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import type { GenerationHistoryItem } from '@/types/gallery'
+import { surveyStamp } from '@/lib/repairRelay'
 import { LocalInpaintButton } from './LocalInpaintButton'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { PhotoSurveyContinue } from './PhotoSurveyContinue'
@@ -24,6 +25,8 @@ import { historyRounds } from '@/lib/surveyRounds'
 import { HistoryRoundReview } from './HistoryRoundReview'
 import { PassedDownload } from './PassedDownload'
 import { PhotoSurveyViewport } from './PhotoSurveyViewport'
+import type { FolderOrigin } from '@/lib/folderBridge'
+import { CompareFolderMark } from './FolderMatch'
 
 const filters: ReviewFilter[] = ['all', 'pending', 'pass', 'repair', ...ISSUES, 'retained']
 const zones = {
@@ -33,7 +36,9 @@ const zones = {
   limbs: { x: 0.5, y: 0.76, zoom: 1.8 },
 }
 
-export function PhotoSurvey({ items, initialId, close, checked }: {
+export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, origins }: {
+  origins?: Map<string,Omit<FolderOrigin,'live'>>
+  seriesHeader?: React.ReactNode
   items: GenerationHistoryItem[]; initialId?: string; close: () => void; checked?: boolean
 }) {
   const { privacyMarks, privacyReady, seedanceBatch, history } = useStudio()
@@ -85,12 +90,12 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
   const columns = cards.length === 1 ? 'grid-cols-1' : cards.length === 2 ? 'grid-cols-2'
     : cards.length === 3 ? 'grid-cols-2 md:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'
   const downloadCount = useMemo(() => surveyArchive(items, privacyMarks).length, [items, privacyMarks])
-  const passed = useMemo(() => privacyReady && reviews ? historyDelivery(items, privacyMarks, reviews, seedanceBatch.batches) : undefined,
-    [items, privacyReady, privacyMarks, reviews, seedanceBatch.batches])
-  const picked = useMemo(() => checked && privacyReady ? historyDelivery(items,privacyMarks,{},seedanceBatch.batches,true) : undefined,
-    [items,checked,privacyReady,privacyMarks,seedanceBatch.batches])
-  const roundGroups=useMemo(()=>!checked&&privacyReady?historyRounds(items,seedanceBatch.batches,privacyMarks):[],
-    [items,checked,seedanceBatch.batches,privacyReady,privacyMarks])
+  const passed = useMemo(() => privacyReady && reviews ? historyDelivery(items, privacyMarks, reviews, seedanceBatch.batches,false,seedanceBatch.shoots) : undefined,
+    [items, privacyReady, privacyMarks, reviews, seedanceBatch.batches,seedanceBatch.shoots])
+  const picked = useMemo(() => checked && privacyReady ? historyDelivery(items,privacyMarks,{},seedanceBatch.batches,true,seedanceBatch.shoots) : undefined,
+    [items,checked,privacyReady,privacyMarks,seedanceBatch.batches,seedanceBatch.shoots])
+  const roundGroups=useMemo(()=>!checked&&privacyReady?historyRounds(items,seedanceBatch.batches,privacyMarks,seedanceBatch.shoots):[],
+    [items,checked,seedanceBatch.batches,seedanceBatch.shoots,privacyReady,privacyMarks])
   const roundView=roundMode&&roundGroups.length>0&&!!reviews
   const projected = useMemo(() => surveySources(items, seedanceBatch.batches), [items, seedanceBatch.batches])
   useLayoutEffect(() => {
@@ -178,7 +183,7 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
     }} className="h-[94dvh] w-[97vw] max-w-[97vw] grid-cols-1 grid-rows-[auto_minmax(13.5rem,1fr)_auto] gap-3 overflow-y-auto p-3 sm:max-w-[96vw] sm:p-5">
       <DialogHeader className="min-w-0 gap-2 text-left">
         <div className="flex min-w-0 flex-wrap items-center gap-2 pr-9">
-          <DialogTitle>{label('整组选片', 'Photo survey', 'คัดเลือกรูป')} · {roundView?items.length:rows.length}/{items.length}</DialogTitle>
+          <DialogTitle>{seriesHeader?t('整套选片'):label('整组选片', 'Photo survey', 'คัดเลือกรูป')} · {roundView?items.length:rows.length}/{items.length}</DialogTitle>
           {!!roundGroups.length&&<Button size="sm" variant={roundView?'default':'outline'} disabled={saving||packing||!reviews} aria-pressed={roundView}
             onClick={()=>{setDrawing(false);setRoundMode(!roundView)}}>{roundView?label('普通选片','Standard view','มุมมองปกติ'):label('每轮选一张','One per round','เลือกหนึ่งรูปต่อรอบ')}</Button>}
           {!roundView&&<select className="h-8 max-w-full rounded-md border bg-background px-2 text-xs"
@@ -199,6 +204,7 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
             <DownloadIcon />{label('下载本组保留图', 'ZIP kept photos', 'ดาวน์โหลดรูปที่เก็บ')} ({downloadCount})
           </Button>
         </div>
+        {seriesHeader}
         <DialogDescription className="text-xs">{localHelp}</DialogDescription>
         {!roundView&&<div className="flex flex-wrap items-center gap-1.5">
           <label className="flex items-center gap-1.5 text-xs tabular-nums">
@@ -247,7 +253,7 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
           </div>}
         </div>}
       </DialogHeader>
-      {roundView&&reviews?<HistoryRoundReview groups={roundGroups} reviews={reviews} history={history}
+      {roundView&&reviews?<HistoryRoundReview groups={roundGroups} reviews={reviews} history={history} origins={origins}
         busy={saving||packing} setBusy={setSaving} update={saved=>{setLast(undefined);setReviews(saved)}}/>:<>
       <div ref={setScroller} className="min-h-0 min-w-0 overflow-y-auto p-1">
         {cards.length ? <div key={pinned ? 'pinned' : page + ':' + perPage} className={'grid min-h-full auto-rows-fr gap-3 ' + columns}>
@@ -255,6 +261,7 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
             const fixed = item === pinned?.item
             const active = current?.item.id === item.id
             const source = projected.get(item.id)
+            const origin = origins?.get(item.id)
             const title = '#' + (index + 1) + ' · ' + item.recipeSummary
             return <div key={item.id} data-current={active} className={'flex min-h-52 min-w-0 flex-col overflow-hidden rounded-lg border ' +
               (active ? 'border-primary ring-2 ring-primary ring-offset-1 ring-offset-background' : '')}>
@@ -283,6 +290,8 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
                   </span> : filterName('pending')}
                 </span>
               </button>
+              {origin&&reviews&&<CompareFolderMark source={origin} item={item} busy={saving||packing}
+                update={next=>{setLast(undefined);setReviews(next)}}/>}
             </div>
           })}
         </div> : <p role="status" className="grid h-full place-content-center text-muted-foreground">{t('没有匹配的历史记录')}</p>}
@@ -324,7 +333,7 @@ export function PhotoSurvey({ items, initialId, close, checked }: {
             {current.review?.box && <>
               {privacyReady && !saving && !outputIsPrivate(current.item, privacyMarks) && editableRasterHref(current.item.imageUrl) &&
                 <LocalInpaintButton key={reviewKey(current.item)+':'+at} item={current.item} survey={{
-                  box:current.review.box, issues:focusPoint ? repairName(focusPoint.kind) : '', onSaved:close,
+                  stamp:surveyStamp(current.item,current.review),box:current.review.box, issues:focusPoint ? repairName(focusPoint.kind) : '', onSaved:close,
                 }} />}
               <Button size="icon-sm" variant="outline" aria-label={label('放大标记框', 'Zoom to mark', 'ซูมกรอบ')}
                 onClick={() => { setDrawing(false); zoomToMark.current?.() }}><Maximize2Icon /></Button>

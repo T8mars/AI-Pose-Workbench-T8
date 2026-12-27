@@ -11,7 +11,8 @@ import { createBatchOutputStore } from '../electron/batch-output.mjs'
 const origin=process.env.STUDIO_TEST_URL!
 assert.match(origin,/^http:\/\/127\.0\.0\.1:\d+$/)
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE||'playwright')
-const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE})
+const browser=await chromium.launch({headless:true,executablePath:process.env.BROWSER_EXECUTABLE,
+  args:process.env.STUDIO_SOFTWARE_GPU?['--disable-gpu']:[]})
 const page=await browser.newPage({locale:'zh-CN',viewport:{width:1460,height:980},serviceWorkers:'block'})
 page.setDefaultTimeout(9000)
 const errors:string[]=[]
@@ -114,11 +115,23 @@ try{
     }
     get.onerror=fail
   }))
+  const perf=process.env.STUDIO_QA_METRICS?await page.context().newCDPSession(page):null
+  if(perf){
+    await perf.send('Performance.enable')
+    page.on('crash',()=>console.error('renderer crash at',posts,'mock generation calls'))
+  }
+  let lastSample=-20
   const waitFor=async (verify:(x:any)=>boolean,reason:string) => {
     const limit=Date.now()+120000
     let nextPrint=Date.now()+6000
     while(Date.now()<limit){
       const value=await db()
+      if(perf&&posts>=lastSample+15){
+        lastSample=posts
+        const {metrics}=await perf.send('Performance.getMetrics')
+        const get=(name:string)=>metrics.find((m:{name:string})=>m.name===name)?.value
+        console.log('QA sample',posts,'mock posts; JS heap MiB',Math.round(get('JSHeapUsedSize')/1048576),'nodes',get('Nodes'))
+      }
       if(verify(value))return value
       const exception=value.entries?.flat().find((row:any)=>['unknown','attention','failed'].includes(row[0]))
       if(exception||value.paused&&reason==='disk-full'&&posts<101){
@@ -153,7 +166,7 @@ try{
   await dlg.getByLabel('系列名称').fill('before-trial')
   await b('另存',dlg).click()
   await b('载入计划',dlg).first().waitFor()
-  await b('先试 4 轮',dlg).click()
+  await b('选前 4 轮 · 4 张',dlg).click()
   await dlg.getByLabel('本次最多新发').fill('2')
   await send()
   await dlg.waitFor({state:'hidden'})
@@ -250,6 +263,17 @@ try{
   for(const image of Object.values(zip))assert.equal(Buffer.compare(image,png),0)
   assert.equal(originals,13)
   if(process.env.T8_PHOTO_QA)await review.screenshot({path:join(process.env.T8_PHOTO_QA,'batch-pass.png')})
+  assert.equal(await b('比较标记',first).count(),0,'no history counterpart for old original')
+  await b('加入项目',first).click()
+  const project=page.getByRole('dialog',{name:'把成片加入项目'})
+  await project.getByLabel('项目名称').fill('archived picture')
+  await b('新建项目',project).click()
+  await b('保存此成片',project).click()
+  await project.waitFor({state:'hidden'})
+  await b('加入项目',first).click()
+  await b('成片已加入本机项目',project).waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(originals,14)
   await page.setViewportSize({width:390,height:844})
   assert.ok(await review.evaluate((el:HTMLElement)=>el.scrollWidth<=el.clientWidth+1))
   await page.setViewportSize({width:1460,height:980})
@@ -263,6 +287,25 @@ try{
   assert.ok(dir.startsWith(join(disk,'T8-')))
   assert.ok((await readdir(dir)).includes('R001-01.png'))
   await rm(join(dir,'R001-01.png'))
+  const archived=await page.evaluate(()=>new Promise<any>((resolve,reject)=>{
+    const req=indexedDB.open('pose_atlas_studio_db',1)
+    req.onerror=reject
+    req.onsuccess=()=>{
+      const conn=req.result, store=conn.transaction('kv_store').objectStore('kv_store')
+      const index=store.get('t8_project_gallery_v1')
+      index.onsuccess=()=>{
+        const {assets,projects}=index.result
+        const work=store.get('t8_project_asset_'+assets[0].id)
+        work.onsuccess=()=>{
+          const {draft,output}=work.result
+          resolve([assets.length,projects[0].picks.length,!!draft,output.prompt,output.imageUrl.startsWith('data:image/png;')])
+          conn.close()
+        }
+      }
+    }
+  }))
+  assert.deepEqual(archived,[1,1,false,'',true])
+  console.log('PASS: evicted R001 is an independent picture-only project copy, no duplicate, source removed.')
   await checkReview(99)
   await b('下载通过图 (11)',review).waitFor()
   assert.equal(await first.getByRole('button').first().isDisabled(),true)
@@ -372,6 +415,92 @@ try{
   assert.deepEqual(errors,[])
   assert.deepEqual(again,{posts,queries,uploads})
   console.log('PASS: independent history picks, advance/undo/normal mode/refresh with exact ZIP 2.2 and 5.1.')
+  await page.goto(origin+'/studio')
+  await b('从本批选片').first().click()
+  await b('比较标记',slot(5,2)).click()
+  const matched=page.getByRole('dialog',{name:/比较标记/})
+  await b('采用目录选择',matched).click()
+  await matched.waitFor({state:'hidden'})
+  await b('比较标记',slot(5,1)).click()
+  await b('采用历史选择',matched).click()
+  await matched.waitFor({state:'hidden'})
+  await b('下载通过图 (4)',review).waitFor()
+  await b('完成',review).click()
+  await page.goto(origin+'/history?survey='+batch.batchId)
+  await b('下载通过图 (3)',survey).waitFor()
+  assert.deepEqual(again,{posts,queries,uploads})
+  console.log('PASS: same SHA; explicit single picks 5.2 disk to history and 5.1 history to disk. 0 new tasks.')
+  await page.goto(origin+'/studio')
+  await plan(20)
+  await dlg.getByLabel('每轮张数').selectOption('2')
+  await dlg.locator('summary').filter({hasText:'系列卡'}).first().click()
+  await dlg.getByLabel('系列名称').fill('all-twenty')
+  await b('另存',dlg).click()
+  await dlg.getByText(/all-twenty/).first().waitFor()
+  await b('选前 4 轮 · 8 张',dlg).click()
+  await dlg.getByLabel('本批存到文件夹').check()
+  await send()
+  await dlg.waitFor({state:'hidden'})
+  await waitFor(v=>v.entries.at(-1).length===8&&v.entries.at(-1).every((r:string[])=>r[2]==='saved'),'series part A')
+  const firstDir=await store.directory(batch)
+  await page.reload()
+  async function shelf(){
+    await b('写真导演').click()
+    await dlg.locator('summary').filter({hasText:'系列卡'}).first().click()
+    return dlg.locator('div.border-t').filter({has:page.locator('b').filter({hasText:/all-twenty/})}).last()
+  }
+  await b('载入计划',await shelf()).click()
+  await b('选中剩余 16 轮',dlg).click()
+  await dlg.getByLabel('本批存到文件夹').check()
+  await send()
+  await dlg.waitFor({state:'hidden'})
+  await waitFor(v=>v.entries.at(-1).length===32&&v.entries.at(-1).every((r:string[])=>r[2]==='saved'),'series part B')
+  assert.equal(posts,166)
+  const done={posts,queries,uploads}
+  const lastDir=await store.directory(batch)
+  assert.notEqual(firstDir,lastDir)
+  await rm(join(firstDir,'R003-01.png'))
+  await rm(join(lastDir,'R020-02.png'))
+  await page.reload()
+  await b('整套选片',await shelf()).click()
+  const whole=page.getByRole('dialog',{name:/整套选片/})
+  await whole.getByText(/已出图 40 · 记录落盘 40 · 可从历史交付 40/).waitFor()
+  await b('核对本机目录',whole).click()
+  await whole.getByText('文件核验通过 38').waitFor()
+  await whole.getByText(/查看差额与异常/).click()
+  await whole.getByText('R003-01 · 目录文件缺失').waitFor()
+  await whole.getByText('R020-02 · 目录文件缺失').waitFor()
+  if(process.env.T8_PHOTO_QA)await whole.screenshot({path:join(process.env.T8_PHOTO_QA,'complete-20.png')})
+  await b('比较标记 · R001-01',whole).click()
+  await matched.getByText('标记相同，无需更改。').waitFor()
+  await page.keyboard.press('Escape')
+  await matched.waitFor({state:'hidden'})
+  await b('每轮选一张',whole).click()
+  const picks=[]
+  for(let r=1;r<=20;r++){
+    const copy=r%2+1
+    const card=whole.getByRole('article',{name:'第 '+r+' 轮 · 第 '+copy+' 份',exact:true})
+    await b('选这张',card).click()
+    picks.push('R'+String(r).padStart(3,'0')+'-0'+copy+'.png')
+  }
+  // Use the actual last-round pick from the second batch, not a same-number neighbor.
+  await b('比较标记 · R020-01',whole).click()
+  await b('采用历史选择',matched).click()
+  await matched.waitFor({state:'hidden'})
+  await b('比较标记 · R020-01',whole).click()
+  await matched.getByText('标记相同，无需更改。').waitFor()
+  await page.keyboard.press('Escape')
+  await matched.waitFor({state:'hidden'})
+  const [delivery]=await Promise.all([page.waitForEvent('download'),b('下载通过图 (20)',whole).click()])
+  assert.deepEqual(Object.keys(unzipSync(await readFile(await delivery.path()))),picks)
+  await b('转到原批次：R020-02 · 目录文件缺失',whole).click()
+  await whole.waitFor({state:'hidden'})
+  await dlg.waitFor({state:'hidden'})
+  await page.locator('#studio-batch-results li.ring-2').waitFor()
+  assert.equal(await page.locator('#studio-batch-results li.ring-2').getAttribute('id'),'studio-task-'+batch.items.at(-1).id)
+  assert.deepEqual(done,{posts,queries,uploads})
+  assert.deepEqual(errors,[])
+  console.log('PASS: 4+16 x2 in 2 real directories; receipt 40, checked 38, missing 3.1+20.2, history 40, selected exact 20 alternating copies, no retry.')
 }catch(e){
   console.error({posts,queries,uploads,errors},(await page.locator('body').innerText({timeout:1200}).catch(()=>'' )).slice(-1300))
   throw e

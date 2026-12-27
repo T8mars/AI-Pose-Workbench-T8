@@ -11,6 +11,7 @@ import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import { outputIsPrivate,isMarked } from '@/lib/manualPrivacy'
 import { historyMediaStatus } from '@/lib/generationPrivacy'
+import { RepairRelay } from '@/components/studio/RepairRelay'
 import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
 import { EditBranchButton } from '@/components/studio/EditBranchButton'
 import { PhotoSurvey } from '@/components/studio/PhotoSurvey'
@@ -171,6 +172,7 @@ function HistoryPage() {
                     <Button variant="outline" size="sm" onClick={()=>setShelf({mode:'add',historyId:item.id})}>{t('加入项目')}</Button>
                     <GalleryPublishButton item={item} />
                     <EditBranchButton item={item} compact />
+                    <RepairRelay item={item} />
                     <LocalInpaintButton item={item} compact />
                     <Button variant={availableOutputIds.includes(historyRowKey(item)) ? 'secondary' : 'ghost'} size="icon-sm" aria-label={t('加入成片对比')}
                       title={t('加入成片对比')} aria-pressed={availableOutputIds.includes(historyRowKey(item))} onClick={() => toggleOutput(historyRowKey(item))}><Columns2Icon /></Button>

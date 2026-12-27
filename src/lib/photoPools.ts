@@ -2,7 +2,7 @@ import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
 import type { RecipeState, PortraitItem, CostumeItem, PoseItem } from '@/types/gallery'
 import { getLang, type Lang } from '@/i18n'
 import { galleryMatcher } from './gallerySearch'
-import { photoSlots, itemKey, pickPoses, type PhotoItem, type PhotoSlot, type PhotoPools, type Locks } from './photoPlan'
+import { photoSlots, actionKey, itemKey, pickPoses, type PhotoItem, type PhotoSlot, type PhotoPools, type Locks } from './photoPlan'
 import { assetIsPrivate, type PrivacyMarks } from './manualPrivacy'
 import { shortcutKey, type ReferenceShortcuts } from './referenceShortcuts'
 import { selectCostumeView } from './costumeSources'
@@ -98,4 +98,14 @@ export function staleInput(row:RecipeState,base:RecipeState,locks:Locks,index:Re
     const key=itemKey(entry), candidates=index.get(k)
     return !entry||!candidates?.has(key)||candidates.get(key)!==entry.原图
   })
+}
+
+/** A camera override does not extend the user's source, keyword, favourites
+ * or picked list. It must still be a view of an eligible action. */
+export function cameraOptions(catalog:Catalog,lens:Lens,pool:PhotoPools['pose'],base:PoseItem|null,
+  filter:Selection,stars:ReferenceShortcuts['pose'],lang:Lang=getLang()){
+  if(lens.angle==='*')return []
+  const groups=new Set(pool.filter(p=>!!p).map(actionKey))
+  const alternatives=pickPoses(catalog.pose.filter(p=>groups.has(actionKey(p))&&(!lens.full||p.体系==='全身单人・标准系')),'*',lens.depth)
+  return slotCandidates(alternatives,base,filter,stars,lang).choices as PoseItem[]
 }

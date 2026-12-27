@@ -1,4 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
+import { ShareCopies } from './ShareCopies'
+import { t } from '@/i18n'
 import { DownloadIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { passedVolumes, passedZip, type PassedFile } from '@/lib/passedPhotos'
@@ -13,7 +15,7 @@ export function PassedDownload({ files, disabled, verify, scope, checked=false, 
   scope: string
 }) {
   const [busy, setBusy] = useState(false)
-  const signature = JSON.stringify([checked,files.map(file => [file.key, file.size, file.stem])])
+  const signature = JSON.stringify([checked,files.map(file => [file.key, file.size, file.stem, file.planId])])
   const [failure,setFailure]=useState<string>()
   const failed=failure===signature
   const [volume,setVolume]=useState({signature,part:0})
@@ -51,6 +53,7 @@ export function PassedDownload({ files, disabled, verify, scope, checked=false, 
     <Button variant={checked?'outline':'default'} disabled={disabled || busy || !files.length} size="sm" onClick={() => void download()}>
       <DownloadIcon />{busy ? tr('正在核验…','Verifying…','กำลังตรวจสอบ…') : checked ? tr('下载勾选图','ZIP checked photos','ดาวน์โหลดรูปที่เลือก') : tr('下载通过图','ZIP passed photos','ดาวน์โหลดรูปที่ผ่าน')} ({files.length})
     </Button>
+    {!!files.length&&<ShareAction key={signature+String(disabled||busy)} files={files} verify={verify} scope={scope} disabled={disabled||busy}/>}
     <span className="text-muted-foreground">{scope}</span>
     {skipped && (skipped.private+skipped.unavailable+skipped.invalid)>0 && <span className="text-muted-foreground">
       {tr('未包含','Excluded','ไม่รวม')} {[
@@ -67,4 +70,13 @@ export function PassedDownload({ files, disabled, verify, scope, checked=false, 
     </label>}
     {failed && <span role="alert" className="text-destructive">{tr('原图、权限或选片已变化，未导出。请重新核对。','Photos, access or selection changed. Nothing exported. Recheck.','ภาพ สิทธิ์ หรือรายการเปลี่ยน ยังไม่ส่งออก โปรดตรวจสอบ')}</span>}
   </div>
+}
+
+function ShareAction({files,verify,scope,disabled}:Parameters<typeof PassedDownload>[0]){
+  const [open,setOpen]=useState(false)
+  return <>
+    <Button size="sm" variant="outline" disabled={disabled}
+      aria-label={t('分享与回选')+' · '+scope} onClick={()=>setOpen(true)}>{t('分享与回选')}</Button>
+    {open&&!disabled&&<ShareCopies files={files} verify={verify} scope={scope} close={()=>setOpen(false)}/>}
+  </>
 }

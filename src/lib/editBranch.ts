@@ -139,7 +139,7 @@ export function makeMaskedEditBranch(item: GenerationHistoryItem, current: ApiCo
   const options = editorOptions({ ...current, activeProvider: provider, sendStitchedSheet: false }, true)
   const recipe: RecipeState = { portrait: null, pose: null, costume: null,
     extraImages: [{ id: referenceId, name: t('待编辑成片'), url: item.imageUrl }],
-    editBranch: { maskPng: input.maskPng, width: input.width, height: input.height, template: input.template, targetColor: input.targetColor,
+    editBranch: { ...(input.surveyStamp?{surveyStamp:input.surveyStamp}:{}), maskPng: input.maskPng, width: input.width, height: input.height, template: input.template, targetColor: input.targetColor,
       cloudProvider: provider, target: 'mask', parentId: item.id, referenceId, restricted: historyMediaStatus(item) === 'restricted',
       ...(guideRequired ? { guideRequired: true } : {}) },
   }

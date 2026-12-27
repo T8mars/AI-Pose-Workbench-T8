@@ -1,3 +1,5 @@
+import { purposeLabels } from '@/lib/requestReferences'
+import { purposes, purposeIssue, purposeLines, purposeSupported, syncPurpose } from '@/lib/extraPurpose'
 import { SerialPermit } from '@/components/studio/SerialPermit'
 import { newSubmissionLimit } from '@/lib/seedanceBatch'
 import { CharacterLibraryButton } from '@/components/studio/CharacterLibrary'
@@ -28,9 +30,10 @@ import { ReferenceGeometry, ReferenceRoleEditor } from '@/components/studio/Refe
 import type { ReferenceKind } from '@/lib/recipeImages'
 import { ReferenceNumberWarning, RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
-import { SeedanceBatchResults } from '@/components/studio/SeedanceBatchResults'
+import { SeedanceBatchResults, type BatchLocator } from '@/components/studio/SeedanceBatchResults'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
 import { BATCH_COUNTS, batchHasPending, isBatchProvider } from '@/lib/seedanceBatch'
+import { RepairRelay } from '@/components/studio/RepairRelay'
 import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
 import { INPAINT_TEMPLATES_ENABLED } from '@/lib/localInpaintTemplates'
 import { EditBranchButton } from '@/components/studio/EditBranchButton'
@@ -154,7 +157,7 @@ function StudioPage() {
     addExtraImage,
     removeExtraImage,
     moveExtraImage,
-    updateExtraImageName,
+    updateExtraImageName,updateExtraPurpose,
     updateApiConfig,
     updateProviderConfig,
     updatePixAiParams,
@@ -179,6 +182,7 @@ function StudioPage() {
   const [serialRounds, setSerialRounds] = useState<number>(3)
   const [serialSlots, setSerialSlots] = useState<Record<ReferenceSlot, boolean>>({ portrait: false, costume: false, pose: true })
   const [serialPlanning, setSerialPlanning] = useState(false)
+  const locateRef = useRef<BatchLocator>(null)
   const serialPlanningRef = useRef(false)
   const slotLabels: Record<ReferenceSlot, string> = { portrait: '人像', costume: '服装', pose: '姿势' }
   const rawPreview = history.find((item) => item.imageUrl === previewUrl)
@@ -444,6 +448,9 @@ function StudioPage() {
 
   const blockedEdit = Boolean(safeMode && recipe.editBranch?.restricted)
   const extraImages = (recipe.extraImages || []).filter(image => !blockedEdit || image.id !== recipe.editBranch?.referenceId)
+  const supportedPurpose=purposeSupported(apiConfig)
+  const purposePreview=purposeLines(previewRecipe,apiConfig)
+  const purposeMismatch=customPrompt!==null&&purposeIssue(previewRecipe,apiConfig,outgoingPrompt)
   const canOrderExtras = extraImages.length > 1 && !recipe.editBranch && !extraImages.some(image => image.role)
   const hasStitchRefs = Boolean(recipe.portrait || recipe.costume || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
@@ -743,7 +750,7 @@ function StudioPage() {
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDropFiles}
         >
-          {!maskedEdit && <PhotoDirector key={setting?'card:'+setting.id:'mix'} disabled={batchControlsDisabled || !!activeTask} />}
+          {!maskedEdit && <PhotoDirector locate={showBatch?(batch,item)=>locateRef.current?.(batch,item)??false:undefined} key={setting?'card:'+setting.id:'mix'} disabled={batchControlsDisabled || !!activeTask} />}
           {/* 1. 参考图组合 */}
           <Section
             title={t(setting?'1. 角色设定 + 姿势':'1. 参考图组合')}
@@ -1039,6 +1046,13 @@ function StudioPage() {
                           placeholder={t('备注(如:配饰/背景)')}
                           className="w-full truncate bg-transparent text-xs font-medium outline-none focus:underline"
                         />
+                        {!recipe.editBranch&&!img.role&&<select aria-label={t('附图 {n} 用途',{n:idx+1})}
+                          className="mt-1 h-7 w-full min-w-0 rounded-md border bg-background px-1 text-xs"
+                          value={img.purpose??''} disabled={uploadingExtras||(!supportedPurpose&&!img.purpose)}
+                          onChange={e=>updateExtraPurpose(img.id,purposes.find(p=>p===e.target.value))}>
+                          <option value="">{t('综合参考')}</option>
+                          {purposes.map(p=><option key={p} value={p} disabled={!supportedPurpose}>{t(purposeLabels[p])}</option>)}
+                        </select>}
                       </div>
                       <div className="flex shrink-0 flex-col gap-0.5">
                         {canOrderExtras && <button type="button" aria-label={t('前移附图 {n}', { n: idx + 1 })}
@@ -1062,6 +1076,15 @@ function StudioPage() {
                 </div>
               )}
 
+              {!recipe.editBranch&&(extraImages.length>0||purposeMismatch)&&<div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+                {extraImages.length>0&&<p>{supportedPurpose?t('用途只影响提示词，不是蒙版或模型权重。'):t('当前渠道不单独发送附图，指定用途不可用。')}</p>}
+                {purposePreview.map((line,i)=>line&&<p key={i} className="text-foreground">{line}</p>)}
+                {purposeMismatch&&<div role="alert" className="flex flex-wrap items-center gap-2 text-amber-800 dark:text-amber-300">
+                  <span>{t(purposeMismatch)}</span>
+                  {!purposeIssue(previewRecipe,apiConfig)&&<Button type="button" size="sm" variant="outline"
+                    onClick={()=>updateEditorText(syncPurpose(customPrompt??'',previewRecipe,apiConfig))}>{t('同步用途句')}</Button>}
+                </div>}
+              </div>}
               {activeProvider === 'pixai' && <p className="text-xs text-muted-foreground">{t('PixAI 需要人像、服装、姿势各一张，按此顺序上传，不发送拼图。')}{extraImages.length > 0 ? t('请先移除上方附加图后生成。') : t('附加图已禁用，请使用各槽位的上传按钮。')}</p>}
               {/* 显式虚线上传/拖拽/粘贴提示区 */}
               {activeProvider !== 'pixai' && <>
@@ -1945,7 +1968,7 @@ function StudioPage() {
 
         {/* 右栏：专注展示 AI 生成结果与生成状态 */}
         <div className="min-w-0 space-y-4 lg:col-span-5">
-          {showBatch ? <div id="studio-batch-results"><SeedanceBatchResults state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult}  targetBatch={targetBatch} targetItem={targetItem} /></div> : <Section
+          {showBatch ? <div id="studio-batch-results"><SeedanceBatchResults locateRef={locateRef} state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult}  targetBatch={targetBatch} targetItem={targetItem} /></div> : <Section
             title={t('生成结果')}
             className="@lg/section:grid-cols-1"
             actions={
@@ -1964,7 +1987,8 @@ function StudioPage() {
               <GalleryPublishButton item={previewResult} />
               <ManualPrivacyTag kind="result" id={previewResult.id} inherited={outputIsPrivate(previewResult,privacyMarks) && !isMarked(privacyMarks,'result',previewResult.id)} />
               <EditBranchButton item={previewResult} />
-              <LocalInpaintButton item={previewResult} />
+              <RepairRelay item={previewResult} />
+                    <LocalInpaintButton item={previewResult} />
             </div>}
             <div className="relative flex min-h-[340px] items-center justify-center overflow-hidden rounded-2xl bg-background p-4 sm:min-h-[460px]">
               {isGenerating ? (

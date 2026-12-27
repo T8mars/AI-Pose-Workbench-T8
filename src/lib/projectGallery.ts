@@ -22,7 +22,7 @@ const catalogModel=(provider:GenerationHistoryItem['provider'],model:string)=>
   model!=='custom' && PROVIDER_META[provider].models.some(option=>option.value===model)
 const empty = ():ProjectIndex=>({revision:0,projects:[],assets:[]})
 export type Project = { id:string; name:string; createdAt:number; picks:{assetId:string;addedAt:number}[] }
-export type ProjectAssetEntry = { id:string; source:string; sourceDate:number; provider:GenerationHistoryItem['provider']; title:string;
+export type ProjectAssetEntry = { folderDigest?:string; id:string; source:string; sourceDate:number; provider:GenerationHistoryItem['provider']; title:string;
   width:number; height:number; bytes:number; hidden:boolean; hasDraft:boolean }
 export type ProjectIndex = { revision:number; projects:Project[]; assets:ProjectAssetEntry[] }
 export type ProjectAsset = { entry:ProjectAssetEntry; output:GenerationHistoryItem; draft?:StudioDraft }
@@ -132,9 +132,12 @@ async function freezeDraft(snap:GenerationSnapshot, source:GenerationHistoryItem
   if(provider==='comfyui'&&!compatibleWorkflow)return undefined
   const workflowKeys=provider==='comfyui'?Object.keys(snap.recipe.workflowImages||{}):[]
   if(workflowKeys.length>0 && snap.recipe.workflowImagesIdentity!==compatibleWorkflow)return undefined
-  let workflowPos=0
+  let workflowPos=0,extraPos=0
   for(const ref of refs){
-    if(ref.slot==='extra')restore.extraImages!.push({id:crypto.randomUUID(),name:'项目参考',url:ref.imageUrl})
+    if(ref.slot==='extra'){
+      const purpose=snap.recipe.extraImages?.[extraPos++]?.purpose
+      restore.extraImages!.push({id:crypto.randomUUID(),name:'项目参考',url:ref.imageUrl,...(purpose?{purpose}:{})})
+    }
     else if(ref.slot==='workflow'){
       const key=workflowKeys[workflowPos++]
       if(!key || !/^[a-z\d_:-]{1,80}$/i.test(key) || key==='__proto__')return undefined

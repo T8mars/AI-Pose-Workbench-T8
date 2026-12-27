@@ -63,6 +63,34 @@ test('100 true filesystem writes, #81 injected ENOSPC, restart audit, save-only 
   for(const name of await readdir(vault))assert.doesNotMatch(await readFile(join(vault,name),'utf8'),/prompt|base64|http:|apiKey/)
 })
 
+test('detailed catalog separates missing photo, changed file and absent receipt without revealing paths',async t=>{
+  const root=await mkdtemp(join(tmpdir(),'t8-output-catalog-'))
+  t.after(()=>rm(root,{force:true,recursive:true}))
+  const profile=join(root,'profile')
+  const store=createBatchOutputStore(profile)
+  const batch=make()
+  batch.items=batch.items.slice(0,4)
+  const desktop={ choose:q=>store.choose(root,q),stage:q=>store.stage(q),publish:h=>store.publish(h),
+    cancel:h=>store.cancel(h) } as BatchOutput
+  batch.folder=await chooseBatchFolder(batch,desktop)
+  const key=folderKey(batch)
+  const dir=await store.directory(key)
+  for(const [i,job] of batch.items.entries())assert.equal(await writeBatchImage(batch,job,image(batch,i),safe,desktop),'saved')
+  await rm(join(dir,'R001-01.png'))
+  const changed=await readFile(join(dir,'R002-01.png'))
+  changed[changed.length-1]^=1
+  await writeFile(join(dir,'R002-01.png'),changed)
+  await rm(join(profile,'t8-output-v1',key.token+'-'+batch.items[2].id+'.receipt'))
+  const items=batch.items.map((it,i)=>({id:it.id,round:i+1,copy:1}))
+  const result=await store.catalog({...key,items,details:true})
+  assert.deepEqual(result.verified.map(p=>p.id),[items[3].id])
+  assert.deepEqual(result.unavailable,['missing','changed','receipt'].map((reason,i)=>({...items[i],reason})))
+  assert.deepEqual(await store.catalog({...key,items}),{verified:result.verified})
+  assert.deepEqual(await store.catalog({...key,items:[{...items[0],copy:2},{id:randomUUID(),round:5,copy:1}],details:true}),
+    {verified:[],unavailable:[]})
+  await store.dispose()
+})
+
 test('creation requires native picker, trusted top-level studio only, failure does not expose local paths',async()=>{
   const events:Record<string,Function>={}
   const contents=Object.assign(new EventEmitter(),{mainFrame:{url:'https://test.invalid/studio'}})

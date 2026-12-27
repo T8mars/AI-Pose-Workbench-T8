@@ -29,7 +29,7 @@ export function generationPreflight(
 
   const setting = settingIssue(recipe, provider, config.sendStitchedSheet)
   if (setting) block(setting)
-  const deliveryIssue = referenceDeliveryIssue(config, recipe)
+  const deliveryIssue = referenceDeliveryIssue(config, recipe,prompt)
   if (recipe.editBranch?.target !== 'mask' && resolved.problems.length) block(referenceRoleError(resolved.problems[0]))
   if (deliveryIssue) block(deliveryIssue)
 

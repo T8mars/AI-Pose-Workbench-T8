@@ -229,7 +229,7 @@ const root=process.env.T8_PHOTO_QA
  await b('重抽未锁定',dlg).click()
  assert.deepEqual((await read())[0],init[0])
  assert.equal(new Set((await read()).map(x=>x.join('/'))).size,20)
- await b('先试 4 轮',dlg).click()
+ await b('选前 4 轮 · 8 张',dlg).click()
  assert.equal(await cards.count(),4)
  await dlg.getByText(/8 个任务/).first().waitFor()
  await dlg.getByLabel('单任务费用').fill('0.25')
