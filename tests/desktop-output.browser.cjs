@@ -73,9 +73,9 @@ async function main() {
       if(!folder.token)throw Error('folder: '+JSON.stringify(folder))
       const key={batchId:request.batchId,token:folder.token}
       const canvas=document.createElement('canvas')
-      canvas.width=canvas.height=256
+      canvas.width=960;canvas.height=480
       const ctx=canvas.getContext('2d')
-      ctx.fillStyle='#29765a';ctx.fillRect(0,0,256,256)
+      ctx.fillStyle='#29765a';ctx.fillRect(0,0,canvas.width,canvas.height)
       const data=Uint8Array.from(atob(canvas.toDataURL().split(',')[1]),ch=>ch.charCodeAt(0))
       const stage=()=>api.stage({...key,id:request.items[0].id,data})
       const pending=await stage()
@@ -101,13 +101,38 @@ async function main() {
     const {page,app}=second
     const check=()=>page.evaluate(key=>window.batchOutput.audit(key),key)
     assert.deepEqual((await check()).verified,[request.items[0].id])
+    const result=await page.evaluate(async({key,items})=>{
+      const api=window.batchOutput
+      const proofs=await api.catalog({...key,items})
+      if(!proofs.verified?.length)throw Error('Missing file in IPC catalog')
+      const proof=proofs.verified[0]
+      const invalid=await api.picture({...key,...proof,round:1,preview:true})
+      const thumb=await api.picture({...key,...proof,preview:true})
+      const image=await createImageBitmap(new Blob([thumb.data],{type:'image/png'}))
+      const size=[image.width,image.height]
+      image.close()
+      const file=await api.picture({...key,...proof,preview:false})
+      const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',file.data)),x=>x.toString(16).padStart(2,'0')).join('')
+      return {proof,size,typed:file.data instanceof Uint8Array&&thumb.data instanceof Uint8Array,digest,invalid:!!invalid.error}
+    },{key,items:request.items})
+    assert.deepEqual(result.size,[320,160])
+    assert.equal(result.proof.sha,result.digest)
+    assert.equal(result.digest,createHash('sha256').update(await readFile(filename)).digest('hex'))
+    assert.ok(result.typed&&result.invalid)
+    assert.deepEqual(Object.keys(result.proof).sort(),['copy','ext','id','round','sha','size'])
+    console.log('PASS: restarted Electron read by receipt only, native preview 960x480 => 320x160 PNG, full image SHA identical. No path disclosed. Mismatched exposure rejected.')
     await writeFile(filename,'simulated independent change')
     assert.deepEqual((await check()).verified,[])
+    const lost=await page.evaluate(obj=>window.batchOutput.catalog(obj),{...key,items:request.items})
+    assert.deepEqual(lost.verified,[])
+    assert.ok((await page.evaluate(obj=>window.batchOutput.picture(obj),{...key,...result.proof,preview:false})).error)
     await page.locator('a[href="/characters"]').first().click()
     await page.getByRole('button',{name:'联网加载上游角色卡'}).waitFor()
     await page.reload()
     await page.getByRole('button',{name:'联网加载上游角色卡'}).waitFor()
     assert.ok((await page.evaluate(v=>window.batchOutput.choose(v), request)).error)
+    assert.ok((await page.evaluate(obj=>window.batchOutput.catalog(obj),{...key,items:request.items})).error)
+    assert.ok((await page.evaluate(obj=>window.batchOutput.picture(obj),{...key,...result.proof,preview:true})).error)
     assert.deepEqual(await app.evaluate(()=>[globalThis.__posts,globalThis.__choices]),[0,0])
     console.log('PASS restart audit, external change detected, character route reload, picker refused outside studio, no POST')
   } finally {await second.app.close()}

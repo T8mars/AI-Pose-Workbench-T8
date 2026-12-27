@@ -7,7 +7,9 @@ import { Input } from '@/components/ui/input'
 import { poseThumbPath,referenceImageUrl } from '@/lib/recipeImages'
 import { photoTitle, type PhotoSlot, type PhotoItem } from '@/lib/photoPlan'
 import type { ReferenceShortcuts } from '@/lib/referenceShortcuts'
-import { category,slotCandidates,refId,searchText,slotNames,type Selection,type Scope } from '@/lib/photoPools'
+import { t,useLang } from '@/i18n'
+import { galleryMatcher } from '@/lib/gallerySearch'
+import { category,slotCandidates,refId,slotNames,type Selection,type Scope } from '@/lib/photoPools'
 import { cn } from '@/lib/utils'
 
 const scopeLabels:Record<Scope,string>={library:'内置随机',similar:'同类随机',starred:'收藏随机',custom:'自定义库',chosen:'指定清单'}
@@ -23,13 +25,17 @@ export function PhotoRange({slot,locked,change,filter:committed,items,choices:cu
   const [draft,setDraft]=useState<Selection|null>(null)
   const open=!!draft
   const filter=draft??committed
-  const choices=useMemo(()=>draft?slotCandidates(items,base,draft,stars).choices:[],[draft,items,base,stars])
+  const lang=useLang()
+  const choices=useMemo(()=>draft?slotCandidates(items,base,draft,stars,lang).choices:[],[draft,items,base,stars,lang])
   const [query,setQuery]=useState('')
   const [limit,setLimit]=useState(48)
   const [only,setOnly]=useState(false)
+  // Switching to an ordered list on the first click must not throw the user
+  // back to page one of the entire gallery.
+  const [browsing,setBrowsing]=useState<Selection|null>(null)
   const name=slotNames[slot]
   function begin(next=committed){
-    setOnly(false);setQuery('');setLimit(48);setDraft(next)
+    setBrowsing(null);setOnly(false);setQuery('');setLimit(48);setDraft(next)
   }
   function commit(){
     if(!draft||!choices.length||unavailable>0)return
@@ -38,12 +44,17 @@ export function PhotoRange({slot,locked,change,filter:committed,items,choices:cu
   }
   const chosen=new Map(filter.chosen.map((id,i)=>[id,i+1]))
   const unavailable=filter.scope==='chosen'?chosen.size-choices.length:0
-  const possible=filter.scope==='chosen'&&!only?items:choices
-  const words=query.trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const matches=!open?[]:filter.scope!=='chosen'||!words.length?possible:possible.filter(x=>words.every(k=>searchText(x).includes(k)))
+  const origin=useMemo(()=>open&&browsing?slotCandidates(items,base,browsing,stars,lang).choices:items,
+    [open,browsing,items,base,stars,lang])
+  const possible=filter.scope==='chosen'&&!only?origin:choices
+  const matches=!open?[]:filter.scope!=='chosen'||!query.trim()?possible:possible.filter(galleryMatcher(query,lang))
   const patch=(obj:Partial<Selection>)=>{setLimit(48);setDraft({...filter,...obj})}
   const select=(list:string[])=>{
-    patch({scope:'chosen',chosen:list})
+    if(filter.scope!=='chosen'){
+      setBrowsing({...filter,keyword:''})
+      setQuery(filter.keyword)
+    }
+    setDraft({...filter,scope:'chosen',chosen:list})
     if(!list.length){setOnly(false);setQuery('')}
   }
   const addMatches=()=>{
@@ -82,7 +93,7 @@ export function PhotoRange({slot,locked,change,filter:committed,items,choices:cu
         <DialogTitle>{name}候选范围</DialogTitle>
         <DialogDescription>点图可按顺序指定清单。「完成选择」后生效，取消或关闭保留原计划。</DialogDescription>
         <div className="flex flex-wrap gap-2">
-          <select className={cn(field,'w-32')} aria-label="范围来源" value={filter.scope} onChange={e=>{setOnly(false);setQuery('');patch({scope:e.target.value as Scope,categories:[],keyword:''})}}>
+          <select className={cn(field,'w-32')} aria-label="范围来源" value={filter.scope} onChange={e=>{setBrowsing(null);setOnly(false);setQuery('');patch({scope:e.target.value as Scope,categories:[],keyword:''})}}>
             {Object.entries(scopeLabels).map(([k,label])=><option key={k} value={k}>{label}</option>)}
           </select>
           {filter.scope!=='chosen'?<>
@@ -93,6 +104,7 @@ export function PhotoRange({slot,locked,change,filter:committed,items,choices:cu
             </select>
           </>:<>
             <Input className="h-8 min-w-32 flex-1" placeholder="搜索名称、编号、角度" value={query} onChange={e=>{setLimit(48);setQuery(e.target.value)}}/>
+            {browsing&&!only&&<Button size="sm" variant="outline" onClick={()=>{setBrowsing(null);setLimit(48)}}>{t('查看全部来源')}</Button>}
             <Button size="sm" variant={only?'secondary':'outline'} aria-pressed={only} disabled={!chosen.size} onClick={()=>{setQuery('');setLimit(48);setOnly(v=>!v)}}>仅已选 {chosen.size}</Button>
             <Button size="sm" variant="outline" disabled={!chosen.size} onClick={()=>select([])}>清空清单</Button>
           </>}
@@ -101,7 +113,7 @@ export function PhotoRange({slot,locked,change,filter:committed,items,choices:cu
           <Button size="sm" variant="outline" onClick={()=>select(choices.flatMap(x=>x?[refId(x)]:[]))}>移除不可用项</Button></div>}
         {filter.scope!=='chosen'&&filter.categories.length>0&&<div className="flex max-h-20 flex-wrap gap-1 overflow-auto">{filter.categories.map(c=><Button key={c} size="sm" variant="secondary" onClick={()=>patch({categories:filter.categories.filter(x=>x!==c)})}>{c}<X/></Button>)}</div>}
         <div className="min-h-28 flex-1 overflow-y-auto">
-          {!matches.length&&<p className="my-10 text-center text-muted-foreground">没有候选，请更换来源、视角或筛选条件。</p>}
+          {!matches.length&&<p className="my-10 text-center text-muted-foreground">{t('没有候选，请更换来源、视角或筛选条件。')}</p>}
           <div className="grid grid-cols-3 gap-2 sm:grid-cols-5 lg:grid-cols-6">{matches.slice(0,limit).map(x=>{
             const id=refId(x),picked=filter.scope==='chosen'&&chosen.has(id)
             return <button key={id} title={photoTitle(x)} aria-pressed={picked} className={cn('relative overflow-hidden rounded-xl border p-1 text-left hover:border-primary',picked&&'border-emerald-500 bg-emerald-500/10')}

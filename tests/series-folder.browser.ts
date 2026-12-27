@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { mkdtemp, rm, readdir } from 'node:fs/promises'
+import { unzipSync } from 'fflate'
+import { mkdtemp, rm, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createBatchOutputStore } from '../electron/batch-output.mjs'
 
@@ -16,9 +17,10 @@ page.setDefaultTimeout(9000)
 const errors:string[]=[]
 const disk=await mkdtemp(join(tmpdir(),'t8-series-'))
 const profile=join(disk,'profile')
-let store=createBatchOutputStore(profile)
+let store=createBatchOutputStore(profile, (bytes: Buffer) => bytes)
 let posts=0,queries=0,uploads=0,cancel=false,fail=true
 let batch:any
+let thumbs=0,originals=0
 const used=new Set<string>()
 try{
   page.on('pageerror',(e:Error)=>errors.push(e.message))
@@ -67,13 +69,20 @@ try{
       used.add(value.id)
       return store.stage({...value,data}).catch((e:Error)=>{errors.push('stage: '+e.message);throw e})
     }
-    assert.ok(['publish','cancel','audit'].includes(name))
+    if(name==='picture'){
+      if(value.preview)thumbs++;else originals++
+      const reply=await store.picture(value)
+      return {...reply,data:Array.from(reply.data)}
+    }
+    assert.ok(['publish','cancel','audit','catalog'].includes(name))
     return store[name](value).catch((e:Error)=>{errors.push(name+': '+e.message);throw e})
   })
   await page.addInitScript(()=>{
     const win=window as any
-    win.batchOutput=Object.fromEntries(['choose','stage','publish','cancel','audit'].map(name=>[name,(v:any)=>
-      win.qaDisk(name,name==='stage'?{...v,data:Array.from(v.data)}:v)]))
+    win.batchOutput=Object.fromEntries(['choose','stage','publish','cancel','audit','catalog','picture'].map(name=>[name,async(v:any)=>{
+      const reply=await win.qaDisk(name,name==='stage'?{...v,data:Array.from(v.data)}:v)
+      return name==='picture'?{...reply,data:Uint8Array.from(reply.data)}:reply
+    }]))
   })
   await page.goto(origin+'/fixture')
   png=Buffer.from(await page.evaluate(()=>{
@@ -201,17 +210,64 @@ try{
   assert.equal(used.size,100)
   assert.equal(final.history,80)
   await store.dispose()
-  store=createBatchOutputStore(profile)
+  store=createBatchOutputStore(profile, (bytes: Buffer) => bytes)
   await page.reload()
   await b('核对落盘').click()
   await page.getByText('原图校验通过 100 张。').waitFor()
   assert.equal((await readdir(await store.directory(batch))).length,100)
+  const atReview={posts,queries,uploads}
+  const review=page.getByRole('dialog',{name:'从本批选片',exact:true})
+  const checkReview=async(n:number)=>{
+    await b('从本批选片').click()
+    await review.getByText(new RegExp('已完成 100 · 已核验 '+n+' · 可选 '+n+' · 缺失或未核验 '+(100-n))).waitFor()
+  }
+  await checkReview(100)
+  assert.equal(await b('每轮选一张',review).count(),0)
+  await review.getByRole('img').nth(11).waitFor()
+  assert.equal(thumbs,12)
+  assert.equal(originals,0)
+  const first=review.getByRole('article').first()
+  await first.getByRole('button',{name:/查看原图/}).click()
+  await page.getByRole('dialog',{name:/第 1 轮/}).getByRole('img').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(originals,1)
+  for(let i=0;i<12;i++){
+    await b('通过',review.getByRole('article').nth(i)).click()
+    await b('下载通过图 ('+(i+1)+')',review).waitFor()
+  }
+  await b('撤销标记',review).click()
+  await b('下载通过图 (11)',review).waitFor()
+  await b('通过',review.getByRole('article').last()).click()
+  await b('下载通过图 (12)',review).waitFor()
+  await b('下一页',review).click()
+  await review.getByRole('article',{name:/第 13 轮/}).waitFor()
+  await page.reload()
+  await checkReview(100)
+  await b('只看通过',review).click()
+  const [download]=await Promise.all([page.waitForEvent('download'),b('下载通过图 (12)',review).click()])
+  const zip=unzipSync(await readFile(await download.path()))
+  assert.deepEqual(Object.keys(zip),Array.from({length:12},(_,i)=>'R'+String(i+1).padStart(3,'0')+'-01.png'))
+  for(const image of Object.values(zip))assert.equal(Buffer.compare(image,png),0)
+  assert.equal(originals,13)
+  if(process.env.T8_PHOTO_QA)await review.screenshot({path:join(process.env.T8_PHOTO_QA,'batch-pass.png')})
+  await page.setViewportSize({width:390,height:844})
+  assert.ok(await review.evaluate((el:HTMLElement)=>el.scrollWidth<=el.clientWidth+1))
+  await page.setViewportSize({width:1460,height:980})
+  await b('完成',review).click()
+  assert.deepEqual({posts,queries,uploads},atReview)
+  assert.equal((await db()).history,80)
+  console.log('PASS: 100/100 available after restart independent of 80-row history. Page 1 read 12 thumbs, 0 originals; one zoom, 12 exact ZIP originals after undo, page turn and reload.')
   // Simulate a missing output older than the history buffer after restart.
   // The original task must be queried only on explicit confirmation.
   const dir=await store.directory(batch)
   assert.ok(dir.startsWith(join(disk,'T8-')))
   assert.ok((await readdir(dir)).includes('R001-01.png'))
   await rm(join(dir,'R001-01.png'))
+  await checkReview(99)
+  await b('下载通过图 (11)',review).waitFor()
+  assert.equal(await first.getByRole('button').first().isDisabled(),true)
+  await b('完成',review).click()
+  assert.deepEqual({posts,queries,uploads},atReview)
   await b('核对落盘').click()
   await page.getByText('原图校验通过 99 张。').waitFor()
   const recover=b('查原任务补存')
@@ -231,8 +287,93 @@ try{
   assert.deepEqual(errors,[])
   console.log('PASS: removed a file evicted from history, denied then approved the old-task lookup. One extra GET, zero resubmissions; all 100 hashes valid.')
   console.log('PASS: picker cancelled then accepted; disk full at #81, paused, saved from history, explicit resume through #100, restarted and verified 100 files despite 80 history limit.',{posts,queries,uploads,actualExternalRequests:0})
+  // Discontinuous director rounds: missing copy 5.1 must not shift 5.2 or 9.
+  await page.reload()
+  await plan(9)
+  await dlg.getByLabel('每轮张数').selectOption('2')
+  await b('全不选',dlg).click()
+  for(const round of [2,5,9])await dlg.locator('article').nth(round-1).getByRole('checkbox').first().check()
+  await dlg.getByLabel('本批存到文件夹').check()
+  await send()
+  await dlg.waitFor({state:'hidden'})
+  await waitFor(v=>v.entries.at(-1).length===6&&v.entries.at(-1).every((r:string[])=>r[2]==='saved'),'multi-copy')
+  assert.equal(posts,126)
+  const again={posts,queries,uploads}
+  const multiDir=await store.directory(batch)
+  assert.ok(multiDir.startsWith(join(disk,'T8-'))&&multiDir!==dir)
+  // A previously passed copy goes missing. Choosing a sibling should still
+  // supersede its old pass if the exact original reappears later.
+  const gone=join(multiDir,'R005-01.png')
+  const saved=await readFile(gone)
+  await b('从本批选片').first().click()
+  await review.getByText(/已完成 6 · 已核验 6/).waitFor()
+  await b('通过',review.getByRole('article',{name:'第 5 轮 · 第 1 份',exact:true})).click()
+  await b('下载通过图 (1)',review).waitFor()
+  await b('完成',review).click()
+  await rm(gone)
+  const multi=async()=>{
+    await b('从本批选片').first().click()
+    await review.getByText(/已完成 6 · 已核验 5 · 可选 5 · 缺失或未核验 1/).waitFor()
+  }
+  await multi()
+  const slot=(r:number,c:number)=>review.getByRole('article',{name:'第 '+r+' 轮 · 第 '+c+' 份',exact:true})
+  await b('通过',slot(2,1)).click()
+  await b('下载通过图 (1)',review).waitFor()
+  await b('每轮选一张',review).click()
+  await b('选这张',slot(2,2)).click()
+  await slot(5,1).waitFor()
+  assert.equal(await review.getByRole('article').count(),2)
+  assert.equal(await slot(5,1).getByRole('button').first().isDisabled(),true)
+  await b('撤销标记',review).click()
+  await slot(2,1).waitFor()
+  assert.equal(await b('选这张',slot(2,1)).getAttribute('aria-pressed'),'true')
+  await b('选这张',slot(2,2)).click()
+  await slot(5,1).waitFor()
+  await b('跳过本轮',review).click()
+  await b('选这张',slot(9,1)).click()
+  await b('下载通过图 (2)',review).waitFor()
+  await b('上一轮',review).click()
+  await b('选这张',slot(5,2)).click()
+  await b('下载通过图 (3)',review).waitFor()
+  await page.reload()
+  await multi()
+  const [out]=await Promise.all([page.waitForEvent('download'),b('下载通过图 (3)',review).click()])
+  assert.deepEqual(Object.keys(unzipSync(await readFile(await out.path()))),['R002-02.png','R005-02.png','R009-01.png'])
+  assert.deepEqual(again,{posts,queries,uploads})
+  assert.deepEqual(errors,[])
+  console.log('PASS: one per round for 2,5,9 x2. Missing 5.1 remains empty. Replace, undo, skip and resume on reload, exact ZIP 2.2, 5.2, 9.1. No extra submits.')
+  await writeFile(gone,saved,{flag:'wx'})
+  await b('重新核对',review).click()
+  await review.getByText(/已完成 6 · 已核验 6/).waitFor()
+  assert.equal(await b('通过',slot(5,1)).count(),1,'a reappearing copy must not regain a superseded pass')
+  assert.equal(await b('已通过',slot(5,2)).count(),1)
+  await b('下载通过图 (3)',review).waitFor()
+  console.log('PASS: restoring original 5.1 does not undo replacement with 5.2')
+  // History passes are deliberately independent of file marks: originals can
+  // be evicted from history or removed from disk at different times.
+  await b('完成',review).click()
+  await page.goto(origin+'/history?survey='+batch.batchId)
+  const survey=page.getByRole('dialog',{name:/整组选片/})
+  await b('每轮选一张',survey).click()
+  const photo=(r:number,c:number)=>survey.getByRole('article',{name:'第 '+r+' 轮 · 第 '+c+' 份',exact:true})
+  await b('下载通过图 (0)',survey).waitFor()
+  await b('选这张',photo(2,1)).click()
+  await photo(5,1).waitFor()
+  await b('撤销选片',survey).click()
+  await b('选这张',photo(2,2)).click()
+  await b('选这张',photo(5,1)).click()
+  await photo(9,1).waitFor()
+  if(process.env.T8_PHOTO_QA)await survey.screenshot({path:join(process.env.T8_PHOTO_QA,'rounds.png')})
+  await b('普通选片',survey).click()
+  await b('下载通过图 (2)',survey).waitFor()
+  await page.reload()
+  const [historyZip]=await Promise.all([page.waitForEvent('download'),b('下载通过图 (2)',survey).click()])
+  assert.deepEqual(Object.keys(unzipSync(await readFile(await historyZip.path()))),['R002-02.png','R005-01.png'])
+  assert.deepEqual(errors,[])
+  assert.deepEqual(again,{posts,queries,uploads})
+  console.log('PASS: independent history picks, advance/undo/normal mode/refresh with exact ZIP 2.2 and 5.1.')
 }catch(e){
-  console.error({posts,queries,uploads,errors},(await page.locator('body').innerText()).slice(-1300))
+  console.error({posts,queries,uploads,errors},(await page.locator('body').innerText({timeout:1200}).catch(()=>'' )).slice(-1300))
   throw e
 }finally{
   await browser.close()

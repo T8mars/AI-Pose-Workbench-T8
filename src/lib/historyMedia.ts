@@ -34,6 +34,8 @@ function transform<T>(object: T, replace: (s: string) => string): T {
   }
   return visit(object) as T
 }
+// Compare the persisted media handle without remounting or revoking the UI pool.
+export function historyImageHandle(url: string) { return byUrl.get(url)?.id ?? url }
 export function ownedHistoryImage(url: string) { return byUrl.get(url)?.blob }
 export function historyImageType(url: string) {
   return ownedHistoryImage(url)?.type || /^data:(image\/\w+);/i.exec(url)?.[1]?.toLowerCase()

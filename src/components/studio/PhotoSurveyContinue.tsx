@@ -8,7 +8,7 @@ import { t } from '@/i18n'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { outputIsPrivate } from '@/lib/manualPrivacy'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
-import { canRestoreSurveyRecipe, type ContinueMode } from '@/lib/photoSurvey'
+import { canRestoreSurveyRecipe,supportsContinuation, type ContinueMode } from '@/lib/photoSurvey'
 import { modeName, surveyText as label } from '@/lib/photoSurveyLabels'
 import { toast } from '@/lib/notifications'
 import { useStudio } from '@/store/studioStore'
@@ -39,13 +39,8 @@ export function PhotoSurveyContinue({ item }: { item: GenerationHistoryItem }) {
         setError(privateNotice)
         return
       }
-      await restoreHistoryDraft(item)
-      try {
-        sessionStorage.setItem('t8-photo-next', selected)
-        toast.success(t('已恢复整套草稿，未提交生成'))
-      } catch {
-        toast.info(label('已恢复草稿，请手动选择续创模式。', 'Draft restored. Select a variation manually.', 'กู้คืนแบบร่างแล้ว โปรดเลือกโหมดเอง'))
-      }
+      await restoreHistoryDraft(item,selected)
+      toast.success(t('已恢复整套草稿，未提交生成'))
       await navigate({ to: '/studio' })
     } catch (e) {
       setError(t(e instanceof Error ? e.message : '配方保存失败，请检查浏览器存储空间'))
@@ -79,9 +74,10 @@ export function PhotoSurveyContinue({ item }: { item: GenerationHistoryItem }) {
         <p className="font-medium">{label('沿用原配方', 'Use original recipe', 'ใช้สูตรเดิม')}</p>
         {outputIsPrivate(item) ? <p className="text-xs text-muted-foreground">{privateNotice}</p> : canRestoreSurveyRecipe(item) ? <>
           <div className="grid grid-cols-2 gap-2">
-            {MODES.map(value => <Button key={value} size="sm" variant={mode === value ? 'default' : 'outline'} aria-pressed={mode === value}
+            {MODES.filter(value=>item.snapshot&&supportsContinuation(item.snapshot.recipe,value)).map(value => <Button key={value} size="sm" variant={mode === value ? 'default' : 'outline'} aria-pressed={mode === value}
               disabled={busy} onClick={() => { setMode(value); setError('') }}>{modeName(value)}</Button>)}
           </div>
+          {item.snapshot?.recipe.portrait?.settingCard&&<p className="text-xs text-muted-foreground">{t('设定卡已包含整套服装，续创不会套用自由组合的衣服。')}</p>}
           {mode && <div className="space-y-2 rounded-md border bg-muted/50 p-3">
             <p className="text-xs">{t('将替换当前参考图、提示词、渠道、模型和生图参数；不会改变密钥或提交生成。')}</p>
             <p className="line-clamp-3 whitespace-pre-wrap wrap-anywhere text-xs text-muted-foreground">{item.snapshot?.prompt || t('空提示词')}</p>

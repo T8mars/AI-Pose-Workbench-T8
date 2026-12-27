@@ -1,4 +1,4 @@
-import type { GenerationHistoryItem } from '@/types/gallery'
+import type { RecipeState, GenerationHistoryItem } from '@/types/gallery'
 import type { SeedanceBatch } from './seedanceBatch'
 import { batchArchiveSelection } from './batchArchive'
 import { outputIsPrivate, type PrivacyMarks } from './manualPrivacy'
@@ -15,13 +15,41 @@ export const ISSUES = ['face', 'costume', 'pose', 'limbs'] as const
 export type Issue = typeof ISSUES[number]
 export type ReviewFilter = 'all' | 'pending' | 'pass' | 'repair' | 'retained' | Issue
 export type ContinueMode = 'repeat' | 'pose' | 'costume' | 'scene'
+// This is an ephemeral link to the exact validated draft, not a session-wide flag.
+// Reloading or restoring another recipe cannot open the director on a different outfit.
+const nextPreset=new WeakMap<RecipeState, ContinueMode>()
+export function supportsContinuation(recipe:RecipeState, mode:ContinueMode){
+  return !recipe.editBranch && !(recipe.portrait?.settingCard&&mode==='costume')
+}
+export function requestContinuation(recipe:RecipeState,mode:ContinueMode){
+  if(supportsContinuation(recipe,mode))nextPreset.set(recipe,mode)
+}
+export function takeContinuation(recipe:RecipeState){
+  const mode=nextPreset.get(recipe)
+  nextPreset.delete(recipe)
+  return mode
+}
+
 export interface Rect { x: number; y: number; width: number; height: number }
 export interface SurveyView { x: number; y: number; zoom: number }
 export const FIT: SurveyView = { x: 0.5, y: 0.5, zoom: 1 }
 
-type Review = { issues: Issue[]; box?: Rect; pass?: boolean }
+export const REPAIR_KINDS = ['face', 'hand', 'shoe', 'costume', 'pose', 'limbs', 'other'] as const
+export type RepairKind = typeof REPAIR_KINDS[number]
+export type RepairPoint = { kind: RepairKind; box: Rect; done: boolean }
+export const MAX_REPAIR_POINTS = 3
+type PointList = { points: RepairPoint[]; active: number }
+export type Review = {
+  issues: Issue[]; box?: Rect; pass?: boolean
+  points?: RepairPoint[]; active?: number
+  // A passed image hides marks. Unpassing it restores the local checklist.
+  shelved?: PointList & { issues: Issue[] }
+}
 export type Reviews = Record<string, Review>
 export type ReviewAction = 'pass' | Issue | { box: Rect | undefined }
+  | { append: Rect; kind: RepairKind }
+  | { point: number; action: 'choose' | 'delete' | 'toggle' | 'label'; kind?: RepairKind }
+  | { restore: Review | undefined }
 
 /** An opaque local key, never the task ID, filename, prompt, or image. */
 export function reviewKey(item: Pick<GenerationHistoryItem, 'id' | 'createdAt'>) {
@@ -34,18 +62,52 @@ function validBox(rect?: Rect) {
     rect.x + rect.width <= 1 && rect.y + rect.height <= 1
 }
 
+const cleanIssues = (values: Issue[]) => ISSUES.filter(issue => Array.isArray(values) && values.includes(issue))
+function cleanBox(box: Rect): Rect {
+  const { x, y, width, height } = box
+  return { x, y, width, height }
+}
+
+function cleanList(row?: Partial<PointList>): PointList | undefined {
+  if (!Array.isArray(row?.points)) return
+  const points = row.points.slice(0, MAX_REPAIR_POINTS).flatMap(point =>
+    REPAIR_KINDS.includes(point?.kind) && validBox(point.box)
+      ? [{ kind: point.kind, box: cleanBox(point.box), done: point.done === true }] : [])
+  if (!points.length) return
+  const active = row.active ?? 0
+  return { points, active: Number.isInteger(active) && active >= 0 && active < points.length ? active : 0 }
+}
+
+export function repairList(row?: Review): PointList {
+  if (row?.points?.length) return { points: row.points, active: row.active ?? 0 }
+  return { active: 0, points: row?.box ? [{ kind: row.issues.at(-1) ?? 'other', box: row.box, done: false }] : [] }
+}
+
+export function openIssues(row: Review) {
+  const kinds = new Set(row.issues)
+  for (const point of row.points ?? []) {
+    if (point.done || point.kind === 'other') continue
+    kinds.add(point.kind === 'hand' || point.kind === 'shoe' ? 'limbs' : point.kind)
+  }
+  return [...kinds]
+}
+
 /** Only keep the known local schema. No free-text annotations are persisted. */
 export function readReviews(saved?: Reviews): Reviews {
   const clean: Reviews = {}
   if (!saved || typeof saved !== 'object') return clean
   for (const [key, row] of Object.entries(saved).slice(-HISTORY_LIMIT * 2)) {
     if (!/^\d+-[0-9a-f]+-[0-9a-f]+$/.test(key) || !Array.isArray(row?.issues)) continue
-    const issues = ISSUES.filter(issue => row.issues.includes(issue))
-    if (validBox(row.box)) {
-      const { x, y, width, height } = row.box!
-      clean[key] = { issues, box: { x, y, width, height } }
-    } else if (issues.length) clean[key] = { issues }
-    else if (row.pass === true) clean[key] = { issues, pass: true }
+    const issues = cleanIssues(row.issues)
+    const list = cleanList(row)
+    if (list) clean[key] = { issues, ...list, box: list.points[list.active].box }
+    else if (validBox(row.box)) clean[key] = { issues, box: cleanBox(row.box!) }
+    else if (issues.length) clean[key] = { issues }
+    else if (row.pass === true) {
+      const shelved = cleanList(row.shelved)
+      clean[key] = shelved ? { issues, pass: true, shelved: { ...shelved, issues: cleanIssues(row.shelved!.issues) } }
+        : { issues, pass: true }
+    }
   }
   return clean
 }
@@ -57,11 +119,42 @@ export function reviewChange(saved: Reviews | undefined, item: GenerationHistory
   const previous = rows[key] ?? { issues: [] }
   delete rows[key]
   if (action === 'pass') {
-    if (!previous.pass) rows[key] = { issues: [], pass: true }
+    if (!previous.pass) {
+      const list = cleanList(previous)
+      rows[key] = list ? { issues: [], pass: true, shelved: { ...list, issues: previous.issues } } : { issues: [], pass: true }
+    } else if (previous.shelved) rows[key] = previous.shelved
+  } else if (typeof action === 'object' && 'restore' in action) {
+    if (action.restore) rows[key] = action.restore
   } else {
-    const { issues, box } = previous
-    rows[key] = typeof action === 'object' ? { issues, box: action.box } : {
-      issues: issues.includes(action) ? issues.filter(issue => issue !== action) : [...issues, action], box,
+    const base = previous.shelved ?? previous
+    const { issues } = base
+    if (typeof action === 'string') {
+      rows[key] = { ...base, pass: false, issues: issues.includes(action)
+        ? issues.filter(issue => issue !== action) : [...issues, action] }
+    } else if ('box' in action) {
+      // Compatibility for the original single-box API.
+      rows[key] = { issues, box: action.box }
+    } else {
+      const list = repairList(base)
+      const points = list.points.slice()
+      let active = list.active
+      if ('append' in action) {
+        if (points.length >= MAX_REPAIR_POINTS || !validBox(action.append) || !REPAIR_KINDS.includes(action.kind))
+          throw Error('Invalid repair point')
+        active = points.length
+        points.push({ box: action.append, kind: action.kind, done: false })
+      } else {
+        if (!Number.isInteger(action.point) || !points[action.point]) throw Error('Stale repair point')
+        active = action.point
+        const point = points[active]
+        if (action.action === 'delete') {
+          points.splice(active, 1)
+          active = Math.max(0, Math.min(active, points.length - 1))
+        } else if (action.action === 'toggle') points[active] = { ...point, done: !point.done }
+        else if (action.action === 'label' && action.kind && REPAIR_KINDS.includes(action.kind))
+          points[active] = { ...point, kind: action.kind }
+      }
+      rows[key] = { issues, points, active }
     }
   }
   // History eviction is independent of review age. Drop stale annotations first,
@@ -82,7 +175,7 @@ export function reviewMatches(filter: ReviewFilter, item: GenerationHistoryItem,
     case 'pass': return !!review?.pass
     case 'repair': return !!review && !review.pass
     case 'retained': return !!item.retained
-    default: return !!review?.issues.includes(filter)
+    default: return !!review && openIssues(review).includes(filter)
   }
 }
 
@@ -112,15 +205,15 @@ export function canRestoreSurveyRecipe(item: GenerationHistoryItem) {
 // An output's ordinal in the submitted queue is not its original plan round:
 // users can skip rounds or request multiple shots per round.
 export function surveySources(items: readonly GenerationHistoryItem[], batches: readonly SeedanceBatch[]) {
-  const sources = new Map<string, { position: number; round?: number }>()
+  const sources = new Map<string, { position: number; round?: number; copy?: number }>()
   const jobs = new Map(items.map(item => [item.id, item.batchId]))
   for (const batch of batches) {
     batch.items.forEach((job, index) => {
       const id = job.resultId ?? job.id
       if (jobs.get(id) !== batch.id) return
       const parsed = /^第\s*(\d+)\s*轮/.exec(job.variant?.summary ?? '')
-      const round = parsed ? Number(parsed[1]) : batch.director ? undefined : index + 1
-      sources.set(id, { position: index + 1, round })
+      const round = job.exposure?.round ?? (parsed ? Number(parsed[1]) : batch.director ? undefined : index + 1)
+      sources.set(id, { position: index + 1, round, ...(job.exposure ? { copy: job.exposure.copy } : {}) })
     })
   }
   return sources

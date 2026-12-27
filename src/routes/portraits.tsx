@@ -1,6 +1,6 @@
 import { galleryMatcher } from '@/lib/gallerySearch'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
-import { LockedReferenceHint } from '@/components/common/CustomReferenceLibrary'
+import { LockedReferenceHint, CustomReferenceUpload } from '@/components/common/CustomReferenceLibrary'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { createFileRoute } from '@tanstack/react-router'
 import {
@@ -15,7 +15,6 @@ import {
   RotateCcwIcon,
   SearchIcon,
   Trash2Icon,
-  UploadIcon,
 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { toast } from '@/lib/notifications'
@@ -48,10 +47,6 @@ const CUSTOM_FACE_SECTION = CUSTOM_REFERENCE_SECTIONS.portrait
 function PortraitsPage() {
   const { data: portraits } = useSuspenseQuery(portraitsQuery)
   const { recipe, togglePortrait, setPortrait, customFaces, photoLocks, hydrated } = useStudio()
-  const uploadRef = useRef<HTMLInputElement>(null)
-  const [uploading, setUploading] = useState(false)
-  const [uploadErrors, setUploadErrors] = useState<string[]>([])
-
   const [section, setSection] = useState<'' | '正脸参考' | '造型氛围' | 't8' | typeof CUSTOM_FACE_SECTION>('')
   const [hair, setHair] = useState('')
   const [styleName, setStyleName] = useState('all')
@@ -105,20 +100,6 @@ function PortraitsPage() {
     setShown(60)
   }
 
-  async function uploadFaces(files: File[]) {
-    if (!files.length || uploading) return
-    openCustomFaces()
-    setUploading(true)
-    setUploadErrors([])
-    try {
-      const { count, skipped } = await customFaces.upload(files)
-      setUploadErrors(skipped)
-      if (count) toast.success(t('已添加 {n} 张自定义脸谱', { n: count }))
-    } catch {
-      toast.error(t('本地素材保存失败'))
-    } finally { setUploading(false) }
-  }
-
   useEffect(() => {
     if (viewerIndex === null || !filtered.length || deleting) return
     const onKey = (e: KeyboardEvent) => {
@@ -138,15 +119,7 @@ function PortraitsPage() {
         title={t('人像颜值库')}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-          <input ref={uploadRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple className="hidden"
-            onChange={(event) => {
-              const files = Array.from(event.target.files ?? [])
-              event.target.value = ''
-              void uploadFaces(files)
-            }} />
-          <Button variant="outline" size="sm" disabled={uploading || !customFaces.ready} onClick={() => uploadRef.current?.click()}>
-            <UploadIcon className="size-3.5" />{uploading ? t('正在保存…') : t('上传脸谱')}
-          </Button>
+          <CustomReferenceUpload label={t('上传脸谱')} ready={customFaces.ready} upload={customFaces.upload} onOpen={openCustomFaces} />
           <Button
             variant={onlyHot ? 'default' : 'outline'}
             aria-pressed={onlyHot}
@@ -244,7 +217,6 @@ function PortraitsPage() {
       {section !== CUSTOM_FACE_SECTION && <CatalogOrder latest={latest} onChange={(value) => { setLatest(value); setViewerIndex(null); setShown(60) }} />}
       {/* 搜索与发型细分 */}
       {customFaces.error && <p role="alert" className="text-sm text-destructive">{t(customFaces.error)}</p>}
-      {uploadErrors.length > 0 && <ul role="alert" className="max-h-32 overflow-auto text-sm text-destructive">{uploadErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>}
       <div className={cn('grid gap-3 rounded-[22px] bg-muted p-4', section !== CUSTOM_FACE_SECTION && '@xl/main:grid-cols-2 @3xl/main:grid-cols-[minmax(0,1fr)_260px_auto]')}>
         <div className="relative">
           <SearchIcon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />

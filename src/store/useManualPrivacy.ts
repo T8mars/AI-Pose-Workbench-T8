@@ -29,11 +29,14 @@ export function useManualPrivacy() {
     void refresh()
     return ()=>{active=false;bus?.close();channel.current=null;window.removeEventListener('focus',refresh)}
   },[])
-  const mark=useCallback(async (kind:PrivacyKind,id:string,privateLocal:boolean)=>{
-    const updated=await idbUpdate<PrivacyMarks>(PRIVACY_MARKS_KEY,saved=>changedPrivacy(saved,kind,id,privateLocal))
+  const syncStored=useCallback((updated:PrivacyMarks, announce=false)=>{
     latest.current++
     setMarks(updated);setReady(true);setError(false)
-    channel.current?.postMessage(null)
+    if (announce) channel.current?.postMessage(null)
   },[])
-  return { marks, ready, mark, error }
+  const mark=useCallback(async (kind:PrivacyKind,id:string,privateLocal:boolean)=>{
+    const updated=await idbUpdate<PrivacyMarks>(PRIVACY_MARKS_KEY,saved=>changedPrivacy(saved,kind,id,privateLocal))
+    syncStored(updated,true)
+  },[syncStored])
+  return { marks, ready, mark, error, syncStored }
 }

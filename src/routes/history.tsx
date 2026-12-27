@@ -116,7 +116,7 @@ function HistoryPage() {
         </Button>}
         <span className="text-sm text-muted-foreground tabular-nums">{t('生成记录 ({n})', { n: visible.length })}</span>
       </div>
-      {(survey || linked) && <PhotoSurvey items={surveyItems} initialId={survey?.focus} close={() => {
+      {(survey || linked) && <PhotoSurvey items={surveyItems} initialId={survey?.focus} checked={!linked && !survey?.focus && liveChecks.length > 0} close={() => {
         setSurvey(undefined)
         if (linked) void navigate({ to: '/history', search: {}, replace: true })
       }} />}

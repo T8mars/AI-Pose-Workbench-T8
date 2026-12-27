@@ -9,15 +9,20 @@ import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { outputIsPrivate } from '@/lib/manualPrivacy'
 import {
   FIT, ISSUES, readReviews, reviewChange, reviewKey, reviewMatches, surveyArchive, surveySources, surveyZoom, SURVEY_KEY,
-  type ReviewAction, type ReviewFilter, type Reviews,
+  repairList, openIssues, MAX_REPAIR_POINTS, REPAIR_KINDS, type Rect, type RepairKind,
+  type ReviewAction, type ReviewFilter, type Reviews, type Review,
 } from '@/lib/photoSurvey'
-import { filterName, surveyText as label } from '@/lib/photoSurveyLabels'
+import { filterName, repairName, surveyText as label } from '@/lib/photoSurveyLabels'
 import { useStudio } from '@/store/studioStore'
 import { readPrivacyMarks } from '@/store/useManualPrivacy'
 import type { GenerationHistoryItem } from '@/types/gallery'
 import { LocalInpaintButton } from './LocalInpaintButton'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { PhotoSurveyContinue } from './PhotoSurveyContinue'
+import { historyDelivery, verifyHistoryPasses } from '@/lib/passedPhotos'
+import { historyRounds } from '@/lib/surveyRounds'
+import { HistoryRoundReview } from './HistoryRoundReview'
+import { PassedDownload } from './PassedDownload'
 import { PhotoSurveyViewport } from './PhotoSurveyViewport'
 
 const filters: ReviewFilter[] = ['all', 'pending', 'pass', 'repair', ...ISSUES, 'retained']
@@ -28,8 +33,8 @@ const zones = {
   limbs: { x: 0.5, y: 0.76, zoom: 1.8 },
 }
 
-export function PhotoSurvey({ items, initialId, close }: {
-  items: GenerationHistoryItem[]; initialId?: string; close: () => void
+export function PhotoSurvey({ items, initialId, close, checked }: {
+  items: GenerationHistoryItem[]; initialId?: string; close: () => void; checked?: boolean
 }) {
   const { privacyMarks, privacyReady, seedanceBatch, history } = useStudio()
   const [activeId, setActiveId] = useState(initialId)
@@ -41,9 +46,13 @@ export function PhotoSurvey({ items, initialId, close }: {
   const [reviews, setReviews] = useState<Reviews>()
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
+  const [roundMode,setRoundMode]=useState(false)
   const [packing, setPacking] = useState(false)
   const latestItems = useRef(items)
-  const zoomToMark = useRef<() => void>(null)
+  const zoomToMark = useRef<(rect?: Rect) => void>(null)
+  const [last, setLast] = useState<{ key: string; value?: Review }>()
+  const [newKind, setNewKind] = useState<{ key: string; kind: RepairKind }>()
+  const marking = useRef(false)
   const [scroller, setScroller] = useState<HTMLDivElement | null>(null)
   useEffect(() => { latestItems.current = items }, [items])
   useEffect(() => {
@@ -63,12 +72,26 @@ export function PhotoSurvey({ items, initialId, close }: {
   // Continue at its successor (or the last remaining photo), not page one.
   const anchor = items.findIndex(item => item.id === activeId)
   const current = rows.find(row => row.index >= anchor) ?? rows.at(-1)
+  const selectedKey = current ? reviewKey(current.item) : ''
+  const { active: at, points } = repairList(current?.review)
+  const focusPoint = points[at]
+  const kindFor = (item: GenerationHistoryItem) => {
+    const key = reviewKey(item)
+    return newKind?.key === key ? newKind.kind : reviews?.[key]?.issues.at(-1) ?? 'other'
+  }
   const page = current ? Math.floor(rows.indexOf(current) / perPage) : 0
   const cards = pinned ? (current ? [pinned,current] : [pinned]) : rows.slice(page * perPage, (page + 1) * perPage)
   const pages = Math.ceil(rows.length / perPage)
   const columns = cards.length === 1 ? 'grid-cols-1' : cards.length === 2 ? 'grid-cols-2'
     : cards.length === 3 ? 'grid-cols-2 md:grid-cols-3' : 'grid-cols-2 lg:grid-cols-4'
   const downloadCount = useMemo(() => surveyArchive(items, privacyMarks).length, [items, privacyMarks])
+  const passed = useMemo(() => privacyReady && reviews ? historyDelivery(items, privacyMarks, reviews, seedanceBatch.batches) : undefined,
+    [items, privacyReady, privacyMarks, reviews, seedanceBatch.batches])
+  const picked = useMemo(() => checked && privacyReady ? historyDelivery(items,privacyMarks,{},seedanceBatch.batches,true) : undefined,
+    [items,checked,privacyReady,privacyMarks,seedanceBatch.batches])
+  const roundGroups=useMemo(()=>!checked&&privacyReady?historyRounds(items,seedanceBatch.batches,privacyMarks):[],
+    [items,checked,seedanceBatch.batches,privacyReady,privacyMarks])
+  const roundView=roundMode&&roundGroups.length>0&&!!reviews
   const projected = useMemo(() => surveySources(items, seedanceBatch.batches), [items, seedanceBatch.batches])
   useLayoutEffect(() => {
     const list = scroller
@@ -92,16 +115,27 @@ export function PhotoSurvey({ items, initialId, close }: {
   }
 
   async function mark(item: GenerationHistoryItem, action: ReviewAction) {
-    if (!reviews || saving || reviewKey(item) === pinnedKey) return
+    const key = reviewKey(item)
+    if (!reviews || saving || marking.current || key === pinnedKey) return
     setDrawing(false)
+    marking.current = true
     setSaving(true)
     setError('')
     try {
-      const saved = await idbUpdate<Reviews>(SURVEY_KEY, old => reviewChange(old, item, action, history))
+      const saved = await idbUpdate<Reviews>(SURVEY_KEY, old => {
+        if (JSON.stringify(readReviews(old)[key]) !== JSON.stringify(reviews[key])) throw Error('Another review changed')
+        return reviewChange(old, item, action, history)
+      })
+      if (typeof action === 'object' && 'restore' in action) setLast(undefined)
+      else if (!(typeof action === 'object' && 'point' in action && action.action === 'choose'))
+        setLast({ key, value: reviews[key] })
+      if (typeof action === 'string' && action !== 'pass') setNewKind({ key, kind: action })
       setReviews(saved)
     } catch {
+      setReviews(await idbRead<Reviews>(SURVEY_KEY).then(readReviews).catch(() => reviews))
+      setLast(undefined)
       setError(label('标记保存失败，本次修改未生效。', 'Could not save the review. No changes made.', 'บันทึกไม่ได้ การแก้ไขไม่มีผล'))
-    } finally { setSaving(false) }
+    } finally { marking.current = false; setSaving(false) }
   }
 
   async function download() {
@@ -127,12 +161,12 @@ export function PhotoSurvey({ items, initialId, close }: {
     finally { setPacking(false) }
   }
 
-  const localHelp = label('标记仅存本机，框选不是蒙版。仅打包本组已保留的非私密本机图。',
-    'Local review marks are not masks. ZIP contains only kept, non-private local images from this group.',
-    'บันทึกเครื่องหมายในเครื่องเท่านั้น ไม่ใช่มาสก์ ZIP รวมเฉพาะรูปที่เก็บและไม่เป็นส่วนตัวในเครื่อง')
+  const localHelp = label('标记仅存本机，框选不是蒙版。通过不占保留名额，下载通过图仅含本范围可交付的本机原图（排除私密和受限项）。',
+    'Local marks are not masks. Passing does not use a keep slot. Passed ZIP excludes private, restricted and non-local images.',
+    'เครื่องหมายในเครื่องไม่ใช่มาสก์ รูปที่ผ่านไม่ใช้โควตาเก็บ ZIP ไม่รวมรูปส่วนตัว ถูกจำกัด หรืออยู่นอกเครื่อง')
   return <Dialog open onOpenChange={open => { if (!open && !saving && !packing) close() }}>
     <DialogContent onKeyDown={event => {
-      if (!pinned || !current || drawing || saving || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+      if (roundView || !pinned || !current || drawing || saving || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
           !(event.target instanceof HTMLElement) || event.target.isContentEditable || event.target.closest('input,select,textarea') ||
           event.target.closest('[role=dialog]') !== event.currentTarget) return
       const key = event.key.toLowerCase()
@@ -144,8 +178,10 @@ export function PhotoSurvey({ items, initialId, close }: {
     }} className="h-[94dvh] w-[97vw] max-w-[97vw] grid-cols-1 grid-rows-[auto_minmax(13.5rem,1fr)_auto] gap-3 overflow-y-auto p-3 sm:max-w-[96vw] sm:p-5">
       <DialogHeader className="min-w-0 gap-2 text-left">
         <div className="flex min-w-0 flex-wrap items-center gap-2 pr-9">
-          <DialogTitle>{label('整组选片', 'Photo survey', 'คัดเลือกรูป')} · {rows.length}/{items.length}</DialogTitle>
-          <select className="h-8 max-w-full rounded-md border bg-background px-2 text-xs"
+          <DialogTitle>{label('整组选片', 'Photo survey', 'คัดเลือกรูป')} · {roundView?items.length:rows.length}/{items.length}</DialogTitle>
+          {!!roundGroups.length&&<Button size="sm" variant={roundView?'default':'outline'} disabled={saving||packing||!reviews} aria-pressed={roundView}
+            onClick={()=>{setDrawing(false);setRoundMode(!roundView)}}>{roundView?label('普通选片','Standard view','มุมมองปกติ'):label('每轮选一张','One per round','เลือกหนึ่งรูปต่อรอบ')}</Button>}
+          {!roundView&&<select className="h-8 max-w-full rounded-md border bg-background px-2 text-xs"
             aria-label={label('筛选选片标记', 'Filter reviews', 'กรองเครื่องหมาย')} value={filter}
             onChange={e => {
               const next = e.target.value as ReviewFilter
@@ -153,13 +189,18 @@ export function PhotoSurvey({ items, initialId, close }: {
               selectPhoto(current && reviewMatches(next, current.item, current.review) ? current.item.id : undefined)
             }}>
             {filters.map(value => <option key={value} value={value}>{filterName(value)}</option>)}
-          </select>
+          </select>}
+          <PassedDownload files={passed?.files??[]} skipped={passed?.skipped} disabled={!privacyReady || saving || packing}
+            scope={checked ? label('勾选范围','Checked only','เฉพาะที่เลือก') : label('本组选片','Current group','กลุ่มนี้')}
+            verify={part => verifyHistoryPasses(part, latestItems.current)} />
+          {picked&&<PassedDownload checked files={picked.files} skipped={picked.skipped} disabled={!privacyReady || saving || packing}
+            scope={label('不要求通过','Pass not required','ไม่ต้องผ่าน')} verify={part=>verifyHistoryPasses(part,latestItems.current,true)}/>}
           <Button variant="outline" size="sm" disabled={!downloadCount || packing || !privacyReady} onClick={() => void download()}>
             <DownloadIcon />{label('下载本组保留图', 'ZIP kept photos', 'ดาวน์โหลดรูปที่เก็บ')} ({downloadCount})
           </Button>
         </div>
         <DialogDescription className="text-xs">{localHelp}</DialogDescription>
-        <div className="flex flex-wrap items-center gap-1.5">
+        {!roundView&&<div className="flex flex-wrap items-center gap-1.5">
           <label className="flex items-center gap-1.5 text-xs tabular-nums">
             {label('同步放大', 'Linked zoom', 'ซูมพร้อมกัน')}
             <input className="w-20 cursor-pointer accent-primary sm:w-28" type="range" min="1" max="8" step="0.1"
@@ -176,6 +217,10 @@ export function PhotoSurvey({ items, initialId, close }: {
           </div>
           <Button size="sm" variant={drawing ? 'default' : 'outline'} aria-pressed={drawing} disabled={!reviews || saving}
             onClick={() => setDrawing(value => !value)}><ScanIcon />{label('框选', 'Mark area', 'ตีกรอบ')}</Button>
+          {drawing && current && <select aria-label={label('新框类型','New area type','ชนิดกรอบใหม่')} className="h-8 rounded border bg-background px-2 text-xs"
+            value={kindFor(current.item)} onChange={e => setNewKind({key:selectedKey,kind:e.target.value as RepairKind})}>
+            {REPAIR_KINDS.map(kind => <option key={kind} value={kind}>{repairName(kind)}</option>)}
+          </select>}
           <span className="text-xs text-muted-foreground">{drawing
             ? label('在一张图上拖出标记框', 'Drag a box on one image', 'ลากกรอบบนรูปหนึ่งรูป')
             : label('放大后拖动任一张', 'Zoom, then drag any image', 'ซูมแล้วลากรูปใดก็ได้')}</span>
@@ -200,8 +245,10 @@ export function PhotoSurvey({ items, initialId, close }: {
             <Button size="icon-sm" variant="outline" aria-label={label('下一页', 'Next page', 'ถัดไป')}
               disabled={page + 1 >= pages} onClick={() => selectPhoto(rows[(page + 1) * perPage].item.id)}><ChevronRightIcon /></Button>
           </div>}
-        </div>
+        </div>}
       </DialogHeader>
+      {roundView&&reviews?<HistoryRoundReview groups={roundGroups} reviews={reviews} history={history}
+        busy={saving||packing} setBusy={setSaving} update={saved=>{setLast(undefined);setReviews(saved)}}/>:<>
       <div ref={setScroller} className="min-h-0 min-w-0 overflow-y-auto p-1">
         {cards.length ? <div key={pinned ? 'pinned' : page + ':' + perPage} className={'grid min-h-full auto-rows-fr gap-3 ' + columns}>
           {cards.map(({ item, index, review }) => {
@@ -212,8 +259,15 @@ export function PhotoSurvey({ items, initialId, close }: {
             return <div key={item.id} data-current={active} className={'flex min-h-52 min-w-0 flex-col overflow-hidden rounded-lg border ' +
               (active ? 'border-primary ring-2 ring-primary ring-offset-1 ring-offset-background' : '')}>
               <PhotoSurveyViewport imageUrl={item.imageUrl} alt={title} view={view} onView={setView} drawing={!fixed && drawing} box={review?.box}
-                zoomToMark={active ? zoomToMark : undefined}
-                activate={() => selectPhoto(item.id)} onBox={box => void mark(item, { box })} />
+                points={review?.points} activePoint={review?.active} zoomToMark={active ? zoomToMark : undefined}
+                activate={() => selectPhoto(item.id)} onBox={box => {
+                  if (repairList(review?.shelved ?? review).points.length >= MAX_REPAIR_POINTS) {
+                    setError(label('每张最多三处，请先清除一处。','Up to three areas. Clear one first.','สูงสุดสามกรอบ กรุณาลบหนึ่งกรอบก่อน'))
+                    return
+                  }
+                  const kind = drawing && current && newKind?.key === selectedKey ? newKind.kind : kindFor(item)
+                  void mark(item, { append: box, kind })
+                }} />
               <button type="button" className="min-w-0 cursor-pointer p-2 text-left text-xs hover:bg-muted" aria-pressed={active} disabled={fixed}
                 onClick={() => selectPhoto(item.id)} title={title}>
                 <span className="flex items-center gap-1 font-medium">
@@ -222,9 +276,10 @@ export function PhotoSurvey({ items, initialId, close }: {
                 </span>
                 <span className="mt-1 block truncate text-muted-foreground">
                   {source?.round && <>{label('轮次', 'Round', 'รอบ')} {source.round} · </>}
+                  {source?.copy && <>{label('份次','Copy','สำเนา')} {source.copy} · </>}
                   {source && source.position !== index + 1 && <>{label('批内', 'Batch', 'ในชุด')} #{source.position} · </>}
                   {review?.pass ? filterName('pass') : review ? <span className="text-amber-700 dark:text-amber-300">
-                    {review.issues.map(filterName).join(' / ') || filterName('repair')}
+                    {openIssues(review).map(filterName).join(' / ') || filterName('repair')}
                   </span> : filterName('pending')}
                 </span>
               </button>
@@ -235,8 +290,31 @@ export function PhotoSurvey({ items, initialId, close }: {
       <div className="min-w-0 space-y-2">
         {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
         {pinned && !current && <p role="status" className="text-sm">{t('当前筛选没有候选图，请更换筛选或取消固定。')}</p>}
+        {current && (focusPoint || last?.key === selectedKey) && <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+          {focusPoint && <>
+            <span className="font-medium">{label('返修点','Edit areas','จุดแก้ไข')} {points.length}/{MAX_REPAIR_POINTS}</span>
+            {points.map((point,i) => <Button key={i} size="xs" disabled={saving} aria-pressed={at === i}
+              variant={at === i ? 'secondary' : 'outline'} onClick={() => {
+                setDrawing(false)
+                zoomToMark.current?.(point.box)
+                if (at !== i) void mark(current.item, {point:i,action:'choose'})
+              }}>{i+1} · {repairName(point.kind)}{point.done ? ' ✓' : ''}</Button>)}
+            <select className="h-7 rounded border bg-background px-1" aria-label={label('所选框类型','Selected area type','ชนิดกรอบที่เลือก')}
+              disabled={saving} value={focusPoint.kind}
+              onChange={e => void mark(current.item, {point:at,action:'label',kind:e.target.value as RepairKind})}>
+              {REPAIR_KINDS.map(kind => <option key={kind} value={kind}>{repairName(kind)}</option>)}
+            </select>
+            <Button size="xs" variant="outline" disabled={saving} onClick={() => void mark(current.item, {point:at,action:'toggle'})}>
+              {focusPoint.done ? label('重新打开此处','Reopen area','เปิดจุดนี้อีกครั้ง') : label('此处已处理','Mark area done','จุดนี้เสร็จแล้ว')}
+            </Button>
+          </>}
+          {last?.key === selectedKey && <Button size="xs" variant="ghost" disabled={saving} onClick={() => {
+            void mark(current.item, { restore:last.value })
+            setView(FIT)
+          }}>{label('撤销上次标记','Undo last mark','เลิกทำเครื่องหมาย')}</Button>}
+        </div>}
         {current && <div className="flex flex-wrap items-center gap-2">
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <span className="mr-1 text-xs font-medium">#{current.index + 1} · {filterName('repair')}</span>
             {ISSUES.map(key => <Button key={key} size="sm" className="px-2 text-xs" disabled={!reviews || saving}
               aria-label={filterName('repair') + ' · ' + filterName(key)} aria-pressed={!!current.review?.issues.includes(key)}
@@ -245,12 +323,12 @@ export function PhotoSurvey({ items, initialId, close }: {
             </Button>)}
             {current.review?.box && <>
               {privacyReady && !saving && !outputIsPrivate(current.item, privacyMarks) && editableRasterHref(current.item.imageUrl) &&
-                <LocalInpaintButton key={reviewKey(current.item)} item={current.item} survey={{
-                  box:current.review.box, issues:current.review.issues.map(filterName).join(' / '), onSaved:close,
+                <LocalInpaintButton key={reviewKey(current.item)+':'+at} item={current.item} survey={{
+                  box:current.review.box, issues:focusPoint ? repairName(focusPoint.kind) : '', onSaved:close,
                 }} />}
               <Button size="icon-sm" variant="outline" aria-label={label('放大标记框', 'Zoom to mark', 'ซูมกรอบ')}
                 onClick={() => { setDrawing(false); zoomToMark.current?.() }}><Maximize2Icon /></Button>
-              <Button size="sm" variant="outline" disabled={saving} onClick={() => void mark(current.item, { box: undefined })}>
+              <Button size="sm" variant="outline" disabled={saving} onClick={() => void mark(current.item, { point:at, action:'delete' })}>
                 {label('清除框', 'Clear box', 'ลบกรอบ')}
               </Button>
             </>}
@@ -263,6 +341,7 @@ export function PhotoSurvey({ items, initialId, close }: {
           </div>
         </div>}
       </div>
+      </>}
     </DialogContent>
   </Dialog>
 }

@@ -42,6 +42,7 @@ async function main() {
     await page.locator('input[type=file][multiple]').setInputFiles([
       image('Studio Outfit'), { name: 'Invalid.png', mimeType: 'image/png', buffer: Buffer.from('invalid') },
     ])
+    await page.getByRole('button', { name: '确认导入 (1)' }).click()
     await count('自定义服装', 1).waitFor()
     await page.getByRole('alert').filter({ hasText: 'Invalid.png' }).waitFor()
     const customCostume = bySection('自定义服装')
@@ -53,6 +54,8 @@ async function main() {
     await page.goto(base + '/poses')
     await page.getByRole('button', { name: '深度图 (Depth)', exact: true }).click()
     await page.locator('input[type=file][multiple]').setInputFiles([image('Standing'), image('Turning')])
+    await page.getByLabel('仍保留重复副本').check()
+    await page.getByRole('button', { name: '确认导入 (2)' }).click()
     await count('自定义姿势', 2).waitFor()
     assert.equal(await page.getByRole('button', { name: '深度图 (Depth)', exact: true }).count(), 0)
     const customPose = bySection('自定义姿势')

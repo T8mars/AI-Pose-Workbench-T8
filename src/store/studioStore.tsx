@@ -1,3 +1,4 @@
+import { requestContinuation, supportsContinuation, type ContinueMode } from '@/lib/photoSurvey'
 import { sameSurveySource, type SurveyOrigin } from '@/lib/surveyRetouch'
 import { MIX_STASH, settingRecipe } from '@/lib/characterCatalog'
 import { skippedPose } from '@/lib/poseSkips'
@@ -142,7 +143,7 @@ interface StudioContextValue {
   startMaskedEditBranch: (parentId: string, input: MaskedEditInput, prompt?: string, guide?: File, sourceBinding?:ContactMaskSource|SurveyOrigin) => Promise<void>
   maskedGuideReady: boolean
   reattachMaskedGuide: (file: File) => Promise<void>
-  restoreHistoryDraft: (item: GenerationHistoryItem) => Promise<void>
+  restoreHistoryDraft: (item: GenerationHistoryItem, mode?:ContinueMode) => Promise<void>
   captureCurrentDraft: () => Promise<StudioDraft>
   restoreNamedDraft: (row: NamedDraft) => Promise<void>
   undoHistoryDraft: () => Promise<void>
@@ -178,7 +179,7 @@ interface StudioContextValue {
   clearRecipe: () => void
   photoLocks: Locks
   setPhotoLocks: (locks:Locks)=>void
-  applyPhoto: (row:RecipeState,prompt:string)=>Promise<void>
+  applyPhoto: (row:RecipeState,prompt:string,manualHair?:boolean)=>Promise<void>
   randomizeRecipe: (pools: { portraits?: PortraitItem[]; costumes?: CostumeItem[]; poses?: PoseItem[] }) => void
   randomizeSlot: (slot: ReferenceSlot, scope: RandomScope, pools: ReferencePools, expectedId?: string | null) => void
   updateApiConfig: (patch: Partial<ApiConfig>) => void
@@ -475,7 +476,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   useEffect(() => { editorRef.current = { recipe, customPrompt, apiConfig, safeMode } }, [recipe, customPrompt, apiConfig, safeMode])
 
   const applyDraft = async (make: (current: typeof editorRef.current) => StudioDraft, undo = false,
-    validate: (draft:StudioDraft)=>Promise<void> = draft=>validateDraftImages(draft.recipe,undefined,recipeIsPrivate(draft.recipe,manualPrivacy.marks))) => {
+    validate: (draft:StudioDraft)=>Promise<void> = draft=>validateDraftImages(draft.recipe,undefined,recipeIsPrivate(draft.recipe,manualPrivacy.marks)), mode?:ContinueMode) => {
     if (!idbHydrated || restoringDraft.current) throw new Error('本地草稿正在读取或保存，请稍后重试。')
     restoringDraft.current = true
     try {
@@ -485,7 +486,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       if (!undo) await validate(candidate)
       if (editorRef.current !== initial) throw new Error('当前草稿已更改，请先检查后再恢复。')
       const previous = undo ? null : { recipe: initial.recipe, prompt: initial.customPrompt, options: editorOptions(initial.apiConfig, true) }
+      if(mode&&!supportsContinuation(candidate.recipe,mode))throw Error(t('当前配方不支持这种续创方式。'))
       await writeDraft(candidate, previous)
+      if(mode)requestContinuation(candidate.recipe,mode)
       setUndoDraft(previous)
       setRecipe(candidate.recipe)
       setCustomPrompt(candidate.prompt)
@@ -624,13 +627,13 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if (flagged && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
     return applyDraft(current=>prepareNamedDraft(flagged ? {...row,draft:{...row.draft,recipe:{...row.draft.recipe,privateLocal:true}}} : row,current.apiConfig,current.safeMode))
   }
-  const restoreHistoryDraft = async (item: GenerationHistoryItem) => {
+  const restoreHistoryDraft = async (item: GenerationHistoryItem, mode?:ContinueMode) => {
     const effective=effectiveOutputPrivacy(item,await readPrivacyMarks())
     if (effective.privateLocal && editorRef.current.safeMode) throw new Error(t('这份草稿含私密内容，请先解锁当前会话。'))
     return applyDraft(current=>{
       const draft=historyDraft(effective,current.apiConfig,current.safeMode)
       return effective.privateLocal ? {...draft,recipe:{...draft.recipe,privateLocal:true}} : draft
-    })
+    },false,undefined,mode)
   }
   const restoreProjectDraft = async (projectId:string,assetId:string) => {
     if(isGeneratingRef.current || activeTaskRef.current)throw new Error(t('请先处理当前待确认任务。'))
@@ -1021,7 +1024,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     ((!activeTask && !isGenerating) || isRunningHubProvider(legacyProvider)),
     (item) => appendHistory(item),
     { safeMode, legacyProvider: isRunningHubProvider(legacyProvider) ? legacyProvider : undefined })
-  const libraryAccess = { safeMode, ready: manualPrivacy.ready, marks: manualPrivacy.marks }
+  const libraryAccess = { safeMode, ready: manualPrivacy.ready, marks: manualPrivacy.marks, syncStored: manualPrivacy.syncStored }
   const customFaces = useCustomReferences('portrait', libraryAccess)
   const customCostumes = useCustomReferences('costume', libraryAccess)
   const fanCostumes = useFanCostumes()
@@ -1409,9 +1412,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         setWorkflowImage,
         clearRecipe,
         photoLocks, setPhotoLocks,
-        applyPhoto: (next,prompt) => applyDraft(current => {
+        applyPhoto: (next,prompt,manualHair) => applyDraft(current => {
           if(current.safeMode && (recipeHasRestrictedReference(next)||recipeIsPrivate(next,manualPrivacy.marks))) throw Error('请先检查素材的隐私设置')
-          return {recipe:next,prompt,options:{...editorOptions(current.apiConfig,true),styleCardNote:undefined}}
+          return {recipe:next,prompt,options:{...editorOptions(current.apiConfig,true),...(manualHair?{hair:undefined}:{}),styleCardNote:undefined}}
         }),
         randomizeRecipe,
         randomizeSlot,

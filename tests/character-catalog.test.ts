@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { settingIssue, settingRecipe, settingPrompt, verifyCharacterIndex, restrictedCharacter, settingImage, type CharacterRow } from '../src/lib/characterCatalog'
+import { cachedSettingIds, CHAR_ROOT, settingIssue, settingRecipe, settingPrompt, verifyCharacterIndex, restrictedCharacter, settingImage, type CharacterRow } from '../src/lib/characterCatalog'
 import { requestReferencePlan } from '../src/lib/requestReferences'
 import { recipeHasRestrictedReference } from '../src/lib/generationPrivacy'
 import type { RecipeState, PortraitItem } from '../src/types/gallery'
@@ -105,4 +105,38 @@ test('failed preview is recoverable with a single-card retry; offline reads neve
   assert.equal(blob?.type,'image/webp')
   assert.equal(blob?.size,12)
   assert.deepEqual(calls,['default','no-store','no-store'])
+})
+
+test('offline badges count complete pinned originals only, not thumbnails, mismatched lengths or HTML fallbacks',async t=>{
+  const old=Object.getOwnPropertyDescriptor(globalThis,'caches')
+  const net=globalThis.fetch
+  let requests=0
+  t.after(()=>{
+    globalThis.fetch=net
+    if(old)Object.defineProperty(globalThis,'caches',old)
+    else Reflect.deleteProperty(globalThis,'caches')
+  })
+  globalThis.fetch=async()=>{requests++;throw Error('no network in this test')}
+  const blob='RIFF1234WEBPpayload'
+  const rows=[1,2,3,4,5].map(n=>({id:'char_00'+n,原图:'img/character/char_00'+n+'.webp',
+    缩略图:'thumbs/character/char_00'+n+'.webp',字节数:blob.length} as CharacterRow))
+  const map=new Map([
+    [CHAR_ROOT+rows[0].原图,blob],[CHAR_ROOT+rows[1].缩略图,blob],
+    [CHAR_ROOT+rows[2].原图,blob+'long'],[CHAR_ROOT+rows[3].原图,'<HTML>'.padEnd(blob.length)],
+    ['https://invalid.example/'+rows[4].原图,blob],
+  ])
+  const calls:string[]=[]
+  const cache={
+    keys:async()=>[...map.keys()].map(url=>({url})),
+    match:async(url:string)=>{calls.push(url);return new Response(map.get(url))},
+    delete:async(url:string)=>map.delete(url),
+  }
+  Object.defineProperty(globalThis,'caches',{value:{open:async()=>cache},configurable:true})
+  const controller=new AbortController()
+  assert.deepEqual([...(await cachedSettingIds(rows,controller.signal))],['char_001'])
+  assert.equal(calls.length,3)
+  assert.equal(requests,0)
+  assert.equal(map.size,3)
+  controller.abort()
+  await assert.rejects(cachedSettingIds(rows,controller.signal),/aborted/)
 })

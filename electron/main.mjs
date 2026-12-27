@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, net, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell } from 'electron'
 import { createHash, randomBytes } from 'node:crypto'
 import { dirname, isAbsolute, join } from 'node:path'
 import { registerBatchOutput } from './batch-output.mjs'
@@ -122,7 +122,7 @@ async function openWorkbench() {
     return { version: app.getVersion(), executable: portable && isAbsolute(portable) ? portable : process.execPath,
       profile: app.getPath('userData'), galleryPath, galleryMode }
   })
-  registerBatchOutput({ipcMain,dialog,shell,window,profile:app.getPath('userData'),isLocal})
+  registerBatchOutput({ipcMain,dialog,shell,nativeImage,window,profile:app.getPath('userData'),isLocal})
   let storageDialog = false
   function storage(channel, operation, allowSetup = false) {
     ipcMain.handle('gallery-storage:' + channel, async event => {

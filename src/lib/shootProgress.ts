@@ -20,7 +20,7 @@ export function shootSignature(config:ApiConfig,opts:PhotoSettings,custom:string
     channel:sign(p,model,p==='seedance'?config.seedanceParams[model]:null,config.sendStitchedSheet),
     styling:sign(config.stylePreset,config.styleCardNote,config.hair,opts.art,opts.rebuild,opts.rebuild?null:custom),
     copies:opts.copies, serial:opts.serial,
-    rows:rows.map(r=>sign(lineKey(r.recipe),r.note,r.seed??opts.seed,opts.groupSeed)),
+    rows:rows.map(r=>sign(lineKey(r.recipe),r.note,r.seed??opts.seed,opts.groupSeed,...(r.decision?[r.decision]:[]))),
   }
 }
 export function takenRounds(progress?:ShootProgress) {

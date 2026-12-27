@@ -32,9 +32,9 @@ try {
       }
       if(request.method()==='POST' && dest.endsWith('/v1/image/generations')){
         requests.push(request.postDataJSON())
-        return route.fulfill({json:{task_id:'test-color-chips'}})
+        return route.fulfill({json:{task_id:'test-color-chips-'+requests.length}})
       }
-      if(dest.endsWith('/test-color-chips'))return route.fulfill({json:{data:{status:'SUCCESS',result_url:resultURL}}})
+      if(dest.includes('/test-color-chips-'))return route.fulfill({json:{data:{status:'SUCCESS',result_url:resultURL}}})
       errors.push('unexpected proxy request')
       return route.abort()
     }
@@ -46,7 +46,7 @@ try {
     const canvas=document.createElement('canvas')
     canvas.width=canvas.height=144
     const ctx=canvas.getContext('2d')!
-    const data=['#195290','#30966c','#925408','#af1819','#667788'].map(color=>{
+    const data=['#195290','#30966c','#925408','#af1819','#667788','#224466','#482244','#30531c','#5f6639'].map(color=>{
       ctx.fillStyle=color
       ctx.fillRect(0,0,144,144)
       return canvas.toDataURL()
@@ -108,9 +108,50 @@ try {
     assert.equal(matches,null,place+' '+JSON.stringify(matches?.slice(0,8)))
   }
   assert.ok(!saved.includes(pngs[3])&&!saved.includes(pngs[4]))
+  // Add four synthetic upload records without touching the original three references.
+  await page.evaluate(async(urls:string[])=>{
+    const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+      const open=indexedDB.open('pose_atlas_studio_db',1)
+      open.onsuccess=()=>resolve(open.result)
+      open.onerror=()=>reject(open.error)
+    })
+    const tx=db.transaction('kv_store','readwrite')
+    tx.objectStore('kv_store').put(urls.map((url,i)=>({
+      id:'sample-'+i,姿势名称:'SAMPLE_'+i,体系:'上传',分类:'上传',姿势编号:'',角度:'',source:'upload',
+      宽:144,高:144,原图:url,缩略图:url,检索:'SAMPLE_'+i,
+    })),'pose_atlas_custom_poses_v1')
+    await new Promise<void>((resolve,reject)=>{tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error)})
+    db.close()
+  },pngs.slice(5))
+  await page.reload()
+  await button('设定卡连拍').first().click()
+  const director=page.getByRole('dialog',{name:'写真导演',exact:true})
+  await director.getByLabel('姿势换样方式').selectOption('custom')
+  await director.getByRole('button',{name:'姿势候选范围',exact:true}).click()
+  const picker=page.getByRole('dialog',{name:'姿势候选范围',exact:true})
+  const order=[2,0,3,1]
+  for(const i of order)await picker.getByTitle('SAMPLE_'+i,{exact:true}).click()
+  await button('完成选择').click()
+  await director.getByLabel('顺序执行').check()
+  await button('预览计划').click()
+  await director.locator('article').nth(3).waitFor()
+  assert.equal(await director.locator('article').count(),4)
+  assert.equal(requests.length,1)
+  await button('提交所选').click()
+  await button('确认提交').click()
+  await director.waitFor({state:'hidden'})
+  await page.getByText('已完成 4/4',{exact:true}).waitFor({timeout:18000})
+  assert.equal(requests.length,5)
+  requests.slice(1).forEach((request,i)=>{
+    assert.deepEqual(request.images,[0,5+order[i]].map(index=>'https://media.seedance.nz/ref-'+index+'.png'))
+    assert.match(request.prompt,/图1.*设定卡/)
+    assert.match(request.prompt,/图2.*动作/)
+    assert.doesNotMatch(request.prompt,/BEFORE_MIX|OLD_FACE|OLD_CLOTH|图3|图4/)
+  })
+  console.log('PASS: 4 ordered sheet shots used exactly [sheet,pose] in the selected order 2,0,3,1; no extra references.')
   await button('返回自由组合').click()
   await page.getByText('OLD_CLOTH',{exact:true}).first().waitFor()
   assert.equal(await page.locator('textarea').first().inputValue(),'BEFORE_MIX 图3和图4')
   assert.deepEqual(errors,[])
-  console.log('PASS sheet + pose, only 2 ordered raster uploads and 1 mocked request. No old face, outfit or handwritten text in request/history. Original mix restored. External requests: 0.')
+  console.log('PASS sheet + pose, only 2 ordered raster uploads per mock task. No old face, outfit or handwritten text in request/history. Original mix restored. External requests: 0.')
 } finally { await browser.close() }

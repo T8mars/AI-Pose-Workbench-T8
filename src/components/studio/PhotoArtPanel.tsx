@@ -162,7 +162,7 @@ export function PhotoArtPanel({ value, onChange, defaultOpen = false }: Props) {
         </label>
       </div>
       {groups.map(group => <Section key={group.title} icon={group.icon} title={group.title} info={summary(group.fields)}>
-        {group.fields.map(key => <ArtField key={key} field={key} value={value} onChange={update} />)}
+        {group.fields.filter(key=>!value.grid||key!=='framing'&&key!=='light').map(key => <ArtField key={key} field={key} value={value} onChange={update} />)}
         {group.fields.includes('style') && <p className={hint}>指定画风后替代工作台的画风预设，保留风格卡补充文字。</p>}
       </Section>)}
       <Section title="人物与动作约束" icon={ScanFace} info={guardKeys.filter(key => value.guards[key]).length + ' / ' + guardKeys.length}>

@@ -1,6 +1,8 @@
 import { isNsfwCostume, isNsfwPose } from '@/api/gallery'
 import type { RecipeState, PortraitItem, CostumeItem, PoseItem } from '@/types/gallery'
-import { photoSlots, itemKey, photoTitle, pickPoses, type PhotoItem, type PhotoSlot, type PhotoPools, type Locks } from './photoPlan'
+import { getLang, type Lang } from '@/i18n'
+import { galleryMatcher } from './gallerySearch'
+import { photoSlots, itemKey, pickPoses, type PhotoItem, type PhotoSlot, type PhotoPools, type Locks } from './photoPlan'
 import { assetIsPrivate, type PrivacyMarks } from './manualPrivacy'
 import { shortcutKey, type ReferenceShortcuts } from './referenceShortcuts'
 import { selectCostumeView } from './costumeSources'
@@ -23,7 +25,6 @@ export function refId(x:PhotoItem){
 export function category(x:PhotoItem){
   return '标题' in x ? x.发长||x.分区 : '体系' in x ? x.体系+' / '+x.分类 : x.分类
 }
-export const searchText=(x:PhotoItem)=>[x.id,photoTitle(x),category(x),x.检索,'服装名称' in x?x.关键词:''].join(' ').toLowerCase()
 export function accessible(x:PhotoItem,safe:boolean,marks:PrivacyMarks){
   if(assetIsPrivate(x,marks))return false
   return !safe || !('体系' in x ? isNsfwPose(x) : '服装名称' in x && (x.source==='fan'||isNsfwCostume(x)))
@@ -45,7 +46,7 @@ function similar(x:PhotoItem,current:PhotoItem|null){
   return true
 }
 /** Used by both the modal's uncommitted draft and the submitted plan. */
-export function slotCandidates(list:PhotoItem[],base:PhotoItem|null,spec:Selection,stars:ReferenceShortcuts[PhotoSlot]){
+export function slotCandidates(list:PhotoItem[],base:PhotoItem|null,spec:Selection,stars:ReferenceShortcuts[PhotoSlot],lang:Lang=getLang()){
   if(spec.scope==='chosen'){
     const map=new Map(list.map(x=>[refId(x),x]))
     const selected=[...new Set(spec.chosen)]
@@ -54,25 +55,25 @@ export function slotCandidates(list:PhotoItem[],base:PhotoItem|null,spec:Selecti
   }
   const seen=new Set<string>()
   const favorite=new Set(stars.starred.map(shortcutKey))
-  const keywords=spec.keyword.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  const matches=galleryMatcher(spec.keyword,lang)
   const choices:PhotoItem[]=[]
   for(const x of list){
     if(spec.scope==='starred'?!favorite.has(refId(x)):spec.scope==='similar'?!similar(x,base):
       spec.scope==='custom'?x.source!=='upload':x.source==='upload'||x.source==='fan')continue
     if(spec.categories.length && !spec.categories.includes(category(x)))continue
-    if(keywords.length && !keywords.every(word=>searchText(x).includes(word)))continue
+    if(!matches(x))continue
     const id=refId(x)
     if(!seen.has(id)){seen.add(id);choices.push(x)}
   }
   return {choices,missing:false}
 }
-export function buildPools(base:RecipeState,filtered:Catalog,filters:Filters,locks:Locks,stars:ReferenceShortcuts){
+export function buildPools(base:RecipeState,filtered:Catalog,filters:Filters,locks:Locks,stars:ReferenceShortcuts,lang:Lang=getLang()){
   const output: PhotoPools={portrait:[],costume:[],pose:[]}
   const missing:PhotoSlot[]=[]
   for(const key of photoSlots){
     const slot:(PhotoItem|null)[]=output[key]
     if(locks[key]){slot.push(base[key]);continue}
-    const candidates=slotCandidates(filtered[key],base[key],filters[key],stars[key])
+    const candidates=slotCandidates(filtered[key],base[key],filters[key],stars[key],lang)
     if(candidates.missing)missing.push(key)
     for(const item of candidates.choices)slot.push(item)
   }
@@ -89,8 +90,9 @@ export function indexPools(pools:PhotoPools){
   }
   return index
 }
-export function staleInput(row:RecipeState,base:RecipeState,locks:Locks,index:ReturnType<typeof indexPools>,allowFirst:boolean){
+export function staleInput(row:RecipeState,base:RecipeState,locks:Locks,index:ReturnType<typeof indexPools>,allowFirst:boolean,missing?:PhotoSlot[]){
   return photoSlots.some(k=>{
+    if(missing?.includes(k)&&!locks[k]&&!allowFirst)return false
     const entry=row[k]
     if(locks[k]||allowFirst)return itemKey(entry)!==itemKey(base[k])||entry?.原图!==base[k]?.原图
     const key=itemKey(entry), candidates=index.get(k)

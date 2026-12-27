@@ -1,17 +1,18 @@
 import type { RecipeState } from '@/types/gallery'
+import { validDecision, type Decision } from './directionWarnings'
 import { localIdentity } from './localIdentity'
-import { combinationKey, materialKey, seedValid, seedHint, assignPhoto, composePlan, planLimit, itemKey, lineKey, photoSlots, type Locks, type PhotoPools, type PhotoRow, type Strategy } from './photoPlan'
+import { randomGenerator,actionKey,combinationKey, materialKey, seedValid, seedHint, assignPhoto, composePlan, planLimit, itemKey, lineKey, photoSlots, type Locks, type PhotoPools, type PhotoRow, type PhotoSlot, type Strategy } from './photoPlan'
 import type { Filters, Lens } from './photoPools'
-import { normalizeArt, type PhotoArt } from './photoArt'
+import { normalizeArt, trialIssue, type PhotoArt } from './photoArt'
 import { idbRead, idbUpdate } from './idbStorage'
 
 export type PhotoSettings={
-  filters:Filters; lens:Lens; art:PhotoArt; rounds:number; copies:number; seed:number; mode:Strategy
+  uniqueActions?:boolean; filters:Filters; lens:Lens; art:PhotoArt; rounds:number; copies:number; seed:number; mode:Strategy
   start:'current'|'pool'|'new'; serial:boolean; repeat:boolean; rebuild?:boolean; groupSeed?:number; requirePortrait?:boolean
 }
 export type Series={
   id:string; planId?:string; name:string; date:number; base:string; settings:PhotoSettings; locks:Locks
-  rows:{seed?:number; keys:string[]; pinned:boolean; note:string; selected:boolean; queued:boolean}[]
+  rows:{decision?:Decision;seed?:number; keys:string[]; pinned:boolean; note:string; selected:boolean; queued:boolean}[]
 }
 const storage='t8_photo_series_1'
 export function baseKey(base:RecipeState){
@@ -33,16 +34,67 @@ export function baseKey(base:RecipeState){
   }
   return JSON.stringify(parts)
 }
+/** One camera per action is opt-in. Sample only after search, visibility,
+ * camera and scope filters. Exact cards still store and restore the view ID. */
+export function actionPool(base:RecipeState,pools:PhotoPools,opts:PhotoSettings){
+  if(!opts.uniqueActions)return {pools,conflict:false}
+  const groups=new Map<string,PhotoPools['pose']>()
+  const manual=opts.filters.pose.scope==='chosen'
+  const exclude=opts.start==='pool'?null:actionKey(base.pose)
+  let conflict=false
+  for(const entry of pools.pose){
+    if(!entry)continue
+    const id=actionKey(entry)
+    if(id===exclude){if(manual)conflict=true;continue}
+    const views=groups.get(id)
+    if(views){if(manual)conflict=true;views.push(entry)}
+    else groups.set(id,[entry])
+  }
+  const rng=randomGenerator(opts.seed^0x781adc1)
+  const pose=Array.from(groups.values(),views=>views[Math.floor(rng()*views.length)])
+  return {pools:{...pools,pose},conflict}
+}
+
+export function seriesLimit(base:RecipeState,pools:PhotoPools,opts:PhotoSettings,locks:Locks){
+  const projected=actionPool(base,pools,opts)
+  const limit=planLimit(base,projected.pools,opts.mode,opts.start,locks)
+  return opts.uniqueActions?Math.min(limit,projected.pools.pose.length+Number(opts.start==='current')):limit
+}
+
 export function buildSeries(base:RecipeState,pools:PhotoPools,opts:PhotoSettings,locks:Locks):PhotoRow[]{
   const {rounds,mode,seed,start}=opts
+  if(opts.art?.grid){
+    const issue=trialIssue(opts.art)
+    if(issue)throw Error(issue)
+    if(rounds!==4||!opts.repeat||!photoSlots.every(k=>locks[k]))throw Error('四格试拍需要固定当前参考，预览 4 轮。')
+  }
+  if(base.portrait?.settingCard&&(!locks.portrait||!locks.costume||base.costume||base.extraImages?.length||base.editBranch||base.characterAngles||Object.keys(base.workflowImages??{}).length)){
+    throw Error('角色设定仅允许固定设定卡、切换姿势。')
+  }
   if(!seedValid(seed))throw Error(seedHint)
   if(!Number.isInteger(rounds)||rounds<1||rounds>100)throw Error('轮数需为 1–100 的整数')
   if(start==='current' && photoSlots.some(k=>!locks[k]&&!base[k]))throw Error('当前配方缺少要换样的参考，请改为“从候选开始”')
+  if(opts.uniqueActions){
+    if(locks.pose||opts.repeat)throw Error('请先解锁姿势，再使用动作去重。')
+    if(actionPool(base,pools,opts).conflict)throw Error('指定清单中有重复动作或与首轮重复。请调整清单或关闭动作去重。')
+  }
   if(!opts.repeat){
-    const cap=planLimit(base,pools,mode,start,locks)
+    const cap=seriesLimit(base,pools,opts,locks)
     if(rounds>cap)throw Error((mode==='distinct'?'单项不重复：':'')+'当前条件最多可排 '+cap+' 轮，请减少轮数、扩大范围或调整去重方式。')
   }
+  if(opts.uniqueActions)pools=actionPool(base,pools,opts).pools
   const recipes=opts.repeat?Array.from({length:rounds},()=>({...base})):composePlan(base,pools,rounds,seed,mode,start==='current',start==='new')
+  // Tuple shuffling can otherwise revisit a pose with another outfit.
+  if(opts.uniqueActions&&mode==='shuffle'){
+    const draws=[...pools.pose],rng=randomGenerator(seed^0xa134ce0)
+    for(let i=Number(start==='current');i<recipes.length;i++){
+      const j=Math.floor(rng()*draws.length)
+      recipes[i]=assignPhoto(recipes[i],'pose',draws[j])
+      draws[j]=draws[draws.length-1]
+      draws.pop()
+    }
+  }
+  if(opts.uniqueActions&&new Set(recipes.map(r=>actionKey(r.pose))).size!==rounds)throw Error('没有足够的不同动作，请调整候选范围。')
   return recipes.map((recipe,i)=>({recipe,note:'',queued:false,pinned:!opts.repeat && i===0 && start==='current',selected:true}))
 }
 const strings=(list:unknown)=>Array.isArray(list)&&list.every(value=>typeof value==='string')
@@ -55,15 +107,16 @@ export function validSeries(value:unknown):value is Series {
   if(!Number.isInteger(o.rounds)||o.rounds<1||o.rounds>100||![1,2,4,8].includes(o.copies)||
     (s.rows.length>0&&s.rows.length!==o.rounds)||!seedValid(o.seed)||o.groupSeed!==undefined&&!seedValid(o.groupSeed)||
     !['spread','distinct','ordered','shuffle'].includes(o.mode)||!['pool','new','current'].includes(o.start)||
-    typeof o.serial!=='boolean'||[o.requirePortrait,o.rebuild].some(v=>v!==undefined&&typeof v!=='boolean')||o.repeat!==photoSlots.every(k=>s.locks[k])||
-    !o.lens||!['正面','斜侧','侧面','俯视','仰视','*'].includes(o.lens.angle)||![o.lens.depth,o.lens.full,o.lens.real].every(v=>typeof v==='boolean'))return false
+    typeof o.serial!=='boolean'||[o.requirePortrait,o.rebuild,o.uniqueActions].some(v=>v!==undefined&&typeof v!=='boolean')||o.repeat!==photoSlots.every(k=>s.locks[k])||
+    o.uniqueActions&&s.locks.pose||!o.lens||!['正面','斜侧','侧面','俯视','仰视','*'].includes(o.lens.angle)||![o.lens.depth,o.lens.full,o.lens.real].every(v=>typeof v==='boolean'))return false
+  if(o.art?.grid&&(!o.repeat||o.rounds!==4||trialIssue(normalizeArt(o.art))))return false
   if(!photoSlots.every(k=>{
     const f=o.filters?.[k]
     return typeof s.locks[k]==='boolean'&&f&&['chosen','starred','similar','library','custom'].includes(f.scope)&&
       typeof f.keyword==='string'&&strings(f.chosen)&&strings(f.categories)
   }))return false
   return s.rows.every(r=>r&&strings(r.keys)&&r.keys.length===3&&typeof r.note==='string'&&r.note.length<=640&&
-    (r.seed===undefined||seedValid(r.seed))&&[r.selected,r.queued,r.pinned].every(v=>typeof v==='boolean'))
+    validDecision(r.decision)&&(r.seed===undefined||seedValid(r.seed))&&[r.selected,r.queued,r.pinned].every(v=>typeof v==='boolean'))
 }
 export function visibleSeries(raw:unknown){
   if(!Array.isArray(raw))return []
@@ -88,7 +141,7 @@ export async function saveSeries(name:string,base:RecipeState,settings:PhotoSett
   if(!name.trim())throw Error('请填写系列名称')
   const entry:Series={...(rows.length&&planId?{planId}:{}),name:name.trim().slice(0,48),id:crypto.randomUUID(),date:Date.now(),base:baseKey(base),locks,
     settings:{...settings,art:normalizeArt(settings.art)},
-    rows:rows.map(r=>({seed:r.seed,keys:photoSlots.map(k=>itemKey(r.recipe[k])),pinned:r.pinned,note:r.note,selected:r.selected,queued:r.queued}))}
+    rows:rows.map(r=>({...(r.decision?{decision:r.decision}:{}),seed:r.seed,keys:rowKeys(r),pinned:r.pinned,note:r.note,selected:r.selected,queued:r.queued}))}
   if(/(?:https?:\/\/|data:image|sk-[a-z0-9_-]{14,}|(?:token|api[_-]?key|password)\s*[:=])/i.test(JSON.stringify(entry)))throw Error('系列卡不保存地址、图片数据或凭据，请检查文本')
   if(!validSeries(entry))throw Error("轮数或计划不完整，请检查参数后重新预览。")
   return idbUpdate<Series[]>(storage,list=>{
@@ -104,30 +157,45 @@ export function withoutSeries(list:Series[]|undefined,target:Series){
 export async function removeSeries(target:Series){
   return idbUpdate<Series[]>(storage,list=>withoutSeries(list,target)).then(visibleSeries)
 }
-export function resolveSeries(s:Series,base:RecipeState,pools:PhotoPools){
+export function rowKeys(row:PhotoRow){
+  return photoSlots.map((k,i)=>row.missing?.includes(k)&&row.originalKeys?row.originalKeys[i]:itemKey(row.recipe[k]))
+}
+
+export function resolveSeries(s:Series,base:RecipeState,pools:PhotoPools,options:{allowGaps?:boolean}={}):PhotoRow[]{
   if(!validSeries(s))throw Error("系列卡损坏，未载入。")
   if(s.base!==baseKey(base))throw Error('参考已更改。请先恢复对应的合成台草稿，或只载入本系列的设置。')
   const maps=photoSlots.map(k=>new Map(pools[k].map(x=>[itemKey(x),x])))
   const pairs=new Set<string>(),used=photoSlots.map(()=>new Set<string>())
-  const {repeat,start,mode}=s.settings
+  const {repeat,start,mode,uniqueActions}=s.settings
+  const actions=new Set<string>()
+  if(uniqueActions&&start==='new')actions.add(actionKey(base.pose))
   if(start==='new')pairs.add(combinationKey(base))
   return s.rows.map((r,index)=>{
     const first=!repeat&&start==='current'&&index===0
+    const missing:PhotoSlot[]=[]
     let recipe=base
     for(const [i,k] of photoSlots.entries()){
       const fixed=s.locks[k]||repeat||first
       const ref=fixed?(r.keys[i]===itemKey(base[k])?base[k]:undefined):maps[i].get(r.keys[i])
-      if(ref===undefined||(!s.locks[k]&&!ref))throw Error('参考已删除、不可见或不在当前范围；请重新规划')
+      if(ref===undefined||(!s.locks[k]&&!ref)){
+        if(fixed||!options.allowGaps)throw Error('参考已删除、不可见或不在当前范围；请重新规划')
+        missing.push(k)
+        recipe=assignPhoto(recipe,k,null)
+        continue
+      }
       recipe=assignPhoto(recipe,k,ref)
     }
     if(!repeat){
       const pair=combinationKey(recipe)
-      if(pairs.has(pair)||mode==='distinct'&&photoSlots.some((k,i)=>!s.locks[k]&&used[i].has(materialKey(recipe[k])))){
+      const poseKey=recipe.pose? actionKey(recipe.pose):null
+      if((!missing.length&&pairs.has(pair))||uniqueActions&&poseKey&&actions.has(poseKey)||
+        mode==='distinct'&&photoSlots.some((k,i)=>!s.locks[k]&&!missing.includes(k)&&used[i].has(materialKey(recipe[k])))){
         throw Error('旧计划包含重复或已排除的搭配，请仅使用设置并重新预览。')
       }
-      pairs.add(pair)
-      if(mode==='distinct')photoSlots.forEach((k,i)=>used[i].add(materialKey(recipe[k])))
+      if(!missing.length)pairs.add(pair)
+      if(uniqueActions&&poseKey)actions.add(poseKey)
+      if(mode==='distinct')photoSlots.forEach((k,i)=>{if(!missing.includes(k))used[i].add(materialKey(recipe[k]))})
     }
-    return {recipe,seed:r.seed,pinned:r.pinned||first,selected:r.selected&&!r.queued,note:r.note,queued:r.queued}
+    return {recipe,...(r.decision?{decision:r.decision}:{}),...(missing.length?{missing,originalKeys:r.keys}:{}),seed:r.seed,pinned:r.pinned||first,selected:!missing.length&&r.selected&&!r.queued,note:r.note,queued:r.queued}
   })
 }

@@ -8,7 +8,11 @@ export interface BatchFolder { token:string; folder:string }
 export type DiskState = 'saved'|'missing'|'full'|'conflict'|'excluded'|'unavailable'
 type OutputKey={token:string;batchId:string}
 type Reply<T> = Partial<T> & {error?:string}
+export type OutputIdentity={id:string; round:number; copy:number}
+export type OutputProof=OutputIdentity & {size:number; sha:string; ext:string}
 export interface BatchOutput {
+  catalog?:(args:OutputKey & {items:OutputIdentity[]})=>Promise<Reply<{verified:OutputProof[]}>>
+  picture?:(args:OutputKey & OutputProof & {preview:boolean})=>Promise<Reply<{data:Uint8Array;sha:string}>>
   choose:(args:{batchId:string;items:{id:string;round:number;copy:number}[]})=>Promise<Reply<BatchFolder & {cancelled:boolean}>>
   stage:(args:OutputKey & {id:string;data:Uint8Array})=>Promise<Reply<{handle:string}>>
   publish:(handle:string)=>Promise<Reply<{saved:boolean}>>

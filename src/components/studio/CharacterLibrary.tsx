@@ -6,7 +6,8 @@ import { Dialog, DialogTitle, DialogDescription, DialogContent, DialogTrigger } 
 import { t, useLang } from '@/i18n'
 import { toast } from '@/lib/notifications'
 import { assetIsPrivate } from '@/lib/manualPrivacy'
-import { asSettingPortrait, CHAR_HOME, clearSettingCache, loadSettingIndex, restrictedCharacter, settingId, settingImage, type CharacterRow } from '@/lib/characterCatalog'
+import { asSettingPortrait, cachedSettingIds, CHAR_HOME, clearSettingCache, loadSettingIndex, restrictedCharacter, settingId, settingImage, type CharacterRow } from '@/lib/characterCatalog'
+import { surveyText as tr } from '@/lib/photoSurveyLabels'
 import { searchTerms } from '@/lib/gallerySearch'
 import { useStudio } from '@/store/studioStore'
 
@@ -57,6 +58,8 @@ export function CharacterLibrary({done}:{done:()=>void}) {
   const [data,setData]=useState<CharacterRow[]>([])
   const [online,setOnline]=useState(false)
   const [query,setQuery]=useState('')
+  const [cached,setCached]=useState(new Set<string>())
+  const [onlyCached,setOnlyCached]=useState(false)
   const [category,setCategory]=useState('')
   const [style,setStyle]=useState('')
   const [page,setPage]=useState(0)
@@ -76,10 +79,22 @@ export function CharacterLibrary({done}:{done:()=>void}) {
   },[])
   const visible=useMemo(()=>privacyReady ? data.filter(row=>!safeMode ||
     (!restrictedCharacter(row) && !assetIsPrivate({id:settingId(row)},privacyMarks))) : [],[data,privacyReady,safeMode,privacyMarks])
+  useEffect(()=>{
+    if (preview) return
+    const ctrl = new AbortController()
+    const refresh = () => {
+      void cachedSettingIds(visible,ctrl.signal).then(ids=>{
+        if(!ctrl.signal.aborted)setCached(ids)
+      }).catch(()=>{if(!ctrl.signal.aborted)setCached(new Set())})
+    }
+    refresh()
+    window.addEventListener('focus',refresh)
+    return ()=>{ ctrl.abort(); window.removeEventListener('focus',refresh) }
+  },[visible,preview])
   const categories=[...new Set(visible.map(r=>r.分类))]
   const filter=categories.includes(category)?category:''
   const terms=searchTerms(query,lang)
-  const results=visible.filter(r=>(!filter||r.分类===filter)&&(!style||style===r.画风)&&
+  const results=visible.filter(r=>(!onlyCached||cached.has(r.id))&&(!filter||r.分类===filter)&&(!style||style===r.画风)&&
     terms.every(word=>r.检索.normalize('NFKC').toLocaleLowerCase(lang).includes(word)))
   const lastPage=Math.max(0,Math.ceil(results.length/PAGE)-1)
   const at=Math.min(page,lastPage)
@@ -127,7 +142,7 @@ export function CharacterLibrary({done}:{done:()=>void}) {
         {safeMode&&<Button size="sm" variant="outline" onClick={()=>requestUnlockNsfw()}>{t('完整图库 · 18+')}</Button>}
         {!!data.length&&<Button size="sm" disabled={busy} variant="ghost" onClick={()=>{
           if(!window.confirm(t('清除角色清单和缓存图片？不会删除当前配方或历史。')))return
-          void run(async()=>{setOnline(false);setData([]);setPreview(undefined);await clearSettingCache()})
+          void run(async()=>{setOnline(false);setData([]);setPreview(undefined);setCached(new Set());setOnlyCached(false);await clearSettingCache()})
         }}>{t('清除卡库缓存')}</Button>}
       </div>
       <p className="mt-2 text-xs text-muted-foreground"><a href={CHAR_HOME} className="underline" target="_blank" rel="noreferrer">Anhao / GitHub</a> · {t('单独加载，不改原图库。联网后按需读取并缓存浏览的图片，不发送你的素材或密钥。仅供授权范围内使用。')}</p>
@@ -137,6 +152,10 @@ export function CharacterLibrary({done}:{done:()=>void}) {
     {busy&&<p role="status" className="text-sm">{t('读取中…')}</p>}
     {!!data.length&&<>
       <div className="flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-1 text-xs">
+          <input type="checkbox" checked={onlyCached} onChange={e=>{setOnlyCached(e.target.checked);setPage(0)}}/>
+          {tr('仅原图已缓存','Cached originals only','เฉพาะต้นฉบับที่แคชไว้')}
+        </label>
         <Input className="min-w-36 flex-1" placeholder={t('搜索角色、编号、发型或穿搭')} value={query} onChange={e=>{setQuery(e.target.value);setPage(0)}}/>
         <select aria-label={t('画风')} className="h-9 rounded-md border bg-background px-2 text-sm" value={style} onChange={e=>{setStyle(e.target.value);setPage(0)}}>
           <option value="">{t('全部画风')}</option>{['写实','二次元'].map(s=><option key={s} value={s}>{t(s)}</option>)}
@@ -152,9 +171,11 @@ export function CharacterLibrary({done}:{done:()=>void}) {
         <Button size="sm" variant="outline" disabled={at>=lastPage} onClick={()=>setPage(at+1)}>{t('下一页')}</Button>
       </div>
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-4">
-        {shown.map(row=><button key={row.id+online} type="button" onClick={()=>setPreview(row)}
+        {shown.map(row=><button key={row.id+online+onlyCached} type="button" onClick={()=>setPreview(row)}
           className="min-w-0 rounded-xl border p-2 text-left hover:border-primary focus-visible:ring-2">
-          <SheetImage row={row} online={online}/>
+          <SheetImage row={row} online={online&&!onlyCached}/>
+          {cached.has(row.id)&&<div className="mt-1 inline-block rounded bg-emerald-500/10 px-1.5 py-0.5 text-xs text-emerald-800 dark:text-emerald-300">
+            {tr('原图已缓存','Original cached','แคชต้นฉบับแล้ว')}</div>}
           <div className="mt-2 truncate text-sm font-medium">{row.姓名} · {row.标题}</div>
           <div className="truncate text-xs text-muted-foreground">{row.id} · {row.画风} · {row.分类}</div>
         </button>)}
@@ -164,7 +185,7 @@ export function CharacterLibrary({done}:{done:()=>void}) {
       {active&&<DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl">
         <DialogTitle>{active.姓名} · {active.标题}</DialogTitle>
         <DialogDescription>{active.id} · {active.发型} · {active.穿搭摘要}</DialogDescription>
-        <SheetImage key={active.id+online} row={active} online={online} full>
+        <SheetImage key={active.id+online} row={active} online={online&&!onlyCached} full>
           {blob=><>
             {message}
             <div className="flex flex-wrap gap-2">

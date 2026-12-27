@@ -1,17 +1,18 @@
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent, type Ref } from 'react'
 import { t } from '@/i18n'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
-import { cropToView, FIT, surveyBox, surveyFrame, surveyPan, surveyZoom, type Rect, type SurveyView } from '@/lib/photoSurvey'
+import { cropToView, FIT, surveyBox, surveyFrame, surveyPan, surveyZoom, type Rect, type SurveyView, type RepairPoint } from '@/lib/photoSurvey'
 import { surveyText as label } from '@/lib/photoSurveyLabels'
 
 type Gesture = { x: number; y: number; id: number; frame: Rect; view: SurveyView; box: boolean; moved: boolean }
 type Props = {
   imageUrl: string; alt: string; box?: Rect; drawing: boolean; view: SurveyView
-  zoomToMark?: Ref<() => void>
+  zoomToMark?: Ref<(rect?: Rect) => void>
+  points?: readonly RepairPoint[]; activePoint?: number
   activate: () => void; onView: (view: SurveyView) => void; onBox: (box: Rect) => void
 }
 
-export function PhotoSurveyViewport({ imageUrl, alt, box, drawing, view, zoomToMark, activate, onView, onBox }: Props) {
+export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, drawing, view, zoomToMark, activate, onView, onBox }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
   const [size, setSize] = useState({ width: 1, height: 1 })
@@ -21,8 +22,8 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, drawing, view, zoomToM
   const local = useMemo(() => editableRasterHref(imageUrl), [imageUrl])
   const frame = surveyFrame(view, size, aspect)
   const outline = drawing ? preview ?? box : box
-  useImperativeHandle(zoomToMark, () => () => {
-    if (box) onView(cropToView(box, size, aspect))
+  useImperativeHandle(zoomToMark, () => (rect = box) => {
+    if (rect) onView(cropToView(rect, size, aspect))
   }, [box, onView, size, aspect])
   useEffect(() => {
     if (drag.current?.box !== drawing) {
@@ -103,9 +104,17 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, drawing, view, zoomToM
       <img alt={alt} src={imageUrl} draggable={false} className="size-full object-contain"
         onLoad={e => setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
         onError={() => setFailed(true)} />
+      {points?.map((point, i) => i !== activePoint && <div key={i} data-repair-point={i+1}
+        className={'absolute border-2 border-dashed text-[10px] ' + (point.done ? 'border-emerald-400' : 'border-white')}
+        style={{ left: point.box.x * frame.width, top: point.box.y * frame.height,
+          width: point.box.width * frame.width, height: point.box.height * frame.height }}>
+        <span className="bg-black/75 px-1 text-white">{i+1}{point.done ? ' ✓' : ''}</span>
+      </div>)}
       {outline && <div data-survey-box="" className="absolute border-2 border-amber-300 ring-1 ring-black/50"
         style={{ left: outline.x * frame.width, top: outline.y * frame.height,
-          width: outline.width * frame.width, height: outline.height * frame.height }} />}
+          width: outline.width * frame.width, height: outline.height * frame.height }}>
+        {!preview && activePoint !== undefined && <span className="bg-amber-300 px-1 text-[10px] text-black">{activePoint+1}</span>}
+      </div>}
     </div>}
   </div>
 }

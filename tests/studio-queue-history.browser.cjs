@@ -56,6 +56,7 @@ async function main() {
     await page.goto(base + '/portraits')
     await page.getByRole('button', { name: '上传脸谱' }).waitFor()
     await page.locator('input[type=file][multiple]').setInputFiles(file('Queue Face.png'))
+    await page.getByRole('button', { name: '确认导入 (1)' }).click()
     await page.getByAltText('Queue Face', { exact: true }).waitFor()
     await page.getByRole('button', { name: '加入配方', exact: true }).click()
     await page.locator('a[href="/studio"]').first().click()

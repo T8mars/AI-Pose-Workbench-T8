@@ -26,7 +26,7 @@ export interface PhotoBatchPlan {
   maxNew?: number
   shoot?: SeriesRequest
   saveToFolder?: boolean
-  rows: Array<{ exposure?: Exposure; recipe: RecipeState; prompt: string; label: string; hair?: GenerationSnapshot['settings']['hair'] }>
+  rows: Array<{ exposure?: Exposure; recipe: RecipeState; prompt: string; label: string; hair?: GenerationSnapshot['settings']['hair']; manualHair?:boolean }>
   serial: boolean
   hold: boolean
   title: string
@@ -100,8 +100,9 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
   const poses = new Map<RecipeState['pose'], RecipeState['pose']>()
   const extras = new Map<RecipeState['extraImages'], RecipeState['extraImages']>()
   const items: BatchItem[] = []
+  let sharedSettings: GenerationSnapshot['settings'] | undefined
   let first: BatchItem['variant']
-  for (const { recipe, prompt, label, hair, exposure } of plan.rows) {
+  for (const { recipe, prompt, label, hair, manualHair, exposure } of plan.rows) {
     const { portrait, characterAngles, costume, pose, extraImages } = recipe
     const saved = await capture({
       ...recipe, workflowImages: {}, workflowImagesIdentity: undefined,
@@ -116,8 +117,10 @@ export async function createPhotoBatch(plan: PhotoBatchPlan,
     if (!costumes.has(costume)) costumes.set(costume, saved.recipe.costume)
     if (!poses.has(pose)) poses.set(pose, saved.recipe.pose)
     if (!extras.has(extraImages)) extras.set(extraImages, saved.recipe.extraImages)
+    // A first-row override must not become the default for every later exposure.
+    sharedSettings ??= saved.settings
     const snapshot: GenerationSnapshot = {
-      ...saved, settings: hair ? {...saved.settings,hair} : first?.snapshot.settings ?? saved.settings, models: first?.snapshot.models ?? saved.models,
+      ...saved, settings: manualHair || hair ? {...sharedSettings,hair:manualHair?undefined:hair} : sharedSettings, models: first?.snapshot.models ?? saved.models,
       recipe: { ...saved.recipe, portrait: portraits.get(portrait) ?? null, characterAngles: angles.get(characterAngles),
         costume: costumes.get(costume) ?? null,
         pose: poses.get(pose) ?? null, extraImages: extras.get(extraImages) },

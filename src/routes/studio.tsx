@@ -743,7 +743,7 @@ function StudioPage() {
           onDragLeave={() => setIsDragging(false)}
           onDrop={handleDropFiles}
         >
-          {!setting && !maskedEdit && <PhotoDirector disabled={batchControlsDisabled || !!activeTask} />}
+          {!maskedEdit && <PhotoDirector key={setting?'card:'+setting.id:'mix'} disabled={batchControlsDisabled || !!activeTask} />}
           {/* 1. 参考图组合 */}
           <Section
             title={t(setting?'1. 角色设定 + 姿势':'1. 参考图组合')}

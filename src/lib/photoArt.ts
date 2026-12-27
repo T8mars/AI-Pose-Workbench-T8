@@ -1,4 +1,6 @@
-import { replaceHairLayer } from './hairDesign'
+import { reviewDirections, type Decision, type DirectionReview } from './directionWarnings'
+import { settingPrompt } from './characterCatalog'
+import { activeHair, replaceHairLayer } from './hairDesign'
 import { buildStudioRecipePrompt } from '@/services/aiGenerator'
 import type { ApiConfig, RecipeState } from '@/types/gallery'
 import { characterAngleContract } from './characterAngles'
@@ -142,6 +144,7 @@ export const ART_MODES = { inherit: '跟随', fixed: '固定', random: '随机',
 export type ArtMode = keyof typeof ART_MODES
 type ArtChoice = { mode: ArtMode; values: string[] }
 export type PhotoArt = {
+  grid?: boolean
   choices: Record<ArtKey, ArtChoice>
   guards: Record<ArtGuard, boolean>
   series: boolean
@@ -181,6 +184,13 @@ export function normalizeArt(raw: unknown): PhotoArt {
   }
   for (const key of Object.keys(ART_GUARDS) as ArtGuard[]) {
     if (typeof saved.guards?.[key] === 'boolean') art.guards[key] = saved.guards[key]
+  }
+  if(saved.grid===true){
+    art.grid=true
+    for(const k of trialAxes){
+      const input=saved.choices?.[k]?.values,values=art.choices[k].values
+      if(Array.isArray(input)&&values.length===2&&input.length===2&&input[0]===values[1])values.reverse()
+    }
   }
   art.series = saved.series === true
   art.script = text(saved.script, 2000)
@@ -233,6 +243,39 @@ export function applyArtPreset(art: PhotoArt, id: string): PhotoArt {
   return { ...art, choices }
 }
 
+export const trialAxes=['framing','light'] as const
+export function trialArt(art:PhotoArt) {
+  const result={...art,grid:true,choices:{...art.choices}}
+  for(const key of trialAxes){
+    const pick=art.choices[key]
+    const values=pick.mode==='range'&&pick.values.length===2?pick.values:
+      key==='framing'?['全身','半身']:['窗光','硬闪']
+    result.choices[key]={mode:'range',values:[...values]}
+  }
+  return result
+}
+export function trialIssue(art:PhotoArt){
+  if(!art.grid)return
+  if(art.series)return '系列一致会固定灯光。请先关闭系列一致，或退出四格试拍。'
+  for(const key of trialAxes){
+    const {mode,values}=art.choices[key]
+    if(mode!=='range'||values.length!==2||values[0]===values[1]||
+       !values.every(v=>Object.hasOwn(ART_FIELDS[key].options,v))){
+      return '四格试拍需要两个不同的景别和两种不同的灯光。'
+    }
+  }
+  if(artSteps(art.script).length>1)return '四格试拍只比较景别与灯光，请将动作脚本减少到一拍。'
+}
+export function trialPair(art:PhotoArt,i:number){
+  return [art.choices.framing.values[Math.floor(i/2)%2],art.choices.light.values[i%2]]
+}
+
+export function carryTrial(base:PhotoArt,trial:PhotoArt,index:number){
+  if(!trial.grid||trialIssue(trial)||!Number.isInteger(index)||index<0||index>=4)throw Error('请重新预览四格试拍。')
+  const [frame,light]=trialPair(trial,index)
+  return setArtChoice(setArtChoice(base,'framing','fixed',[frame]),'light','fixed',[light])
+}
+
 const seriesKeys = new Set<ArtKey>(['scene', 'lens', 'aperture', 'light', 'style', 'color', 'prop'])
 
 // Shuffle independently by field, so editing the light cannot change the pose or the scene.
@@ -271,8 +314,11 @@ function resolveChoices(art: PhotoArt, seed: number, groupSeed: number, index: n
       warnings.push(ART_FIELDS[key].label + (mode === 'range' ? '范围为空，请至少选一项。' : '手写内容为空，本轮跟随原设置。'))
       continue
     }
-    const share = art.series && seriesKeys.has(key)
-    const label = draw(key, pool, share ? groupSeed : seed, share ? 0 : index).trim()
+    const grid = art.grid && !trialIssue(art)
+    const share = grid || art.series && seriesKeys.has(key)
+    const label = grid && (key==='framing'||key==='light')
+      ? trialPair(art,index)[key==='framing'?0:1]
+      : draw(key, pool, share ? groupSeed : seed, share ? 0 : index).trim()
     labels[key] = label
     values[key] = mode === 'custom' ? label : options[label]
   }
@@ -424,15 +470,33 @@ function previousDirections(source: string, values: Values, generated: Set<strin
 
 
 export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig, customPrompt: string | null,
-  index: number, total: number, seed: number, groupSeed = seed): { prompt: string; description: string; warnings: string[] } {
+  index: number, total: number, seed: number, groupSeed = seed, choice?:Decision): {
+    prompt:string; description:string; warnings:string[]; review?:DirectionReview; manualHair?:boolean
+  } {
   const warnings: string[] = []
   const { labels, values } = resolveChoices(art, seed, groupSeed, index, warnings)
   const steps = artSteps(art.script)
   let action = steps.length ? steps[index % steps.length] : ''
   const workflow = workflowImages(recipe, config)
   const faceless = !recipe.portrait && Boolean(recipe.costume && recipe.pose) && !workflow.some(image => image.role === 'character_sheet')
-  const note = typeof config.styleCardNote === 'string' && config.styleCardNote.length <= STYLE_CARD_NOTE_LIMIT ? config.styleCardNote.trim() : ''
-  const manual = [customPrompt, art.notes, note].join(' ')
+  let note = typeof config.styleCardNote === 'string' && config.styleCardNote.length <= STYLE_CARD_NOTE_LIMIT ? config.styleCardNote.trim() : ''
+  const check=recipe.editBranch?undefined:reviewDirections([customPrompt??'',art.notes,note,action],labels.framing,labels.angle,activeHair(recipe,config),choice)
+  const review=check?.review
+  const manualHair=!!check&&(check.omit.has('length')||check.omit.has('color'))
+  if(check){
+    warnings.push(...check.warnings)
+    for(const key of ['framing','angle'] as const)if(check.omit.has(key)){
+      delete values[key];delete labels[key]
+    }
+    const [written,notes,card,step]=check.resolved
+    if(written!==(customPrompt??''))customPrompt=written||null
+    if(notes!==art.notes)art={...art,notes}
+    if(note!==card){config={...config,styleCardNote:card};note=card}
+    action=step
+  }
+  const manual = [customPrompt, art.notes, note].join('\n')
+  const trialWarning=trialIssue(art)
+  if(trialWarning)warnings.push(trialWarning)
   const preset = Object.hasOwn(STYLE_PRESETS, config.stylePreset) ? config.stylePreset : 'realistic'
   const inherited = STYLE_PRESETS[preset]
   const hasRefs = recipe.portrait || recipe.costume || recipe.pose || recipe.extraImages?.length || workflow.length
@@ -460,7 +524,7 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
     if (active && recipe.editBranch) warnings.push('当前为编辑分支，沿用原有编辑指令，不叠加写真导演。')
     const prompt = note && base.includes(note) ? base :
       styleCardPrompt(base, preset, config.styleCardNote, customPrompt !== null && !base.includes(inherited.prompt))
-    return { prompt:replaceHairLayer(prompt,recipe,config), description: '沿用工作台', warnings }
+    return { ...(review?{review,manualHair}:{}),prompt:replaceHairLayer(prompt,recipe,config,check?.omit), description: '沿用工作台', warnings }
   }
 
   if (faceless && values.expression) {
@@ -540,10 +604,13 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   }
   action = expand(action, 'script')
   conflicts(recipe, labels, action, [authored, art.notes, note].join(' '), warnings, bagSetDown)
-  const base = authored === null ? heading : expand(authored)
+  const sheet = !!recipe.portrait?.settingCard
+  const base = sheet
+    ? (authored===null ? settingPrompt(recipe,'') : expand(authored))
+    : authored === null ? heading : expand(authored)
   const notes = expand(art.notes.trim())
   const card = expand(note)
-  const lines = textOnly ? [] : referenceLines(art, recipe, config, values, action, faceless, workflow)
+  const lines = textOnly||sheet ? [] : referenceLines(art, recipe, config, values, action, faceless, workflow)
   const instructions = ART_KEYS.filter(key => values[key] && !used.has(key) && !base.includes(values[key]!))
     .map(key => ART_FIELDS[key].label + '：' + values[key])
   if (instructions.length) lines.push(instructions.join('；').replace(/。；/g, '；').replace(/。?$/, '。'))
@@ -556,5 +623,5 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   const summary = [...ART_KEYS.map(key => labels[key]), action].filter(Boolean).join(' · ') || (art.series ? '系列一致' : '导演补充')
   const description = REFERENCE_ROLES.reduce((s, role) => s.replaceAll(referenceRoleToken(role), REFERENCE_ROLE_LABELS[role] + '参考图'), summary)
   const prompt=[base, ...lines.map(line => '• ' + line)].filter(Boolean).join('\n')
-  return { prompt:replaceHairLayer(prompt,recipe,config), description, warnings: [...new Set(warnings)] }
+  return { ...(review?{review,manualHair}:{}),prompt:replaceHairLayer(prompt,recipe,config,check?.omit), description, warnings: [...new Set(warnings)] }
 }

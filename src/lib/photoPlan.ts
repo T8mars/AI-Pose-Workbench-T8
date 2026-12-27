@@ -24,11 +24,22 @@ export const photoTitle = (x:PhotoItem | null) => !x ? '未使用' : '标题' in
 export function pickPoses(poses:PoseItem[],angle:string,depth:boolean) {
   const map=new Map<string,PoseItem>()
   for(const p of poses){
-    if(p.source !== 'upload' && angle!=='*' && p.角度 && p.角度!==angle) continue
+    // Camera metadata only exists for the built-in catalog and posed 3D captures.
+    // Ordinary uploads use placeholder labels; never infer a camera from those.
+    const known=p.source!=='upload'||(!!p.pose3dSceneId&&['正面','俯视','仰视','侧面','斜侧'].includes(p.角度))
+    if(known && angle!=='*' && p.角度 && p.角度!==angle) continue
     const key = p.source==='upload' || angle==='*' || !p.姿势编号 ? materialKey(p) : JSON.stringify([p.体系,p.姿势编号])
     if(!map.has(key)) map.set(key,{...p,useDepth:p.source!=='upload' && depth})
   }
   return [...map.values()]
+}
+
+/** A 3D scene identifies one pose in several cameras. Unlabelled uploads
+ * keep their own identity. Never infer visual similarity from file names. */
+export function actionKey(pose:PoseItem|null){
+  if(pose?.source==='upload'&&pose.pose3dSceneId)return JSON.stringify(['scene',pose.pose3dSceneId])
+  if(pose&&pose.source!=='upload'&&pose.姿势编号)return JSON.stringify(['action',pose.体系,pose.姿势编号])
+  return materialKey(pose)
 }
 
 export const seedValid=(value:number)=>Number.isInteger(value)&&value>=0&&value<=0xffffffff
@@ -159,25 +170,27 @@ export function composePlan(base:RecipeState,pools:PhotoPools,count:number,seed:
   return rows
 }
 
-export interface PhotoRow { submitted?:{prompt:string;preview:string;info:string;warnings:string[]}; seed?:number; recipe:RecipeState; pinned:boolean; selected:boolean; queued:boolean; note:string }
-export function rerollCell(rows:PhotoRow[],i:number,k:PhotoSlot,options:(PhotoItem|null)[],seed:number,distinct=false,excluded?:RecipeState){
+export interface PhotoRow { decision?:import('./directionWarnings').Decision; missing?:PhotoSlot[]; originalKeys?:string[]; submitted?:{manualHair?:boolean;prompt:string;preview:string;info:string;warnings:string[]}; seed?:number; recipe:RecipeState; pinned:boolean; selected:boolean; queued:boolean; note:string }
+export function rerollCell(rows:PhotoRow[],i:number,k:PhotoSlot,options:(PhotoItem|null)[],seed:number,distinct=false,excluded?:RecipeState,uniqueActions=false){
   const row=rows[i]
-  if(!row||row.pinned||row.queued)throw Error('这轮已锁定或已加入队列')
+  if(!row||row.pinned||row.queued||row.missing?.length)throw Error('这轮已锁定或已加入队列')
   const used=new Map(rows.map((r,j)=>[combinationKey(r.recipe),j]))
-  const seen=new Set(rows.map(r=>materialKey(r.recipe[k])))
+  const keyOf=(x:PhotoItem|null)=>uniqueActions&&k==='pose'?actionKey(x as PoseItem|null):materialKey(x)
+  const unique=distinct||uniqueActions&&k==='pose'
+  const seen=new Set(rows.map(r=>keyOf(r.recipe[k])))
   let exchange=-1
   for(const n of order(options.length,randomGenerator(seed))){
     const x=options[n]
-    if(materialKey(x)===materialKey(row.recipe[k]))continue
+    if(keyOf(x)===keyOf(row.recipe[k])||uniqueActions&&k==='pose'&&excluded&&keyOf(x)===keyOf(excluded.pose))continue
     const recipe=assignPhoto(row.recipe,k,x)
     if(excluded&&combinationKey(recipe)===combinationKey(excluded))continue
     const j=used.get(combinationKey(recipe))
-    if(j===undefined && (!distinct||!seen.has(materialKey(x))))return {rows:rows.map((r,index)=>index===i?{...row,recipe}:r),exchange:-1}
-    const other=distinct?rows.findIndex(r=>materialKey(r.recipe[k])===materialKey(x)):j
-    if(other!==undefined&&other>=0&&other!==i&&!rows[other].queued&&!rows[other].pinned){
+    if(j===undefined && (!unique||!seen.has(keyOf(x))))return {rows:rows.map((r,index)=>index===i?{...row,recipe}:r),exchange:-1}
+    const other=unique?rows.findIndex(r=>keyOf(r.recipe[k])===keyOf(x)):j
+    if(other!==undefined&&other>=0&&other!==i&&!rows[other].queued&&!rows[other].pinned&&!rows[other].missing?.length){
       const swapped=assignPhoto(rows[other].recipe,k,row.recipe[k])
       if(excluded&&combinationKey(swapped)===combinationKey(excluded))continue
-      if(!distinct||!used.has(combinationKey(swapped)))exchange=other
+      if(!unique||!used.has(combinationKey(swapped)))exchange=other
     }
   }
   if(exchange>=0)return {rows:rows.map((r,j)=>j===i?{...r,recipe:assignPhoto(row.recipe,k,rows[exchange].recipe[k])}:j===exchange?{...r,recipe:assignPhoto(r.recipe,k,row.recipe[k])}:r),exchange}

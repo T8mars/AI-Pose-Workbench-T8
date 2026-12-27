@@ -44,7 +44,7 @@ export function hairLabel(hair:HairChoice){
   return [hair.length,hair.style,hair.fringe,hair.color].filter(Boolean).join(' · ')
 }
 export function activeHair(recipe:RecipeState,config:ApiConfig){
-  if(!recipe.portrait||recipe.editBranch||(config.activeProvider==='comfyui'&&config.comfyuiParams.inputMode==='t2i'))return
+  if(!recipe.portrait||recipe.portrait.settingCard||recipe.editBranch||(config.activeProvider==='comfyui'&&config.comfyuiParams.inputMode==='t2i'))return
   return normalizeHair(config.hair)
 }
 const marker='• 发型设计：'
@@ -59,14 +59,14 @@ function removeOwnLine(text:string) {
     return tail?[tail]:[]
   }).join('\n')
 }
-export function replaceHairLayer(text:string,recipe:RecipeState,config:ApiConfig){
+export function replaceHairLayer(text:string,recipe:RecipeState,config:ApiConfig,manual?:ReadonlySet<string>){
   const hair=activeHair(recipe,config)
   if(!text.trim())return text
   if(!hair)return followPortrait(text)
   const style=hair.style&&!HAIR_STYLES.includes(hair.style)
     ? hair.style+'（仅参考造型，发色'+(hair.fringe?'和刘海':'')+'以单独设置为准）' : hair.style
-  const notes=[hair.length&&'发长为'+hair.length,style&&'发型为'+style,hair.fringe&&'前额为'+hair.fringe,
-    hair.color?'发色为'+hair.color:'保留参考人像的发色'].filter(Boolean)
+  const notes=[!manual?.has('length')&&hair.length&&'发长为'+hair.length,!manual?.has('length')&&style&&'发型为'+style,hair.fringe&&'前额为'+hair.fringe,
+    manual?.has('color')?'':hair.color?'发色为'+hair.color:'保留参考人像的发色'].filter(Boolean)
   // Replace only the workbench's generated clauses; prose that the user wrote
   // elsewhere remains intact. The same transform applies to a restored shot.
   const body=removeOwnLine(text).split('\n').map(line=>{
@@ -75,6 +75,7 @@ export function replaceHairLayer(text:string,recipe:RecipeState,config:ApiConfig
     if(line.startsWith('• 人像：'))return line.replace('，保持发型、发长和发色一致','').replace('、发型、发长和发色','').replace('发型、发长和发色、','')
     return line
   }).join('\n')
+  if(!notes.length)return body
   return (body.trim()?body+'\n':'')+marker+notes.join('，')+suffix
 }
 export function followPortrait(text:string) {

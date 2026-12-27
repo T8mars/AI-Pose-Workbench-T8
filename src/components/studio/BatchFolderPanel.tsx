@@ -1,4 +1,6 @@
 import { useRef, useState } from 'react'
+import { FolderSurvey } from './FolderSurvey'
+import { surveyText as tr } from '@/lib/photoSurveyLabels'
 import { Button } from '@/components/ui/button'
 import { t } from '@/i18n'
 import { diskBlocked, folderKey } from '@/lib/batchDisk'
@@ -10,6 +12,7 @@ export function BatchFolderPanel({batch,state,results,hidden}:{
   batch:SeedanceBatch; state:ReturnType<typeof useSeedanceBatch>
   results:(GenerationHistoryItem|undefined)[]; hidden:boolean
 }) {
+  const [survey,setSurvey]=useState(false)
   const [notice,setNotice]=useState('')
   const [busy,setBusy]=useState(false)
   const working=useRef(false)
@@ -37,6 +40,9 @@ export function BatchFolderPanel({batch,state,results,hidden}:{
       const n=await state.checkFolder(batch.id)
       return t('原图校验通过 {n} 张。',{n})
     })}>{t('核对落盘')}</Button>
+    {!!window.batchOutput?.catalog && !!window.batchOutput.picture && batch.items.some(item=>item.status==='done') &&
+      <Button size="xs" disabled={busy} onClick={()=>setSurvey(true)}>{tr('从本批选片','Review saved batch','คัดภาพจากชุดนี้')}</Button>}
+    {survey&&<FolderSurvey key={batch.id+folder.token} batch={batch} close={()=>setSurvey(false)}/>}
     {!window.batchOutput && <span>{t('请回到原桌面版核对。')}</span>}
     {skipped>0&&<span>{t('隐私或安全限制，未外存 {n} 张。',{n:skipped})}</span>}
     {busy&&<span role="status">{t('正在核对成片…')}</span>}

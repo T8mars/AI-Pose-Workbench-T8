@@ -58,6 +58,21 @@ async function cache() {
   try { return await caches.open(CACHE) } catch { return undefined }
 }
 export async function clearSettingCache() { await caches.delete(CACHE) }
+
+// Inspect only the current revision's cache. Never fetch originals for a badge,
+// or count a thumbnail or a failed download as a usable full-size reference.
+export async function cachedSettingIds(rows: readonly CharacterRow[], signal: AbortSignal) {
+  const ready = new Set<string>()
+  const storage = await cache()
+  if (!storage) return ready
+  const known = new Set((await storage.keys()).map(request => request.url))
+  for (const row of rows) {
+    signal.throwIfAborted()
+    if (!known.has(CHAR_ROOT + row.原图)) continue
+    if (await settingImage(row,false,false,signal)) ready.add(row.id)
+  }
+  return ready
+}
 // At most four requests across both library entry points. A full preview
 // should not wait for every remaining thumbnail on a slow connection.
 const waiting: Array<() => void> = []

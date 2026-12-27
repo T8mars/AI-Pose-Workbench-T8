@@ -15,6 +15,8 @@ if (location.pathname === '/setup.html') {
     publish: handle => ipcRenderer.invoke('batch-output:publish',handle),
     cancel: handle => ipcRenderer.invoke('batch-output:cancel',handle),
     audit: input => ipcRenderer.invoke('batch-output:audit',input),
+    catalog: input => ipcRenderer.invoke('batch-output:catalog',input),
+    picture: input => ipcRenderer.invoke('batch-output:picture',input),
     reveal: input => ipcRenderer.invoke('batch-output:reveal',input),
   })
   contextBridge.exposeInMainWorld('workbenchHealth', {

@@ -49,7 +49,16 @@ try {
     return src.split(',')[1]
   })
   const file = (name: string) => ({ name: name + '.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
-  const upload = (tab: any, files: any[]) => tab.locator('input[type=file][multiple]').setInputFiles(files)
+  const upload = async (tab: any, files: any[]) => {
+    await tab.locator('input[type=file][multiple]').setInputFiles(files)
+    if (files.every(file => file.name === 'bad.png')) return
+    const dialog = tab.getByRole('dialog', { name: '导入前核对' })
+    await dialog.waitFor()
+    const copies = dialog.getByLabel('仍保留重复副本')
+    if (await copies.count()) await copies.check()
+    await dialog.getByRole('button', { name: /^确认导入/ }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
   const button = (tab: any, name: string) => tab.getByRole('button', { name, exact: true })
   const faceTab = (tab: any) => tab.getByRole('button', { name: /^自定义脸谱 \([1-9]/ })
   await a.goto(origin + '/portraits')

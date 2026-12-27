@@ -66,6 +66,7 @@ async function main() {
     await page.goto(base + '/portraits')
     await page.getByRole('button', { name: '上传脸谱' }).waitFor()
     await page.locator('input[type=file][multiple]').setInputFiles({ name: 'Local Test Face.png', mimeType: 'image/png', buffer: png })
+    await page.getByRole('button', { name: '确认导入 (1)' }).click()
     await page.getByAltText('Local Test Face', { exact: true }).waitFor()
     await page.reload()
     await page.getByRole('button', { name: /^自定义脸谱 \(1\)$/ }).click()

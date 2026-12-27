@@ -1,5 +1,5 @@
 import { getLang } from '@/i18n'
-import type { ContinueMode, ReviewFilter } from './photoSurvey'
+import type { ContinueMode, ReviewFilter, RepairKind } from './photoSurvey'
 
 export function surveyText(zh: string, en: string, th: string) {
   const lang = getLang()
@@ -30,4 +30,11 @@ export function modeName(mode: ContinueMode) {
     costume: label('只换服装', 'Change outfit', 'เปลี่ยนชุดเท่านั้น'),
     scene: label('只换背景', 'Change scene', 'เปลี่ยนฉากเท่านั้น'),
   }[mode]
+}
+
+export function repairName(kind: RepairKind) {
+  if (kind === 'hand') return surveyText('手部','Hands','มือ')
+  if (kind === 'shoe') return surveyText('鞋脚','Shoes / feet','รองเท้า / เท้า')
+  if (kind === 'other') return surveyText('其他','Other','อื่น ๆ')
+  return filterName(kind)
 }
