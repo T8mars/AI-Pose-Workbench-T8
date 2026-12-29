@@ -13,11 +13,11 @@ export function RequestReferenceList({ refs, runningHub, stitched, bindings }: {
   stitched?: boolean
   bindings?: Array<{ nodeId: string; fieldName: string }>
 }) {
-  return <details className="space-y-2">
+  return <details data-sent-references="" className="space-y-2">
     <summary className="cursor-pointer font-medium">{t('参考图发送清单')}</summary>
     <p className="text-muted-foreground">{t(runningHub ? (bindings ? '下方为本次提交绑定的节点，不代表模型内部图序。' : '以下是工作台的准备顺序。RunningHub 节点将在提交时核对，模型内部图序未知。') : '以下按请求中图片数组的顺序列出。')}</p>
     {refs.length ? <ol aria-label={t('参考图顺序')} className="space-y-1.5">
-      {refs.map((ref, index) => <li key={index} className="break-words">
+      {refs.map((ref, index) => <li key={index} tabIndex={-1} data-sent-slot={index+1} className="break-words rounded focus:ring-2 focus:ring-teal-600">
         <span className="font-medium">{t('图{n}', { n: index + 1 })}</span>{' · '}{referenceName(ref)}
         {ref.kind === 'sheet' && <span className="text-muted-foreground">{' · '}{t('作为最后一张单独发送')}</span>}
         {bindings?.[index] && <code className="text-muted-foreground">{' · '}{bindings[index].nodeId}.{bindings[index].fieldName}</code>}

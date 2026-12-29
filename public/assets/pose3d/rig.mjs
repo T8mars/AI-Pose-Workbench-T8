@@ -3,6 +3,7 @@ import {OrbitControls} from './OrbitControls.mjs'
 import {GLTFLoader} from './GLTFLoader.mjs'
 import {prepareGLB} from './import.mjs'
 import {mapHumanoid} from './mapping.mjs'
+import {createArmTransfer} from './arm-transfer.mjs'
 import {createPoseControls,validateCamera} from './kinematics.mjs'
 import {POSE_PRESETS,POSE_PRESET_BY_ID} from './pose-presets.mjs'
 import {fitPoseProjection,poseFrame,POSE_FRAMES} from './frame.mjs'
@@ -31,14 +32,14 @@ export async function createRig(canvas,notify){
  const sun=new T.DirectionalLight(0xffffff,2);sun.position.set(3,5,4);scene.add(sun)
  const grid=new T.GridHelper(6,30,0x989f99,0xd5d9d6);scene.add(grid)
  const helpers=new T.Group();scene.add(helpers)
- const markerGeo=new T.SphereGeometry(.025,14,12),marks=new Map(), matList=[],rigs=new Map()
- let host,meshRoot,bones={},controls,selected='hand_r',mode='pose',stage=0,shot,dead=false,gest=null,source='builtin',supported=false,kind='',boundsHeight=1.75
+ const markerGeo=new T.SphereGeometry(.025,14,12),marks=new Map(), matList=[]
+ let host,meshRoot,bones={},controls,selected='hand_r',mode='pose',stage=0,shot,dead=false,gest=null,source='builtin',supported=false,kind=''
  let frame=0,edit=true,xray=false,exposed=false,modelSha='';const lastWarning={text:''}
  const modelMaterial=new T.MeshStandardMaterial({color:0xd4d9d7,roughness:.9,side:T.DoubleSide})
  const pad=new T.Mesh(new T.BoxGeometry(.64,1,.5),new T.MeshStandardMaterial({color:0xb1bab4}));scene.add(pad)
  const furniture=new T.Group(),propMesh=new T.BoxGeometry(1,1,1),propMaterial=new T.MeshStandardMaterial({color:0xaabbb5,roughness:.86})
  scene.add(furniture)
- let support=null,supportTools
+ let support=null,supportTools,canBorrow=false,armTransfer=null,armReceipt=null
  function applySupport(next){
   furniture.clear();support=next
   for(const box of supportBoxes(support)){
@@ -123,6 +124,8 @@ export async function createRig(canvas,notify){
   release(host);marks.clear();helpers.clear();matList.splice(0).forEach(m=>m.dispose())
   host=nextHost;meshRoot=object;scene.add(host);bones=bmap;source=identity;supported=valid;kind=kindText;controls=nextControls;modelSha=digest
   for(const n of Object.keys(bones)){if(valid){const m=new T.MeshBasicMaterial({color:0x168771,depthTest:true});matList.push(m);const dot=new T.Mesh(markerGeo,m);dot.userData.bone=n;helpers.add(dot);marks.set(n,dot)}}
+  canBorrow=!asset&&identity==='builtin'&&valid&&capabilities.calibrated
+  armTransfer=armReceipt=null
   supportTools=nextSupport;applySupport(restoredSupport);stageSet(saved?.stage??0)
   selected='hand_r';exposed=false;xray=false;setMode(valid?'pose':'camera')
   if(saved){shot=structuredClone(saved.shot);setRigCamera(saved.camera)}else{view('正面');shot=camera()}
@@ -134,7 +137,7 @@ export async function createRig(canvas,notify){
  function updatedSkin(){meshRoot?.traverse(o=>{if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null}});draw()}
  const action=method=>(...args)=>{controls?.[method](...args);updatedSkin()}
  const move=action('move'), rotate=action('rotate'), hand=action('hand'), finger=action('finger'), mirror=action('mirror'), lock=action('lock')
- function preset(id){const design=POSE_PRESET_BY_ID.get(id)?.pose;if(source!=='builtin'&&design)throw Error('这组预设适用于内置人体');up();controls?.preset(id);if(design)framed(cam.position.clone().sub(orbit.target));updatedSkin()}
+ function preset(id){const design=POSE_PRESET_BY_ID.get(id)?.pose;if(source!=='builtin'&&design)throw Error('这组预设适用于内置人体');up();controls?.preset(id);if(support?.contacts.length)applySupport({...support,contacts:[]});if(design)framed(cam.position.clone().sub(orbit.target));updatedSkin()}
  function place(n,toStage){controls?.place(n,toStage?stage:0,toStage?pad.position.x:undefined,toStage?pad.position.z:undefined);updatedSkin()}
  function pose(){return {v:1,source,...controls.state(),stage,shot:structuredClone(shot),camera:camera(),...(support?{support:structuredClone(support)}:{})}}
  function sceneOptions(s,identity){
@@ -187,6 +190,64 @@ export async function createRig(canvas,notify){
  function menu(ev){if(mode==='pose'&&supported)ev.preventDefault()}
  function contextLost(ev){ev.preventDefault();notify('lost','3D 图形环境已中断，原姿势槽未更改。请关闭编辑器后重开。')}
  const evs={pointerdown:down,pointermove:drag,pointerup:up,pointercancel:up,lostpointercapture:up,contextmenu:menu,webglcontextlost:contextLost};Object.entries(evs).forEach(([e,h])=>canvas.addEventListener(e,h))
+ // All three previews share one fitted camera. Neither the orbit nor the
+ // adopted output shot is adjusted, even if WebGL or PNG encoding fails.
+ function cancelArm(){armReceipt=null}
+ function previewArm(side,id,view='当前方向'){
+  cancelArm()
+  if(!canBorrow||!host||dead||rend.getContext().isContextLost())throw Error('仅可在内置人体上借用手臂。')
+  const directions={'当前方向':cam.position.clone().sub(orbit.target),'正面':V(0,0,1),'斜侧':V(side==='l'?1:-1,.2,1),'左侧':V(1,0,0),'右侧':V(-1,0,0),'背面':V(0,0,-1),'俯视':V(0,1,.15)}
+  if(!Object.hasOwn(directions,view))throw Error('预览方向无效。')
+  up()
+  armTransfer??=createArmTransfer(host,bones,controls)
+  const signature=JSON.stringify(pose()),result=armTransfer.setup(side,id,{stage,support})
+  const {before,local,full,warnings,shift,kept,bounds}=result
+  const old={size:rend.getSize(new T.Vector2()),ratio:rend.getPixelRatio(),helpers:helpers.visible}
+  const width=480,height=560
+  const refresh=()=>{
+   host.updateMatrixWorld(true)
+   meshRoot.traverse(o=>{if(o.isSkinnedMesh){o.boundingSphere=null;o.boundingBox=null;o.skeleton.update()}})
+  }
+  try{
+   const images=controls.trial(()=>{
+    controls.restore(full);refresh();bounds.expandByObject(meshRoot,true)
+    if(pad.visible)bounds.expandByObject(pad)
+    if(furniture.visible)bounds.expandByObject(furniture)
+    const center=bounds.getCenter(V()),dir=directions[view].normalize()
+    const c=new T.PerspectiveCamera(32,width/height,.02,100)
+    c.position.copy(center).add(dir);c.lookAt(center)
+    const right=V(1,0,0).applyQuaternion(c.quaternion),top=V(0,1,0).applyQuaternion(c.quaternion)
+    const slope=Math.tan(rad(c.fov/2))
+    let distance=.5
+    for(const x of [bounds.min.x,bounds.max.x])for(const y of [bounds.min.y,bounds.max.y])for(const z of [bounds.min.z,bounds.max.z]){
+     const d=V(x,y,z).sub(center)
+     distance=Math.max(distance,d.dot(dir)+1.08*Math.max(Math.abs(d.dot(right))/c.aspect,Math.abs(d.dot(top)))/slope)
+    }
+    c.position.copy(center).addScaledVector(dir,distance);c.updateMatrixWorld()
+    helpers.visible=false
+    rend.setPixelRatio(1);rend.setSize(width,height,false)
+    return [before,local,full].map(state=>{
+     controls.restore(state);refresh();rend.render(scene,c)
+     const png=canvas.toDataURL('image/png')
+     if(!png.startsWith('data:image/png;base64,')||rend.getContext().isContextLost())throw Error('手臂预览失败，原姿势未改动。')
+     return png
+    })
+   })
+   armReceipt={side,id,signature,allow:!warnings.length}
+   return {images,warnings,shift,kept}
+  }finally{
+   helpers.visible=old.helpers
+   rend.setPixelRatio(old.ratio);rend.setSize(old.size.x,old.size.y,false)
+   refresh();draw()
+  }
+ }
+ function acceptArm(side,id){
+  const receipt=armReceipt;cancelArm()
+  if(dead||!canBorrow||rend.getContext().isContextLost()||!receipt?.allow||receipt.side!==side||receipt.id!==id||
+     receipt.signature!==JSON.stringify(pose()))throw Error('请先核对当前动作的借臂预览。')
+  armTransfer.apply(side,id,{stage,support})
+  updatedSkin()
+ }
  function captureGeometry(out, includeBones) {
   const xyz=[], bounds=new T.Box3(), vertex=V(), right=V(), up=V(), back=V()
   scene.updateMatrixWorld(true)
@@ -322,8 +383,8 @@ export async function createRig(canvas,notify){
    const channel=depth==='skeleton'?'skeleton':depth?'depth':'model'
    return (await captureBundle({angle,channels:[channel],fit:false})).images[channel]
  }
- return {load,mode:setMode,dragTool,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,supportSet,supportPose,supportSnap,supportAudit,limbAudit:()=>controls.limbAudit(),inspectSide,pose,restore,view,adopt:()=>{shot=camera()},capture,captureBundle,resize,
+ return {load,previewArm,acceptArm,cancelArm,mode:setMode,dragTool,select,move:(n,x,y,z)=>move(n,V(x,y,z)),rotate,hand,mirror,preset,lock,place,finger,xray:v=>{xray=v;draw()},stageSet,supportSet,supportPose,supportSnap,supportAudit,limbAudit:()=>controls.limbAudit(),inspectSide,pose,restore,view,adopt:()=>{shot=camera()},capture,captureBundle,resize,
   cancel:()=>{const changed=gest?.moved;up();return changed},get kind(){return kind},get supported(){return supported},get keys(){return Object.keys(bones)},get selected(){return selected},get modelSha(){return modelSha},
-  dispose(){dead=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();Object.entries(evs).forEach(([e,h])=>canvas.removeEventListener(e,h));release(host);release(grid);release(pad);furniture.clear();propMesh.dispose();propMaterial.dispose();markerGeo.dispose();matList.forEach(m=>m.dispose());modelMaterial.dispose();rend.dispose();rend.forceContextLoss()}
+  dispose(){dead=true;armTransfer=armReceipt=null;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();Object.entries(evs).forEach(([e,h])=>canvas.removeEventListener(e,h));release(host);release(grid);release(pad);furniture.clear();propMesh.dispose();propMaterial.dispose();markerGeo.dispose();matList.forEach(m=>m.dispose());modelMaterial.dispose();rend.dispose();rend.forceContextLoss()}
  }
 }

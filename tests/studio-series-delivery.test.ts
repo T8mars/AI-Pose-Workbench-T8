@@ -13,7 +13,8 @@ import { historyDelivery, type PassedFile } from '../src/lib/passedPhotos'
 import { historyRounds } from '../src/lib/surveyRounds'
 import { changedPrivacy } from '../src/lib/manualPrivacy'
 import { reviewKey, type RepairPoint, type Review } from '../src/lib/photoSurvey'
-import { readBook, codes, verifiedPicks, matchingFiles, SHELF_LIFE } from '../src/lib/shareCopies'
+import { rasterFit } from '../src/lib/workPackRaster'
+import { readBook, codes, resolveReply, sampleReply, verifiedPicks, matchingFiles, SHELF_LIFE } from '../src/lib/shareCopies'
 import { relayPoints, surveyStamp } from '../src/lib/repairRelay'
 import type { ApiConfig, GenerationHistoryItem as Photo } from '../src/types/gallery'
 
@@ -134,6 +135,21 @@ test('client picks: normalize full-width; never guess a sheet, duplicate, expire
   assert.deepEqual(readBook([sheet],created-1),[])
   assert.equal(readBook([sheet],created+SHELF_LIFE-1).length,1)
   assert.throws(()=>codes('C01',sheet,created+SHELF_LIFE))
+})
+
+test('customer reply with page 2 selects only 14 and 19; no guessing, upscaling or ambiguous fallback',()=>{
+  const pages=[0,1].map(n=>({id:'S-ABC000000'+n,created:Date.now(),rows:Array.from({length:12},(_,i)=>({key:hex('pic'+(n*12+i+1)),digest:hex('data'+(n*12+i+1))}))}))
+  assert.equal(resolveReply('C02 C07',pages),null)
+  const match=resolveReply(sampleReply(pages[1]),pages,pages[0].id)!
+  assert.equal(match.sheet.id,pages[1].id)
+  assert.deepEqual(match.indices.map(i=>match.sheet.rows[i].key),[hex('pic14'),hex('pic19')])
+  assert.deepEqual(resolveReply('C02 C07',pages,pages[0].id)?.indices,[1,6])
+  assert.deepEqual(resolveReply(pages[1].id+'：Ｃ０７、c02',pages)?.indices,[1,6])
+  for(const bad of ['C02 C02','C01 x','S-1234567890 C02','S-0 C07',pages[0].id+' '+pages[1].id+' C02'])assert.throws(()=>resolveReply(bad,pages))
+  assert.throws(()=>resolveReply('C01',pages,'',Date.now()+SHELF_LIFE))
+  assert.deepEqual(rasterFit(228,300,2048),{width:228,height:300})
+  assert.deepEqual(rasterFit(4096,3200,2048),{width:2048,height:1600})
+  assert.deepEqual(rasterFit(1000,4000,2048),{width:512,height:2048})
 })
 
 test('client picks rebind after reorder and fail closed for missing, same-size replacement or invalidated access',async()=>{

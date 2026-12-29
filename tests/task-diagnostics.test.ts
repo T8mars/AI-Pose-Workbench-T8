@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { taskStamp, taskTimeline, taskRecovery, shareTaskDiagnostic, batchDiagnosticState, TASK_MILESTONE_LABEL, TASK_STATE_LABEL } from '../src/lib/taskDiagnostics'
 import { projectTaskDiagnostics } from '../src/lib/pendingTasks'
-import { restoreBatch, type BatchItem, type SeedanceBatch } from '../src/lib/seedanceBatch'
+import { appendBatch, restoreBatch, type BatchItem, type SeedanceBatch } from '../src/lib/seedanceBatch'
 import { DEFAULT_API_CONFIG } from '../src/store/studioConfig'
 import en from '../src/i18n/locales/en'
 import th from '../src/i18n/locales/th'
@@ -54,10 +54,28 @@ test('task milestones keep original evidence and do not invent a receipt after b
   ]}
   const restored=restoreBatch(batch)!
   const p=projectTaskDiagnostics([restored],false,null,false,{b:'data:image/png;base64,eA=='})
-  assert.deepEqual(p.pending.map(x=>[x.key,x.diagnostic.state,x.diagnostic.hasReceipt]),[['a','unknown',false],['b','save',true]])
-  assert.deepEqual(p.recent.map(x=>x.diagnostic.state),['capacity'])
-  assert.equal(p.pending[0].diagnostic.stages?.receipt,undefined)
-  assert.equal(p.pending[1].diagnostic.stages?.save,undefined)
+  assert.deepEqual(p.attention.map(x=>[x.key,x.diagnostic.state,x.diagnostic.hasReceipt]),[['b','save',true],['a','unknown',false],['c','capacity',false]])
+  assert.equal(p.recent.length+p.pending.length,0)
+  assert.equal(p.attention[1].diagnostic.stages?.receipt,undefined)
+  assert.equal(p.attention[0].diagnostic.stages?.save,undefined)
+})
+
+test('actionable tasks survive both independent batch retention and the recent result cap',()=>{
+  const batch:SeedanceBatch={id:'cap',snapshot,summary:'test',createdAt:epoch,paused:false,items:[cap]}
+  let queue={batches:[batch],paused:false}
+  for(let i=1;i<=28;i++){
+    queue=appendBatch(queue,{...batch,id:'done'+i,createdAt:epoch+i,items:[{id:'d'+i,status:'done'}]},true)
+  }
+  const {attention,pending,recent}=projectTaskDiagnostics(queue.batches,false,null,false,{})
+  assert.deepEqual(attention.map(row=>row.key),['c'])
+  assert.equal(pending.length,0)
+  assert.equal(recent.length,20)
+  assert.equal(recent[0].key,'d28')
+  const conflict=restoreBatch({...batch,items:[{...cap,task}]})!
+  const [row]=projectTaskDiagnostics([conflict],false,null,false,{}).attention
+  assert.equal(taskRecovery(row.diagnostic),'lookup')
+  assert.equal(row.taskId,task.taskId)
+  assert.equal(projectTaskDiagnostics([{...batch,items:[{...cap,skipped:true}]}],false,null,false,{}).attention.length,0)
 })
 
 test('all dynamic task labels are localized',()=>{

@@ -16,7 +16,8 @@ import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
 import { EditBranchButton } from '@/components/studio/EditBranchButton'
 import { PhotoSurvey } from '@/components/studio/PhotoSurvey'
 import { PhotoSurveyContinue } from '@/components/studio/PhotoSurveyContinue'
-import { surveyGroup } from '@/lib/photoSurvey'
+import { versionScope } from '@/lib/deliveryVersions'
+import { reviewKey, surveyGroup } from '@/lib/photoSurvey'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { localProjectImage } from '@/lib/projectGallery'
 import { surveyText as label } from '@/lib/photoSurveyLabels'
@@ -56,7 +57,7 @@ function HistoryPage() {
   const [query, setQuery] = useState('')
   const [retainedOnly, setRetainedOnly] = useState(false)
   const [checked, setChecked] = useState<string[]>([])
-  const [survey, setSurvey] = useState<{ keys: string[]; focus?: string }>()
+  const [survey, setSurvey] = useState<{ keys: string[]; focus?: string; pin?:string }>()
   const [shelf,setShelf]=useState<ShelfRequest|null>(null)
   const { focus, survey: surveyBatch } = Route.useSearch()
   const [details, setDetails] = useState<string>()
@@ -64,6 +65,13 @@ function HistoryPage() {
   const [outputIds, setOutputIds] = useState<string[]>([])
   const [openOutputPair, setOpenOutputPair] = useState<string[] | null>(null)
   const { visible, byKey, liveChecks, activeChecks } = historyFilter(history, query, retainedOnly, checked)
+  const versions=versionScope(history,allHistory,privacyMarks)
+  function compareVersions(item:GenerationHistoryItem){
+    const group=versions.byKey.get(reviewKey(item))
+    if(!group||group.members.length<2)return
+    const source=group.members[0]
+    setSurvey({keys:group.members.map(historyRowKey),focus:(source.id===item.id?group.members[1]:item).id,pin:reviewKey(source)})
+  }
   const byId = new Map(history.map(item => [item.id, historyRowKey(item)]))
   const filtered = retainedOnly || Boolean(query.trim())
   const hiddenChecks = liveChecks.length - activeChecks.length
@@ -117,7 +125,7 @@ function HistoryPage() {
         </Button>}
         <span className="text-sm text-muted-foreground tabular-nums">{t('生成记录 ({n})', { n: visible.length })}</span>
       </div>
-      {(survey || linked) && <PhotoSurvey items={surveyItems} initialId={survey?.focus} checked={!linked && !survey?.focus && liveChecks.length > 0} close={() => {
+      {(survey || linked) && <PhotoSurvey initialPin={survey?.pin} items={surveyItems} initialId={survey?.focus} checked={!linked && !survey?.focus && liveChecks.length > 0} close={() => {
         setSurvey(undefined)
         if (linked) void navigate({ to: '/history', search: {}, replace: true })
       }} />}
@@ -162,6 +170,10 @@ function HistoryPage() {
                       ? <button type="button" className="underline" onClick={() => setDetails(byId.get(item.snapshot!.recipe.editBranch!.parentId))}>{t('查看原成片')}</button>
                       : t('原成片不在当前可见历史中')}
                   </div>}
+                  {(versions.byKey.get(reviewKey(item))?.members.length??0)>1&&
+                    <button type="button" className="text-xs font-medium underline underline-offset-2" onClick={()=>compareVersions(item)}>
+                      {t('对比版本')} · {versions.byKey.get(reviewKey(item))?.members.length}
+                    </button>}
                   <ManualPrivacyTag kind="result" id={item.id} inherited={outputIsPrivate(item,privacyMarks) && !isMarked(privacyMarks,'result',item.id)} />
                   <div className="flex flex-wrap items-center gap-1">
                     <Button variant="outline" size="sm" onClick={() => openGroup(item)}><Grid2X2Icon />

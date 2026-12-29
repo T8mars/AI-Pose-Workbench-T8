@@ -31,7 +31,10 @@ if (location.pathname === '/setup.html') {
       return () => ipcRenderer.removeListener('health:sample', receive)
     },
   })
-  contextBridge.exposeInMainWorld('desktopDiagnostics', { status: () => ipcRenderer.invoke('desktop:diagnostics') })
+  contextBridge.exposeInMainWorld('desktopDiagnostics', {
+    status: () => ipcRenderer.invoke('desktop:diagnostics'),
+    showUpdate: () => ipcRenderer.invoke('desktop:show-update'),
+  })
   contextBridge.exposeInMainWorld('desktopGalleryStorage', {
     status: () => ipcRenderer.invoke('gallery-storage:status'),
     move: () => ipcRenderer.invoke('gallery-storage:move'),

@@ -167,6 +167,8 @@ test('recipe continuation requires supported, non-mask snapshots and local refer
   item.snapshot.recipe.extraImages![0].url = 'https://example.invalid/image.png'
   assert.equal(canRestoreSurveyRecipe(item), false)
   item.snapshot.recipe.extraImages![0].url = png
+  item.snapshot.recipe.editBranch = { target: 'extra' } as NonNullable<GenerationSnapshot['recipe']['editBranch']>
+  assert.equal(canRestoreSurveyRecipe(item), false)
   item.snapshot.recipe.editBranch = { target: 'mask' } as NonNullable<GenerationSnapshot['recipe']['editBranch']>
   assert.equal(canRestoreSurveyRecipe(item), false)
 })

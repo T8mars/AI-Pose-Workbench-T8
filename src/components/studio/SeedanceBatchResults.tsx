@@ -39,7 +39,10 @@ const PAGE_SIZE = 12
 
 export type BatchLocator = (batchId: string, itemId: string) => boolean
 
-export function SeedanceBatchResults({ state, history, zoom, compare, targetBatch, targetItem: requestedItem, locateRef }: {
+import { hasLook } from '@/lib/reusePose'
+
+export function SeedanceBatchResults({ reuse, state, history, zoom, compare, targetBatch, targetItem: requestedItem, locateRef }: {
+  reuse?: (item: GenerationHistoryItem)=>void
   locateRef?: Ref<BatchLocator>
   targetBatch?: string
   targetItem?: string
@@ -135,7 +138,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
         </div>}
       </div>
       {error && <p role="alert" className="break-words text-xs text-destructive">{t(error)}</p>}
-      {batch && <BatchResultGrid key={pageKey} batch={batch} targetItem={targetItem} state={state} history={history} zoom={zoom} compare={compare}
+      {batch && <BatchResultGrid reuse={reuse} key={pageKey} batch={batch} targetItem={targetItem} state={state} history={history} zoom={zoom} compare={compare}
         savedPage={pagePositions.get(pageKey)} setPage={index => setPagePositions(previous => new Map(previous).set(pageKey, index))}
         checked={new Set(selected)} select={ids => setMarks(new Map(ids.map(id => [id, generations.get(id)])))} toggle={(id) => setMarks((previous) => {
           const next = new Map(previous)
@@ -147,7 +150,7 @@ export function SeedanceBatchResults({ state, history, zoom, compare, targetBatc
   )
 }
 
-function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, checked, toggle, select, savedPage, setPage }: Parameters<typeof SeedanceBatchResults>[0] & {
+function BatchResultGrid({ reuse, state, batch, history, zoom, compare, targetItem, checked, toggle, select, savedPage, setPage }: Parameters<typeof SeedanceBatchResults>[0] & {
   batch: SeedanceBatch; checked: ReadonlySet<string>; toggle: (id: string) => void; select: (ids: string[]) => void
   savedPage?: number; setPage: (index: number) => void
 }) {
@@ -165,6 +168,11 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
   const pageSelection = batch.items.slice(start, end).filter(item => checked.has(item.id)).length
   const { busy, paused, drive, progress, submissionPaused } = state
   const provider = batchProvider(batch)
+  const limited = privacyReady && provider !== 'seedance' ? batch.items.filter(item => {
+    if (!isRunningHubCapacityHold(item)) return false
+    const recipe = (item.variant?.snapshot ?? batch.snapshot).recipe
+    return !jobIsPrivate(item.id, recipe, privacyMarks) && !(safeMode && recipeHasRestrictedReference(recipe))
+  }) : []
   const model = batch.snapshot.models[provider]?.model
   const modelLabel = PROVIDER_META[provider].models.find(entry => entry.value === model)?.label || model || '—'
   const complete = batch.items.filter((item) => item.status === 'done').length
@@ -224,6 +232,11 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
       actions={<div className="flex flex-wrap items-center justify-end gap-2">
         <span className="text-xs text-muted-foreground">{t(PROVIDER_META[batchProvider(batch)].name)}</span>
         <span role="status" className="text-xs tabular-nums text-muted-foreground">{t('已完成 {done}/{total}', { done: complete, total: batch.items.length })}</span>
+        {limited.length > 1 && <Button variant="outline" size="sm" onClick={() => {
+          if (window.confirm(t('将本批明确未接单的 {n} 项移回待提交？不自动发送，其他任务不变。', { n: limited.length }))) {
+            void drive({ stageLimited: { batchId: batch.id, ids: limited.map(i => i.id) } })
+          }
+        }}>{t('限流 {n} 项移回待提交', { n: limited.length })}</Button>}
         {batch.director && resultCount > 0 && <Button variant="outline" size="sm" asChild>
           <Link to="/history" search={{ survey: batch.id }}><ScanSearchIcon />{t('整组选片')}</Link>
         </Button>}
@@ -293,10 +306,12 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
           const savedFailed = item.failure === 'save' || Boolean(rescue)
           const isAuthorized = state.authorizedIds.has(item.id)
           const abandoned = abandonedTracking(item)
-          const actionLabel = item.skipped ? '已跳过' : savedFailed ? '已出图 · 本机未保存' : item.failure === 'download'
+          const conflict = item.status === 'attention' && item.failure === 'query' && item.task && 'needsReview' in item.task && item.task.needsReview
+          const actionLabel = conflict ? '需核对' : item.skipped ? '已跳过' : savedFailed ? '已出图 · 本机未保存' : item.failure === 'download'
             ? '已出图 · 未取回图片' : item.status === 'running' && paused ? '已暂停' : STATUS[item.status]
           const capacityHold = isRunningHubCapacityHold(item)
-          const guidance = item.skipped ? undefined : batchFailureGuidance(item)
+          const guidance = conflict ? '需核对：平台同时返回了错误和任务编号。请只查询原任务，不要重复提交。'
+            : item.skipped ? undefined : batchFailureGuidance(item)
           const rejection = item.status === 'failed' && item.failure === 'rejected' ? item.runningHubRejection : undefined
           const rejectionHint = rejection && runningHubRejectionHint(rejection)
           const needsAttention = item.status === 'unknown' || item.status === 'attention'
@@ -326,6 +341,8 @@ function BatchResultGrid({ state, batch, history, zoom, compare, targetItem, che
                   <Button variant="ghost" size="icon-sm" title={t('对比参考')} aria-label={t('对比参考')} onClick={() => compare(result)}><ScanSearchIcon /></Button>
                   <RetainHistoryButton item={result} />
                   <GalleryPublishButton item={result} />
+                  {reuse&&hasLook(result)&&<Button size="sm" variant="outline" type="button" data-ref-open
+                    className="min-w-0 max-w-full text-xs" onClick={()=>reuse(result)}>{t('用这组只换姿势')}</Button>}
                   <EditBranchButton item={result} compact />
                   <LocalInpaintButton item={result} compact />
                 </div>

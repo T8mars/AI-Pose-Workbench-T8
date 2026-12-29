@@ -20,6 +20,7 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
  const css=tw.build(classes)
  const stub=`
  export const useStudio=()=>window.studio,toast={error(){},success(){}}
+ export const useQueryClient=()=>({}),validateReferences=async()=>{}
  export const useQuery=({key})=>({data:window[key]})
  export const portraitsQuery={key:'persons'},costumesQuery={key:'outfits'},posesQuery={key:'poses'}
  export const isNsfwCostume=()=>false,isNsfwPose=()=>false,isT8Portrait=()=>false,isT8Pose=()=>false
@@ -50,10 +51,17 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
    window.studio={hydrated:true,recipe:{portrait:face,pose:p,costume:null},photoLocks:{pose:locked},privacyReady:true,privacyMarks:{},safeMode:false,
     customFaces:local,customCostumes:local,customPoses:local,fanCostumes:{ready:true,items:[outfit]},poseDepthMode:true,
     shortcuts:{data:{portrait:{starred:[]},costume:{starred:[]},pose:{starred:[]}}},
+    referenceEdits:{apply:(_,patch)=>{logs.push(...Object.keys(patch));return true}},
     setPortrait:()=>logs.push('portrait'),setCostume:()=>logs.push('costume'),setPose:()=>logs.push('pose')}
-   return <><ReferenceGalleryPicker openSlot={slot} onOpenSlot={pick} canGenerate onGenerate={()=>logs.push('generate')}/>
+   return <><ReferenceGalleryPicker openSlot={slot} onOpenSlot={pick} />
     <PoseIdentityGuard/>
-    <CustomReferenceUpload label="上传测试" ready onOpen={()=>logs.push('open')} upload={async files=>(logs.push('upload'),{count:files.length,skipped:[]})}/>
+    <CustomReferenceUpload label="上传测试" ready onOpen={()=>logs.push('open')} upload={async files=>{
+      logs.push('review')
+      return {fresh:files.length,sameName:0,within:0,existing:0,skipped:[],
+        commit:async ({keepCopies,privateBatch})=>{
+          logs.push([keepCopies,privateBatch]);return files.length
+        }}
+    }}/>
     <CustomReferenceGrid items={[p]} title="测试库" ready error="" itemName={x=>x.姿势名称} toggle={()=>logs.push('toggle')}
      remove={()=>new Promise(resolve=>window.removeDone=resolve)} onRemoved={()=>logs.push('removed')} />
    </>
@@ -64,7 +72,7 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
   bundle:true,jsx:'automatic',tsconfig:'tsconfig.app.json',platform:'browser',minify:true,
   define:{'import.meta.env':'{}','process.env.NODE_ENV':'"production"'},
   plugins:[{name:'fixture',setup(b){
-   b.onResolve({filter:/^(@tanstack\/react-query|@\/(store\/studioStore|api\/gallery|lib\/(fanPackStorage|notifications|fanCostumePack)|components\/common\/(ManualPrivacyTag|ZoomViewport)))$/},()=>({namespace:'test',path:'stub'}))
+   b.onResolve({filter:/^(@tanstack\/react-query|@\/(store\/studioStore|api\/gallery|lib\/(fanPackStorage|notifications|fanCostumePack|validateReferences)|components\/common\/(ManualPrivacyTag|ZoomViewport)))$/},()=>({namespace:'test',path:'stub'}))
    b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:stub}))
   }}]})
  process.stdout.write(JSON.stringify({js:result.outputFiles[0].text,css}))
@@ -92,7 +100,8 @@ def verify(browser, assets):
     page.get_by_role("tab", name="服装").click()
     page.get_by_role("button", name="本地包").click()
     page.locator('button[title="套装测试"]').click()
-    pending_blocked = button("完成并生成").is_disabled()
+    pending_blocked = button("完成选图").is_disabled()
+    assert pending_blocked and button("完成并生成").count() == 0
     page.keyboard.press("Escape")
     dialog.wait_for(state="hidden")
     page.evaluate("window.finish()")
@@ -102,9 +111,11 @@ def verify(browser, assets):
     button("从图库选择").click()
     page.locator('button[title="套装测试"]').click()
     page.evaluate("window.finish()")
+    page.locator('button[title="套装测试"][aria-pressed="true"]').wait_for()
+    assert page.evaluate("logs")==[]
+    button("完成选图").click()
     page.wait_for_function("logs.length===1")
     assert page.evaluate("logs.splice(0)") == ["costume"]
-    button("完成").click()
     dialog.wait_for(state="hidden")
     button("遮挡姿势图人脸").click()
     img = page.get_by_alt_text("待遮挡的姿势参考")
@@ -130,8 +141,23 @@ def verify(browser, assets):
     before = page.evaluate("logs.slice()")
     sample = {"name":"local.png","mimeType":"image/png","buffer":b"fixture"}
     picker.set_input_files(sample)
-    picker.set_input_files(sample)
-    assert page.evaluate("logs.slice(-4)") == ["open","upload","open","upload"]
+    review = page.get_by_role("dialog", name="导入前核对")
+    review.wait_for()
+    assert page.evaluate("logs.slice()") == ["review"]
+    button("取消").click()
+    review.wait_for(state="hidden")
+    assert page.evaluate("logs.slice()") == ["review"]
+    for private in (True, False):
+        picker.set_input_files(sample)  # The same image must be selectable again.
+        review.wait_for()
+        checkbox = review.get_by_role("checkbox", name="本批新记录标为私密")
+        assert not checkbox.is_checked()
+        if private:
+            checkbox.check()
+        assert page.evaluate("logs.at(-1)") == "review"
+        button("确认导入 (1)").click()
+        review.wait_for(state="hidden")
+    assert page.evaluate("logs.slice()") == ["review", "review", [False, True], "open", "review", [False, False], "open"]
     button("预览 动作测试").click()
     page.evaluate("setLocked(true)")
     page.wait_for_function("window.studio.photoLocks.pose")

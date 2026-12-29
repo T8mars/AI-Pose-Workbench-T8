@@ -31,7 +31,7 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
  const square=image(400,400),wide=image(960,160),tall=image(160,960)
  const a={id:'a',imageUrl:wide,provider:'gpt',model:'test',recipeSummary:'A',
     snapshot:{recipe:{extraImages:[{name:'竖向',id:'x',url:tall},{name:'方图',id:'y',url:square}]}}}
- const b={id:'b',imageUrl:tall,provider:'gpt',model:'test',recipeSummary:'B'}
+ const b={id:'b',imageUrl:tall,provider:'gpt',model:'test',recipeSummary:'B demo-key'}
  function Demo(){
    const [open,setOpen]=useState('')
    const [index,setIndex]=useState(0)
@@ -55,7 +55,7 @@ const read=f=>fs.readFileSync('src/'+f,'utf8')
   define:{'import.meta.env':'{}','process.env.NODE_ENV':'"production"'},
   plugins:[{name:'fixture',setup(b){
    b.onResolve({filter:/^@\/store\/studioStore$/},()=>({namespace:'test',path:'stub'}))
-   b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:"export const useStudio=()=>({privacyReady:true,safeMode:false})"}))
+   b.onLoad({filter:/.*/,namespace:'test'},()=>({contents:"export const useStudio=()=>({privacyReady:true,safeMode:false,apiConfig:{providers:{gpt:{apiKey:'demo-key',baseUrl:'https://fixture.invalid'}}}})"}))
   }}]})
  process.stdout.write(JSON.stringify({js:result.outputFiles[0].text,css}))
 })()
@@ -221,6 +221,8 @@ def verify(page):
     button("pair").click()
     region.wait_for()
     settle()
+    assert "没有完整快照" in dialog.inner_text()
+    assert 'demo-key' not in dialog.evaluate("el=>el.outerHTML")
     for pane in page.get_by_role("region").all():
         assert pane.evaluate("el=>el.clientHeight")>=140
     button("滑杆").click()

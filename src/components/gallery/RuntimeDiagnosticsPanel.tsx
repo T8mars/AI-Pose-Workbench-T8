@@ -5,7 +5,7 @@ import { t } from '@/i18n'
 import { isLoopbackEntry, runtimeReceipt, runtimeVersion, type DesktopRuntimeInfo, type RuntimeMode } from '@/lib/runtimeReceipt'
 
 declare global {
-  interface Window { desktopDiagnostics?: { status: () => Promise<DesktopRuntimeInfo> } }
+  interface Window { desktopDiagnostics?: { status: () => Promise<DesktopRuntimeInfo>; showUpdate?: () => Promise<boolean> } }
 }
 
 type Diagnostic = {
@@ -55,6 +55,7 @@ export function RuntimeDiagnosticsPanel() {
     } catch { setMessage(t('无法访问剪贴板')) }
   }
 
+  const update = info?.native?.update
   const unknown = t('未报告')
   const modes = {desktop: t('桌面客户端'), launcher: t('本地浏览器启动器'), web: t('浏览器页面')}
   const rows = [
@@ -69,6 +70,16 @@ export function RuntimeDiagnosticsPanel() {
   ]
   return <Section title={t('当前运行诊断')} className="@lg/section:grid-cols-1">
     <div className="space-y-3 rounded-2xl bg-background p-4 text-sm">
+      {update && runtimeVersion(update.version) && info?.native && <div className="flex flex-wrap items-center gap-2 rounded-lg border p-3">
+        <strong>{t('当前运行 v{v}',{v:info.native.version})}</strong>
+        <span>· {t(update.stage==='ready'?'已验证可启动 v{v}':update.stage==='preparing'?'正在下载并重组 v{v}':'正在准备更新 v{v}',{v:update.version})}</span>
+        {update.stage==='ready' && window.desktopDiagnostics?.showUpdate && <Button type="button" variant="outline" size="sm"
+          onClick={async()=>{
+            const ok = await window.desktopDiagnostics?.showUpdate?.().catch(()=>false)
+            setMessage(ok?'':t('新版文件已变动，请重新检查。'))
+            setRefresh(v=>v+1)
+          }}>{t('打开新版位置')}</Button>}
+      </div>}
       <dl className="grid gap-2 sm:grid-cols-2">{rows.map(([label, value]) =>
         <div key={label}><dt className="text-xs text-muted-foreground">{label}</dt><dd className="break-all">{value || unknown}</dd></div>)}</dl>
       {info?.pageVersion && info.native?.version && info.pageVersion !== info.native.version &&

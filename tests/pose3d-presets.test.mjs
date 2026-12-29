@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import * as T from '../public/assets/pose3d/three.module.mjs'
 import {GLTFLoader} from '../public/assets/pose3d/GLTFLoader.mjs'
+import {armKeys,createArmTransfer} from '../public/assets/pose3d/arm-transfer.mjs'
+import {defaultProp} from '../public/assets/pose3d/props.mjs'
 import {mapHumanoid} from '../public/assets/pose3d/mapping.mjs'
 import {createPoseControls} from '../public/assets/pose3d/kinematics.mjs'
 import {POSE_PRESETS,POSE_PRESET_BY_ID} from '../public/assets/pose3d/pose-presets.mjs'
@@ -62,4 +64,62 @@ test('the named movement is present on the real armature, including V fingers an
  }
  ctrl.preset('自然站立');ctrl.hand('hand_l','双指V');checkV()
  ctrl.preset('peace');checkV()
+})
+
+test('single-arm preview is read-only, moves only the 19 selected joints, retains three locks and survives the next drag',async()=>{
+ const {ctrl,host,bones}=await create(),apply=createArmTransfer(host,bones,ctrl)
+ ctrl.preset('boxing-guard')
+ for(const key of ['hand_r','foot_l','foot_r'])ctrl.lock(key,key.startsWith('hand')?'wrist':'sole')
+ const before=ctrl.state(),locations=Object.fromEntries(Object.keys(bones).map(k=>[k,wp(bones[k])]))
+ const plan=apply.setup('l','boxing-jab')
+ assert.deepEqual(ctrl.state(),before)
+ assert.deepEqual(plan.warnings,[])
+ assert.ok(Math.abs(plan.shift-.339)<.001)
+ assert.equal(plan.kept,3)
+ const group=armKeys(bones,'l')
+ assert.equal(group.length,19)
+ assert.equal(group.filter(x=>/_0[123]_l$/.test(x)).length,15)
+ assert.equal(Object.keys(bones).length-group.length,34)
+ apply.apply('l','boxing-jab')
+ const after=ctrl.state()
+ assert.deepEqual(after.locks,before.locks)
+ assert.equal(after.poles.hand_l,undefined)
+ for(const [name,bone] of Object.entries(bones)){
+  if(group.includes(name))assert.deepEqual(after.q[name],plan.full.q[name])
+  else{
+   assert.deepEqual(after.q[name],before.q[name])
+   assert.equal(wp(bone).distanceTo(locations[name]),0,name)
+  }
+ }
+ ctrl.move('hand_l',new T.Vector3(.005,.003,.001))
+ assert.equal(ctrl.limbAudit().filter(c=>c.status==='ok').length,3)
+ assert.ok(Object.values(ctrl.state().q).flat().every(Number.isFinite))
+ ctrl.restore(before)
+ assert.deepEqual(ctrl.state(),before)
+ assert.throws(()=>ctrl.trial(()=>{ctrl.preset('seat');throw Error('renderer unavailable')}),/renderer/)
+ assert.deepEqual(ctrl.state(),before)
+})
+test('unsafe or indistinguishable transfers fail closed and never change the current skeleton',async()=>{
+ const {ctrl,host,bones}=await create(),arm=createArmTransfer(host,bones,ctrl)
+ for(const [source,donor,side,message] of [
+  ['stretch-seated','rest','l',/地面/],['crawl','rest','l',/支撑/],
+  ['rest','hip','r',/穿插/],['rest','seat','l',/相同/],
+  ['rest','not-a-preset','r',/预设/],['rest','boxing-jab','x',/左臂/],
+ ]){
+  ctrl.preset(source)
+  const before=ctrl.state()
+  assert.throws(()=>arm.apply(side,donor),message)
+  assert.deepEqual(ctrl.state(),before)
+ }
+ ctrl.preset('boxing-guard')
+ const before=ctrl.state()
+ const rail=defaultProp('rail')
+ assert.throws(()=>arm.apply('l','boxing-jab',{support:{...rail,contacts:['hand_l']}}),/支撑/)
+ const hand=ctrl.trial(()=>{arm.apply('l','boxing-jab');return wp(bones.hand_l)})
+ assert.throws(()=>arm.apply('l','boxing-jab',{support:{...rail,x:hand.x,z:hand.z,railHeight:hand.y+.028}}),/道具/)
+ assert.deepEqual(ctrl.state(),before)
+ ctrl.lock('hand_l','wrist')
+ const locked=ctrl.state()
+ assert.throws(()=>arm.apply('l','boxing-jab'),/固定/)
+ assert.deepEqual(ctrl.state(),locked)
 })

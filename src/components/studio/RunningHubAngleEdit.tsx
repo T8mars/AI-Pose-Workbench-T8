@@ -1,3 +1,4 @@
+import { LocalBlobImage } from './LocalBlobImage'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
@@ -8,9 +9,10 @@ import { rasterImageMime } from '@/lib/imageFiles'
 import { rasterCanvas } from '@/lib/localInpaintBrowser'
 import { INPAINT_MAX_PIXELS, INPAINT_MAX_SIDE } from '@/lib/localInpaintRaster'
 import { buildAngleProtectedPreview, matchesAngleProtection, readAngleMaskMatte, type AngleProtectionScope, type AngleProtectedPreview } from '@/lib/runningHubAngleProtection'
+import { RunningHubPlanCheck } from './RunningHubPlanCheck'
 import { RH_UPLOAD_BYTES, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_ANGLE_MODEL_NAME, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import { angleTaskHandle, readAngleReceipt, RH_ANGLE_LOCK, RH_ANGLE_RECEIPT, writeAngleReceipt, type AngleReceipt } from '@/lib/runningHubAngleReceipt'
-import { prepareRunningHubAngleEdit, resumeRunningHubTask, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type RunningHubAngleEditImages } from '@/services/runningHub'
+import { prepareRunningHubAngleEdit, resumeRunningHubTask, RunningHubReceiptConflict, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type RunningHubAngleEditImages } from '@/services/runningHub'
 
 const roles = {base:'编辑底图', front:'正面参考', left:'左侧参考', right:'右侧参考', mask:'PNG 遮罩', single:'单张参考图'} as const
 type Role = keyof typeof roles
@@ -23,12 +25,6 @@ type ProtectedDisplay = AngleProtectedPreview & {
 const roleOrder: Record<ReferenceMode, readonly Role[]> = {
   multiple: ['base','front','left','right','mask'],
   single: ['base','single','mask'],
-}
-
-function FilePreview({file, label}: {file:File;label:string}) {
-  const [url,setUrl]=useState('')
-  useEffect(()=>{const src=URL.createObjectURL(file);setUrl(src);return ()=>URL.revokeObjectURL(src)},[file])
-  return url ? <img src={url} alt={label} className="size-12 shrink-0 rounded border bg-muted object-contain"/> : null
 }
 
 function AngleWipe({raw,preview,onInspected}: {raw:string;preview:AngleProtectedPreview;onInspected:()=>void}){
@@ -216,7 +212,10 @@ export function RunningHubAngleEdit({provider,keys,privateDraft,disabled}: {
       let receiptTask
       try {receiptTask=await submitRunningHubGeneration(prepared,key,signal)}
       catch(e) {
-        if(e instanceof RunningHubRejectedError) store(null)
+        if(e instanceof RunningHubReceiptConflict) {
+          store({...record,state:'pending',taskId:e.task.taskId,needsReview:true})
+          setConfirmed(false)
+        } else if(e instanceof RunningHubRejectedError) store(null)
         throw e
       }
       const pending:AngleReceipt={...record,state:'pending',taskId:receiptTask.taskId}
@@ -313,6 +312,7 @@ export function RunningHubAngleEdit({provider,keys,privateDraft,disabled}: {
       </section>}
       {storageIssue && <p role="alert" className="text-destructive">{storageIssue}</p>}
       {receipt ? <section className="space-y-3 rounded-lg border p-3 text-sm" aria-label={t('多角编辑任务记录')}>
+        {receipt.state==='pending' && receipt.needsReview && <p role="alert">{t('需核对：平台同时返回了错误和任务编号。请只查询原任务，不要重复提交。')}</p>}
         {receipt.state==='unknown' ? <>
           <p>{t('提交结果未知。请在原地区核对任务，不要重复提交。')}</p>
           <Input value={manual} onChange={e=>setManual(e.target.value)} disabled={!!control} inputMode="numeric" aria-label={t('原任务编号')} placeholder={t('填入已核对的原任务编号')} />
@@ -358,7 +358,7 @@ export function RunningHubAngleEdit({provider,keys,privateDraft,disabled}: {
                 </label>
               </div>
               {file && <div className="mt-1 flex items-center gap-2">
-                <FilePreview file={file} label={t(roles[role])} />
+                <LocalBlobImage file={file} alt={t(roles[role])} className="size-12 shrink-0 rounded border bg-muted object-contain" />
                 <span className="min-w-0 flex-1 truncate" title={file.name}>{file.name}</span>
                 <Button type="button" size="sm" variant="ghost" disabled={!!control} aria-label={t('移除 {role}',{role:t(roles[role])})}
                   onClick={()=>{setFiles(previous=>{const next={...previous};delete next[role];return next});setConfirmed(false)}}>{t('移除')}</Button>
@@ -368,6 +368,11 @@ export function RunningHubAngleEdit({provider,keys,privateDraft,disabled}: {
         </div>
         <label className="grid gap-1 text-sm">{t('多角编辑提示词')}<Textarea aria-label={t('多角编辑提示词')} value={prompt}
           disabled={!!control||privateDraft} onChange={e=>{setPrompt(e.target.value);setConfirmed(false)}} /></label>
+        {provider && !privateDraft && ready && !control && <RunningHubPlanCheck
+          provider={provider} apiKey={keys[provider]} model={RUNNINGHUB_ANGLE_MODEL_NAME}
+          angleSlots={referenceMode==='single'?[roles.base,roles.single,roles.single,roles.single,roles.mask]:
+            [roles.base,roles.front,roles.left,roles.right,roles.mask]}
+          rows={[{refs:[]}]} inputs={[referenceMode,...activeRoles.map(role=>files[role])]} />}
         {!ready && <p className="text-xs text-muted-foreground">{t('还需选择：{roles}',{roles:missing.map(role=>t(roles[role])).join('、')})}</p>}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={confirmed} disabled={!!control||!ready||privateDraft}
           onChange={e=>setConfirmed(e.target.checked)} />{t('我确认将所选图片和编辑提示词发送给该地区的 RunningHub。')}</label>

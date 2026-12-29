@@ -220,6 +220,26 @@ export function comfySettingsAddress(baseUrl: string, draft?: string) {
 
 /** Explicit Save retries the store's best-effort autosave and verifies the
  * exact value. Never leak storage exceptions or connection details into UI. */
+// Settings tabs are local buffers, not global mutations. Applying one tab must
+// never write another tab's key or overwrite a job's newer unrelated settings.
+export type SettingsBuffer = {
+  endpoint?: Partial<ApiConfig['providers'][ImageProviderId]>
+  useProxy?: boolean
+  imagePassMode?: ApiConfig['imagePassMode']
+}
+export function previewApiSettings(current: ApiConfig, id: ImageProviderId, draft: SettingsBuffer = {}): ApiConfig {
+  const globalFields = id === 'gpt' || id === 'gemini' || id === 'qwen' || id === 'doubao'
+  return {
+    ...current, activeProvider: id,
+    useProxy: ((globalFields || id === 'pixai') ? draft.useProxy : undefined)
+      ?? (id === current.activeProvider ? current.useProxy : shouldEnableProxyByDefault(id)),
+    imagePassMode: globalFields && draft.imagePassMode ? draft.imagePassMode : current.imagePassMode,
+    providers: { ...current.providers, [id]: { ...current.providers[id], ...draft.endpoint } },
+    ...(id === 'pixai' && draft.endpoint?.model && draft.endpoint.model !== current.providers.pixai.model
+      ? { pixaiParams: { ...current.pixaiParams, mode: 'default' as const } } : {}),
+  }
+}
+
 export function saveApiSettings(config: ApiConfig, portDraft?: string, storage?: Pick<Storage, 'setItem' | 'getItem'>):
   { ok: true; config: ApiConfig } | { ok: false; issue: 'model' | 'port' | 'address' | 'storage' } {
   const current = config.providers[config.activeProvider]

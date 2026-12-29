@@ -54,7 +54,7 @@ export function moveExtraReference(recipe: RecipeState, id: string, direction: -
   return { ...recipe, extraImages }
 }
 
-function sameReference(left: RequestReference | undefined, right: RequestReference | undefined): boolean {
+export function sameReference(left: RequestReference | undefined, right: RequestReference | undefined): boolean {
   if (!left || !right) return left === right
   if (left.kind === 'sheet' || right.kind === 'sheet') {
     return left.kind === 'sheet' && right.kind === 'sheet' && left.members.length === right.members.length &&

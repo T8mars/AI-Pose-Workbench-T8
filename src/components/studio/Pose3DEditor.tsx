@@ -1,10 +1,12 @@
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKey } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKey } from 'react'
 import { Box } from 'lucide-react'
 import { useBlocker } from '@tanstack/react-router'
 import { Button } from '@/components/ui/button'
 import { useStudio } from '@/store/studioStore'
 import { discardUnusedPoseScene, knownPoseModel, persistScene, reopenScene, type Output, type ScenePose, type Rig, type PoseCapabilities, type SupportPreset } from '@/lib/pose3dSession'
+import { Pose3DArmPanel } from './Pose3DArmPanel'
 import { usePoseInspection } from './Pose3DLimbPanel'
+import { PoseTrace,type TraceControls } from './PoseTrace'
 import { Pose3DSupportPanel } from './Pose3DSupportPanel'
 import { Pose3DProjectPanel, downloadLocalBlob } from './Pose3DProjectPanel'
 import { exportPoseProject, inspectPoseProject, MAX_POSE_MODEL, MAX_POSE_PROJECT, poseProjectFilename, poseSha, type PoseProject } from '@/lib/pose3dProject'
@@ -14,11 +16,15 @@ import { toast } from '@/lib/notifications'
 import './pose3d.css'
 
 const moduleUrl='/assets/pose3d/rig.mjs'
+function PoseAction({title,action,selected}:{title:string;action:()=>void;selected?:boolean}) {
+ return <button type="button" onClick={action} aria-pressed={selected} className={selected?'on':''}>{title}</button>
+}
+
 const views=['正面','俯视','仰视','侧面','斜侧']
 type Preset={id:string;name:string;group:string;tags:string}
 type Engine={createRig:(c:HTMLCanvasElement,fn:(k:string,v:string)=>void)=>Promise<Rig>;label:(name:string)=>string;posePresets?:Preset[];poseFrames:readonly PoseFrame[];supportPresets:readonly SupportPreset[]}
 type ReviewedProject={archive:PoseProject;blob:Blob|null;needsModel?:boolean}
-type Pending={type:'close'|'builtin'}|{type:'import';file:File}|{type:'project';review:ReviewedProject}
+type Pending={type:'close'|'builtin'}|{type:'preset';id:string;name:string}|{type:'import';file:File}|{type:'project';review:ReviewedProject}
 const why=(e:unknown)=>e instanceof Error?e.message:String(e)
 const common=['Root','pelvis','spine_03','head','lowerarm_l','lowerarm_r','hand_l','hand_r','calf_l','calf_r','foot_l','foot_r']
 const fingerNames=/^(thumb|index|middle|ring|pinky)_/
@@ -42,15 +48,36 @@ function downloadPoseZip(bytes:Uint8Array,name:string){
 
 export function Pose3DEntry({initial,label}:{initial?:PoseItem|null;label?:string}={}){
  const [open,setOpen]=useState(false),trigger=useRef<HTMLButtonElement>(null)
- const {recipe,setPose}=useStudio()
+ const {recipe,setPose,photoLocks,setPhotoLocks}=useStudio()
+ const latest=useRef({recipe,photoLocks})
+ useLayoutEffect(()=>{latest.current={recipe,photoLocks}},[recipe,photoLocks])
+ // A 3D edit may take minutes. Only the explicit "use" action may ask to
+ // unlock this slot. A late capture must never overwrite another change.
+ function usePose(pose:PoseItem):false|void {
+  if(recipe!==latest.current.recipe||photoLocks!==latest.current.photoLocks)return false
+  if(!recipe.pose||!photoLocks.pose)return setPose(pose)
+  if(!window.confirm('合成台的姿势已固定。解除姿势固定并换成这张 3D 参考吗？人像和服装不会改变。'))return false
+  setPhotoLocks({...photoLocks,pose:false})
+  let changed=false
+  try{
+   changed=setPose(pose)!==false
+   if(!changed)return false
+  }finally{if(!changed)setPhotoLocks(photoLocks)}
+ }
  const item=initial===undefined?recipe.pose:initial
- const leave=()=>{setOpen(false);requestAnimationFrame(()=>trigger.current?.focus({preventScroll:true}))}
+ const returnFocus=useRef(false)
+ useLayoutEffect(()=>{
+  if(!open&&returnFocus.current){returnFocus.current=false;trigger.current?.focus({preventScroll:true})}
+ },[open])
+ const leave=()=>{returnFocus.current=true;setOpen(false)}
  return <><Button ref={trigger} type="button" variant="outline" onClick={()=>setOpen(true)}><Box/>{label||(item?.pose3dSceneId?'编辑 3D 姿势':'3D 摆姿')}</Button>
- {open&&<Editor initial={item} leave={leave} use={setPose}/>}</>
+ {open&&<Editor initial={item} leave={leave} use={usePose}/>}</>
 }
 
 function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;leave:()=>void;use:(x:PoseItem)=>void|false}){
  const dialog=useRef<HTMLDialogElement>(null),canvas=useRef<HTMLCanvasElement>(null),file=useRef<HTMLInputElement>(null)
+ const trace=useRef<TraceControls>(null)
+ const [traceMount,setTraceMount]=useState<HTMLDivElement|null>(null)
  const safeButton=useRef<HTMLButtonElement>(null),priorFocus=useRef<HTMLElement|null>(null)
  const rig=useRef<Rig|null>(null),model=useRef<Blob|null>(null)
  const [surface,setSurface]=useState<{rig:Rig;engine:Engine}|null>(null)
@@ -62,6 +89,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  const history=useRef<{back:ScenePose[];forward:ScenePose[]}>({back:[],forward:[]})
  const [version,refresh]=useState(0),[source,setSource]=useState('正在打开 3D 场景…'),[keys,setKeys]=useState<string[]>([])
  const inspection=usePoseInspection(version)
+ useEffect(()=>{trace.current?.hide()},[inspection.inspecting])
  const [caps,setCaps]=useState(NO_CAPS),[detail,setDetail]=useState('')
  const [part,setPart]=useState('hand_r'),[canPose,setCanPose]=useState(false),[mode,setMode]=useState<'pose'|'camera'>('pose')
  const [presetGroup,setPresetGroup]=useState('全部'),[presetSearch,setPresetSearch]=useState(''),[presetId,setPresetId]=useState('')
@@ -87,12 +115,12 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   const s=from.at(-1);if(!s)return
   inspection.back()
   const prev=r.pose()
-  try{r.restore(s);from.pop();to.push(prev);dirty.current=true;bump()}catch(e){say('无法恢复这一步：'+why(e))}
+  try{r.restore(s);trace.current?.hide();from.pop();to.push(prev);dirty.current=true;bump()}catch(e){say('无法恢复这一步：'+why(e))}
  }
- function edit(f:(r:Rig)=>void){
-  const r=rig.current;if(!r||!ready||busy||pending)return
+ function edit(f:(r:Rig)=>void,confirmed=false){
+  const r=rig.current;if(!r||!ready||busy||pending&&!confirmed)return
   const before=r.pose()
-  try{f(r);const now=r.pose();if(JSON.stringify(before)!==JSON.stringify(now))record(before,now)}catch(e){say('操作未完成：'+why(e))}
+  try{f(r);const now=r.pose();if(JSON.stringify(before.camera)!==JSON.stringify(now.camera))trace.current?.hide();if(JSON.stringify(before)!==JSON.stringify(now))record(before,now)}catch(e){say('操作未完成：'+why(e))}
  }
  async function loadModel(r:Rig,blob:Blob|null,id='builtin',s?:ScenePose,obsolete=()=>!active.current,project?:NonNullable<PoseProject['editor']>){
   inspection.back()
@@ -100,6 +128,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   if(obsolete())return
   if(lost.current)throw Error('图形环境不可用，请关闭后重开。')
   const ks=result.bones,sel=project?.controls.joint??(ks.includes('hand_r')?'hand_r':ks[0]||'')
+  trace.current?.clear()
   model.current=blob;history.current={back:[],forward:[]};setKeys(ks);setPart(sel);setGroup(common.includes(sel)?'常用':'全部')
   setPresetGroup('全部');setPresetSearch('');setPresetId('')
   const nextMode=result.supported?(project?.controls.mode??'pose'):'camera'
@@ -127,7 +156,7 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
      selectedJoint.current=v;setPart(v);setGroup(g=>inGroup(v,g)?g:'全部')
     }
     if(k==='status'||k==='lost')say(v)
-    if(k==='lost'){lost.current=true;setSurface(null);setReady(false);setSource('图形环境已中断');setPreview(null)}
+    if(k==='lost'){trace.current?.clear();lost.current=true;setSurface(null);setReady(false);setSource('图形环境已中断');setPreview(null)}
    })
    if(stale){r.dispose();return}rig.current=r
    if(!lost.current)setSurface({rig:r,engine:lib})
@@ -141,15 +170,34 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   }catch(e){if(!stale){setReady(false);setSource('场景未打开');say('无法打开场景：'+why(e))}}finally{if(!stale)setBusy(false)}})()
   return ()=>{stale=true;active.current=false;window.removeEventListener('beforeunload',unload);rig.current?.dispose();rig.current=null;dlg.close()}
  },[])
- useEffect(()=>{if(pending)safeButton.current?.focus()},[pending])
- function continueEditing(){setPending(null);requestAnimationFrame(()=>{const el=priorFocus.current;if(el?.isConnected&&!el.hidden&&el.getBoundingClientRect().width)el.focus();else canvas.current?.focus()})}
+ // Restore focus as the inert state clears, before the next input event.
+ // A frame callback here can steal a user's selection while renaming the pose.
+ useLayoutEffect(()=>{
+  if(pending){safeButton.current?.focus();return}
+  const el=priorFocus.current
+  if(!el)return
+  priorFocus.current=null
+  if(el.isConnected&&!el.hidden&&el.getBoundingClientRect().width)el.focus()
+  else canvas.current?.focus()
+ },[pending])
+ function applyPreset(id:string,name:string,confirmed=false){
+  const scene=panel.state
+  if(!confirmed&&scene&&(Object.keys(scene.locks).length||scene.support?.contacts.length)){
+   priorFocus.current=document.activeElement as HTMLElement
+   setPending({type:'preset',id,name});return
+  }
+  edit(x=>{x.preset(id);say('已应用「'+name+'」，未更改合成台参考。')},confirmed)
+ }
+ function continueEditing(){setPending(null)}
  function requestAction(action:Pending){
   if(pending||busy&&ready)return
   if(dirty.current){priorFocus.current=document.activeElement as HTMLElement;setPending(action)}else void perform(action)
  }
  async function perform(action:Pending){
+  priorFocus.current=null
   setPending(null)
   if(action.type==='close'){leave();return}
+  if(action.type==='preset'){applyPreset(action.id,action.name,true);return}
   const r=rig.current;if(!r||busy||lost.current)return
   setBusy(true)
   try{
@@ -274,11 +322,15 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
    }
    if(cropped.length&&!window.confirm(cropped.join('、')+'有裁切，确定按这个画面保存吗？'))return
    const rows=await persistScene({...r.pose(),outputSettings},model.current,title,output,shots,action!=='use')
-   if(action==='use'&&(!active.current||applyPose(rows[0])===false)){
-    await discardUnusedPoseScene(rows[0].pose3dSceneId!)
-    if(active.current)say('已取消替换，原姿势未改动。可继续编辑或存为我的姿势。')
-    return
-   }
+   if(action==='use'){
+     let applied=false
+     try{applied=active.current&&applyPose(rows[0])!==false}
+     finally{if(!applied)await discardUnusedPoseScene(rows[0].pose3dSceneId!)}
+     if(!applied){
+      if(active.current)say('已取消替换，原姿势未改动。可继续编辑或存为我的姿势。')
+      return
+     }
+    }
    if(!active.current)return
    dirty.current=false
    toast.success(action==='use'?'已替换姿势参考，未提交生成':action==='five'?'五张参考已保存到自定义姿势':'已保存到自定义姿势');leave()
@@ -297,7 +349,9 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  const currentFrame=engine?.poseFrames.find(frame=>frame.id===outputSettings.frame)
  const previewUrl=preview?.images[output]
  const label=(n:string)=>n==='Root'?'整体根（Root）':engine?.label(n)||n
- const btn=(title:string,f:()=>void,selected?:boolean)=><button key={title} type="button" onClick={f} aria-pressed={selected} className={selected?'on':''}>{title}</button>
+ function switchToView(v:string) {
+  trace.current?.hide();inspection.back();r?.view(v);setPreview(null)
+ }
  const nudge=(i:number,fine=small)=>edit(x=>{const a=(fine ? .005 : .03)*([1,3,5].includes(i)?-1:1);x.move(part,i<2?a:0,i===2||i===3?a:0,i>=4?a:0)})
  function dismissProjectReview(){
   setProjectReview(null);say('已关闭工程预览，当前场景未改动。')
@@ -327,19 +381,22 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
   if(i>=0){e.preventDefault();e.stopPropagation();nudge(i,small||e.shiftKey)}
  }
  const activeGroups=groups.filter(g=>keys.some(n=>inGroup(n,g)))
- const presets=!panel.external&&caps.calibrated?(engine?.posePresets??[]).filter(p=>p.group!=='基础'):[]
+ const presets=!panel.external&&caps.calibrated?(engine?.posePresets??[]):[]
  const categories=[...new Set(presets.map(p=>p.group))]
  const q=presetSearch.trim().toLowerCase()
  const visiblePresets=presets.filter(p=>(presetGroup==='全部'||p.group===presetGroup)&&(!q||[p.name,p.tags,p.group].join(' ').toLowerCase().includes(q)))
  const nextPreset=visiblePresets.find(p=>p.id===presetId)??visiblePresets[0]
  return <dialog ref={dialog} aria-labelledby="p3d-title" className="p3d" onCancel={e=>{e.preventDefault();escape()}} onKeyDown={onKeys}>
  <header><div><h2 id="p3d-title">3D 摆姿台</h2><small>{source}</small></div><button type="button" aria-label="关闭摆姿台" disabled={!!pending||busy&&ready} onClick={()=>requestAction({type:'close'})}>关闭</button></header>
- <div className="p3d-main" inert={!!pending}><div className="p3d-stage"><canvas ref={canvas} tabIndex={ready?0:-1} aria-label="3D 人体编辑视口" aria-describedby="p3d-hint" style={{pointerEvents:ready&&!busy?'auto':'none'}}/>{
+ <div className="p3d-main" inert={!!pending}><div className="p3d-stage"><canvas ref={canvas} tabIndex={ready?0:-1} aria-label="3D 人体编辑视口" aria-describedby="p3d-hint" style={{pointerEvents:ready&&!busy?'auto':'none'}}
+   onPointerDownCapture={()=>{if(mode==='camera')trace.current?.hide()}}
+   onWheelCapture={()=>{if(mode==='camera')trace.current?.hide()}}/>
+ <div ref={setTraceMount} className="p3d-trace-mount"/>{
  preview&&previewUrl&&<div className="p3d-preview">
   <img src={previewUrl} alt="实际输出参考图"/>
   <div className="p3d-preview-tools">
    <div role="group" aria-label="同机位通道预览">
-    {(Object.keys(outputNames) as Output[]).filter(key=>preview.images[key]).map(key=>btn(outputNames[key],()=>selOutput(key),output===key))}
+    {(Object.keys(outputNames) as Output[]).filter(key=>preview.images[key]).map(key=><PoseAction key={outputNames[key]} title={outputNames[key]} action={()=>selOutput(key)} selected={output===key}/>)}
    </div>
    <button type="button" onClick={()=>setPreview(null)}>返回编辑</button>
   </div>
@@ -350,58 +407,63 @@ function Editor({initial,leave,use:applyPose}:{initial:PoseItem|null|undefined;l
  <div className="p3d-row"><input hidden type="file" accept=".glb,.vrm,model/gltf-binary" ref={file} onChange={e=>chooseFile(e.target.files?.[0])}/>
  <button type="button" disabled={busy||!r} onClick={()=>file.current?.click()}>导入 GLB</button>
  <button type="button" disabled={busy||!r||(ready&&!panel.external&&!initial?.pose3dSceneId)} onClick={()=>requestAction({type:'builtin'})}>{!ready&&!busy?'新建内置场景':'使用内置人体'}</button></div>
+ {initial?.pose3dSceneId&&<p className="p3d-detail">原图保留。存为我的姿势会新增副本；只有“使用此姿势”才替换合成台姿势槽。</p>}
+ <div className="p3d-row" data-version={version}><button disabled={busy||!ready||!panel.back} onClick={()=>hist()}>撤销</button><button disabled={busy||!ready||!panel.forward} onClick={()=>hist(true)}>重做</button></div>
+ {canPose&&<fieldset disabled={!ready||busy}><legend>人物关节</legend>
+ <div className="p3d-row"><select aria-label="关节分组" value={group} onChange={e=>setGrouping(e.target.value)}>{activeGroups.map(n=><option key={n}>{n}</option>)}</select>
+ <select aria-label="选择关节" value={part} onChange={e=>select(e.target.value)}>{keys.filter(n=>inGroup(n,group)).map(n=><option key={n} value={n}>{label(n)}</option>)}</select></div>
+ <div className="p3d-row" role="group" aria-label="鼠标操作">
+  {<PoseAction title='移动关节' action={()=>{setDragTool('move');changeMode('pose')}} selected={mode==='pose'&&dragTool==='move'}/>}
+  {<PoseAction title='旋转关节' action={()=>{setDragTool('rotate');changeMode('pose')}} selected={mode==='pose'&&dragTool==='rotate'}/>}
+ </div>
+ {dragTool==='rotate'&&mode==='pose'&&<label>旋转方式 <select aria-label="鼠标旋转轴" value={dragAxis} onChange={e=>setDragAxis(e.target.value as typeof dragAxis)}>
+  <option value="free">自由转动（横拖 / 竖拖）</option><option value="x">X · 俯仰（竖拖）</option><option value="y">Y · 转向（横拖）</option><option value="z">Z · 侧倾（横拖）</option>
+ </select></label>}
+ </fieldset>}
+ <fieldset disabled={busy||!ready}><legend>视角</legend><div className="p3d-row">
+ {canPose&&<PoseAction title='摆姿' action={()=>changeMode('pose')} selected={mode==='pose'}/>}
+ {<PoseAction title='观察镜头' action={()=>changeMode('camera')} selected={mode==='camera'}/>}</div>
+ <div className="p3d-row">{views.map(v=><PoseAction key={v} title={v} action={()=>switchToView(v)}/>)}</div>{!inspection.inspecting&&<PoseAction title='采用当前视角' action={()=>{edit(x=>x.adopt());say('已设为输出机位')}}/>}</fieldset>
+ <PoseTrace controls={trace} mount={traceMount} disabled={busy||!ready} preview={!!preview}/>
+ {canPose&&<><fieldset disabled={!ready||busy}><legend>姿势预设</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=><PoseAction key={n} title={n} action={()=>applyPreset(n,n)}/>)}</div>
+ {presets.length>0&&<div className="p3d-presets">
+  <div><label>分类<select aria-label="预设分类" value={presetGroup} onChange={e=>setPresetGroup(e.target.value)}>{['全部',...categories].map(n=><option key={n}>{n}</option>)}</select></label>
+  <label>搜索<input type="search" aria-label="搜索姿势预设" value={presetSearch} maxLength={80} placeholder="如：芭蕾、直拳、深蹲" onChange={e=>setPresetSearch(e.target.value)}/></label></div>
+  <label>选择姿势<select aria-label="选择姿势预设" value={nextPreset?.id??''} disabled={!nextPreset} onChange={e=>setPresetId(e.target.value)}>{!nextPreset&&<option value="">没有匹配的姿势</option>}{visiblePresets.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+  <div className="preset-actions"><small aria-live="polite">{visiblePresets.length} 个结果 · 可继续旋转关节或撤销</small>
+  {ready&&r&&nextPreset&&/^(clavicle|upperarm|lowerarm|hand|thumb|index|middle|ring|pinky)_/.test(part)&&
+    <Pose3DArmPanel rig={r} preset={nextPreset} side={side} edit={edit} say={say}/>}
+  <button type="button" disabled={!nextPreset} onClick={()=>nextPreset&&applyPreset(nextPreset.id,nextPreset.name)}>应用整套预设</button></div>
+ </div>}</fieldset><fieldset disabled={!ready||busy}><legend>精调与锁定</legend>
+ <label><input type="checkbox" checked={xray} onChange={e=>{setXray(e.target.checked);r?.xray(e.target.checked)}}/> 透视所选关节</label>
+ <label><input type="checkbox" checked={small} onChange={e=>setSmall(e.target.checked)}/> 精调（{small?'0.5 cm / 1°':'3 cm / 5°'}）</label>
+ <small>{part==='Root'?'移动整个人物；XYZ 围绕整体根旋转。':part==='pelvis'?'移动骨盆带动子骨链；已锁的手脚尽量停留在锁点。':part.startsWith('hand_')||part.startsWith('foot_')?'移动手脚目标，带动整条肢体。':/^(lowerarm|calf)_/.test(part)?'移动改变肘膝弯向；XYZ 调整所选关节自身的旋转。':'移动会带动上级骨骼，使所选点换位；XYZ 调整所选关节自身的旋转。'}</small>
+ <div className="p3d-row">{['左','右','上','下','前','后'].map((n,i)=><PoseAction key={n} title={n} action={()=>nudge(i)}/>)}</div>
+ <div className="p3d-row">{['X−','X+','Y−','Y+','Z−','Z+'].map((n,i)=><PoseAction key={n} title={n} action={()=>edit(x=>x.rotate(part,n[0].toLowerCase(),(i%2?1:-1)*(small?1:5)))}/>)}</div>
+ {caps.calibrated&&caps.hand[side]&&handNames.test(part)&&<div className="p3d-row">{['放松','张开','握拳','食指指向','双指V'].map(n=><PoseAction key={n} title={n} action={()=>edit(x=>x.hand(part,n))}/>)}{caps.hand[side==='l'?'r':'l']&&<PoseAction title='复制到另一手' action={()=>edit(x=>x.mirror(part,false))}/>}</div>}
+ {caps.calibrated&&caps.hand[side]&&fingerNames.test(part)&&<div className="p3d-row">{<PoseAction title='整指弯曲' action={()=>edit(x=>x.finger(part,1))}/>}{<PoseAction title='整指舒展' action={()=>edit(x=>x.finger(part,-1))}/>}</div>}
+ {/^hand_[lr]$/.test(part)&&<div className="p3d-row">{<PoseAction title='锁定手腕' action={()=>edit(x=>x.lock(part,'wrist'))} selected={st?.locks?.[part]?.kind==='wrist'}/>}{<PoseAction title='解锁手腕' action={()=>edit(x=>x.lock(part,'off'))} selected={!st?.locks?.[part]}/>}</div>}
+ {/^(lowerarm|calf)_/.test(part)&&<div className="p3d-row">{['向内弯','向外弯'].map((n,i)=><PoseAction key={n} title={n} action={()=>edit(x=>x.move(part,(part.endsWith('_l')?1:-1)*(i?1:-1)*.08,0,0))}/>)}</div>}
+ {part.startsWith('foot_')&&<div className="p3d-row">{<PoseAction title='落到地面' action={()=>edit(x=>x.place(part,false))}/>}{Boolean(st?.stage)&&<PoseAction title='踩到踏台' action={()=>edit(x=>x.place(part,true))}/>}{['off','sole','heel','forefoot'].map((n,i)=>(n!=='forefoot'||keys.includes('ball_'+side))&&<PoseAction key={['解锁','锁定脚底','锁定脚跟','锁定前掌'][i]} title={['解锁','锁定脚底','锁定脚跟','锁定前掌'][i]} action={()=>edit(x=>x.lock(part,n))} selected={(st?.locks?.[part]?.kind||'off')===n}/>)}</div>}
+ <div className="p3d-row">{caps.calibrated&&<PoseAction title='全身镜像' action={()=>edit(x=>x.mirror(part,true))}/>}{<PoseAction key={st?.stage?'移除踏台':'添加踏台'} title={st?.stage?'移除踏台':'添加踏台'} action={()=>edit(x=>x.stageSet(st?.stage?0:.3))}/>}</div></fieldset></>}
+ {ready&&r&&inspection.panel(r,busy,select,say)}
+ {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine?.supportPresets??[]}/>}
+ <fieldset disabled={busy||!ready}><legend>输出参考</legend>
+ <label>输出画幅 <select aria-label="输出画幅" value={outputSettings.frame} onChange={e=>setFrame(e.target.value as PoseFrameId)}>
+ {(engine?.poseFrames??[]).map(frame=><option key={frame.id} value={frame.id}>{frame.id} · {frame.width} × {frame.height}</option>)}
+ </select></label>
+ <label><input type="checkbox" checked={outputSettings.fit} onChange={e=>setFit(e.target.checked)}/> 自动保全身</label>
+ <div className="p3d-row" role="group" aria-label="选中的输出通道">{<PoseAction title='灰模' action={()=>selOutput('model')} selected={output==='model'}/>}{<PoseAction title='深度图' action={()=>selOutput('depth')} selected={output==='depth'}/>}{canPose&&<PoseAction title='骨架图' action={()=>selOutput('skeleton')} selected={output==='skeleton'}/>}</div>
+ <div className="p3d-row">{<PoseAction title='预览输出' action={()=>void finish('preview')}/>}{<PoseAction key={canPose?'下载三通道 ZIP':'下载同机位 ZIP'} title={canPose?'下载三通道 ZIP':'下载同机位 ZIP'} action={()=>void finish('bundle')}/>}</div>
+ <small>{currentFrame?`${currentFrame.width} × ${currentFrame.height} · `:''}各通道共用同一相机和画幅。灰模不是线稿，深度越近越亮；更换画幅后请重新看取景。</small>
+ {!canPose&&<p className="p3d-detail">此模型没有已映射骨架：只导出灰模与深度图。</p>}
+ </fieldset>
  <small>支持自包含 GLB / VRM，最大 48 MiB。只有已识别且具有有效蒙皮的人形骨架可摆姿；不会给静态网格自动绑骨。</small>
  {detail&&<p className="p3d-detail">{detail}</p>}
  <Pose3DProjectPanel key={st?.source??'unready'} busy={busy} enabled={ready} importEnabled={!!r} external={panel.external}
   review={projectReview?.archive??null} canLocate={!!projectReview?.needsModel} onChoose={f=>void inspectProject(f)} onExport={include=>void saveProject(include)}
   onOpen={()=>{if(projectReview&&!projectReview.needsModel)requestAction({type:'project',review:projectReview})}}
   onLocate={f=>void locateProjectModel(f)} onDismiss={dismissProjectReview}/>
- {initial?.pose3dSceneId&&<p className="p3d-detail">原图保留。存为我的姿势会新增副本；只有“使用此姿势”才替换合成台姿势槽。</p>}
- <fieldset disabled={busy||!ready}><legend>视角</legend><div className="p3d-row">
- {canPose&&btn('摆姿',()=>changeMode('pose'),mode==='pose')}
- {btn('观察镜头',()=>changeMode('camera'),mode==='camera')}</div>
- <div className="p3d-row">{views.map(v=>btn(v,()=>{inspection.back();r?.view(v);setPreview(null)}))}</div>{!inspection.inspecting&&btn('采用当前视角',()=>{edit(x=>x.adopt());say('已设为输出机位')})}</fieldset>
- {ready&&r&&inspection.panel(r,busy,select,say)}
- {ready&&<Pose3DSupportPanel value={st?.support} rig={r} edit={edit} enabled={Boolean(caps.support)} disabled={busy} version={version} presets={engine?.supportPresets??[]}/>}
- {canPose&&<><fieldset disabled={!ready||busy}><legend>姿势预设</legend><div className="p3d-row">{(caps.calibrated?['自然站立','坐姿','迈步','扶腰']:['自然站立']).map(n=>btn(n,()=>edit(x=>x.preset(n))))}</div>
- {presets.length>0&&<div className="p3d-presets">
-  <div><label>分类<select aria-label="预设分类" value={presetGroup} onChange={e=>setPresetGroup(e.target.value)}>{['全部',...categories].map(n=><option key={n}>{n}</option>)}</select></label>
-  <label>搜索<input type="search" aria-label="搜索姿势预设" value={presetSearch} maxLength={80} placeholder="如：芭蕾、直拳、深蹲" onChange={e=>setPresetSearch(e.target.value)}/></label></div>
-  <label>选择姿势<select aria-label="选择姿势预设" value={nextPreset?.id??''} disabled={!nextPreset} onChange={e=>setPresetId(e.target.value)}>{!nextPreset&&<option value="">没有匹配的姿势</option>}{visiblePresets.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
-  <div><small aria-live="polite">{visiblePresets.length} 个结果 · 可继续旋转关节或撤销</small>
-  <button type="button" disabled={!nextPreset} onClick={()=>nextPreset&&edit(x=>{x.preset(nextPreset.id);say('已应用「'+nextPreset.name+'」，未更改合成台参考。')})}>应用预设</button></div>
- </div>}</fieldset><fieldset disabled={!ready||busy}><legend>人物关节</legend>
- <div className="p3d-row"><select aria-label="关节分组" value={group} onChange={e=>setGrouping(e.target.value)}>{activeGroups.map(n=><option key={n}>{n}</option>)}</select>
- <select aria-label="选择关节" value={part} onChange={e=>select(e.target.value)}>{keys.filter(n=>inGroup(n,group)).map(n=><option key={n} value={n}>{label(n)}</option>)}</select></div>
- <div className="p3d-row" role="group" aria-label="鼠标操作">
-  {btn('移动关节',()=>{setDragTool('move');changeMode('pose')},mode==='pose'&&dragTool==='move')}
-  {btn('旋转关节',()=>{setDragTool('rotate');changeMode('pose')},mode==='pose'&&dragTool==='rotate')}
- </div>
- {dragTool==='rotate'&&mode==='pose'&&<label>旋转方式 <select aria-label="鼠标旋转轴" value={dragAxis} onChange={e=>setDragAxis(e.target.value as typeof dragAxis)}>
-  <option value="free">自由转动（横拖 / 竖拖）</option><option value="x">X · 俯仰（竖拖）</option><option value="y">Y · 转向（横拖）</option><option value="z">Z · 侧倾（横拖）</option>
- </select></label>}
- <label><input type="checkbox" checked={xray} onChange={e=>{setXray(e.target.checked);r?.xray(e.target.checked)}}/> 透视所选关节</label>
- <label><input type="checkbox" checked={small} onChange={e=>setSmall(e.target.checked)}/> 精调（{small?'0.5 cm / 1°':'3 cm / 5°'}）</label>
- <small>{part==='Root'?'移动整个人物；XYZ 围绕整体根旋转。':part==='pelvis'?'移动骨盆带动子骨链；已锁的手脚尽量停留在锁点。':part.startsWith('hand_')||part.startsWith('foot_')?'移动手脚目标，带动整条肢体。':/^(lowerarm|calf)_/.test(part)?'移动改变肘膝弯向；XYZ 调整所选关节自身的旋转。':'移动会带动上级骨骼，使所选点换位；XYZ 调整所选关节自身的旋转。'}</small>
- <div className="p3d-row">{['左','右','上','下','前','后'].map((n,i)=>btn(n,()=>nudge(i)))}</div>
- <div className="p3d-row">{['X−','X+','Y−','Y+','Z−','Z+'].map((n,i)=>btn(n,()=>edit(x=>x.rotate(part,n[0].toLowerCase(),(i%2?1:-1)*(small?1:5)))))}</div>
- {caps.calibrated&&caps.hand[side]&&handNames.test(part)&&<div className="p3d-row">{['放松','张开','握拳','食指指向','双指V'].map(n=>btn(n,()=>edit(x=>x.hand(part,n))))}{caps.hand[side==='l'?'r':'l']&&btn('复制到另一手',()=>edit(x=>x.mirror(part,false)))}</div>}
- {caps.calibrated&&caps.hand[side]&&fingerNames.test(part)&&<div className="p3d-row">{btn('整指弯曲',()=>edit(x=>x.finger(part,1)))}{btn('整指舒展',()=>edit(x=>x.finger(part,-1)))}</div>}
- {/^hand_[lr]$/.test(part)&&<div className="p3d-row">{btn('锁定手腕',()=>edit(x=>x.lock(part,'wrist')),st?.locks?.[part]?.kind==='wrist')}{btn('解锁手腕',()=>edit(x=>x.lock(part,'off')),!st?.locks?.[part])}</div>}
- {/^(lowerarm|calf)_/.test(part)&&<div className="p3d-row">{['向内弯','向外弯'].map((n,i)=>btn(n,()=>edit(x=>x.move(part,(part.endsWith('_l')?1:-1)*(i?1:-1)*.08,0,0))))}</div>}
- {part.startsWith('foot_')&&<div className="p3d-row">{btn('落到地面',()=>edit(x=>x.place(part,false)))}{Boolean(st?.stage)&&btn('踩到踏台',()=>edit(x=>x.place(part,true)))}{['off','sole','heel','forefoot'].map((n,i)=>(n!=='forefoot'||keys.includes('ball_'+side))&&btn(['解锁','锁定脚底','锁定脚跟','锁定前掌'][i],()=>edit(x=>x.lock(part,n)),(st?.locks?.[part]?.kind||'off')===n))}</div>}
- <div className="p3d-row">{caps.calibrated&&btn('全身镜像',()=>edit(x=>x.mirror(part,true)))}{btn(st?.stage?'移除踏台':'添加踏台',()=>edit(x=>x.stageSet(st?.stage?0:.3)))}</div></fieldset></>}
- <div className="p3d-row" data-version={version}><button disabled={busy||!ready||!panel.back} onClick={()=>hist()}>撤销</button><button disabled={busy||!ready||!panel.forward} onClick={()=>hist(true)}>重做</button></div>
- <fieldset disabled={busy||!ready}><legend>输出参考</legend>
- <label>输出画幅 <select aria-label="输出画幅" value={outputSettings.frame} onChange={e=>setFrame(e.target.value as PoseFrameId)}>
- {(engine?.poseFrames??[]).map(frame=><option key={frame.id} value={frame.id}>{frame.id} · {frame.width} × {frame.height}</option>)}
- </select></label>
- <label><input type="checkbox" checked={outputSettings.fit} onChange={e=>setFit(e.target.checked)}/> 自动保全身</label>
- <div className="p3d-row" role="group" aria-label="选中的输出通道">{btn('灰模',()=>selOutput('model'),output==='model')}{btn('深度图',()=>selOutput('depth'),output==='depth')}{canPose&&btn('骨架图',()=>selOutput('skeleton'),output==='skeleton')}</div>
- <div className="p3d-row">{btn('预览输出',()=>void finish('preview'))}{btn(canPose?'下载三通道 ZIP':'下载同机位 ZIP',()=>void finish('bundle'))}</div>
- <small>{currentFrame?`${currentFrame.width} × ${currentFrame.height} · `:''}各通道共用同一相机和画幅。灰模不是线稿，深度越近越亮；更换画幅后请重新看取景。</small>
- {!canPose&&<p className="p3d-detail">此模型没有已映射骨架：只导出灰模与深度图。</p>}
- </fieldset>
  </aside></div><p className="p3d-status" role="status">{msg||'模型仅存本机。左右以人物自身为准；送入合成前，建议用侧面复查手脚是否穿插。'}</p>
- <footer>{pending?<><strong>{pending.type==='close'?'放弃尚未保存的修改？':'切换模型会放弃本次尚未保存的修改。'}</strong><button type="button" ref={safeButton} onClick={continueEditing}>继续编辑</button>{btn(pending.type==='close'?'放弃修改':'放弃并切换',()=>void perform(pending))}</>:<><button disabled={busy||!ready} onClick={()=>void finish('five')}>保存五视图</button><button disabled={busy||!ready} onClick={()=>void finish('save')}>存为我的姿势</button><button className="primary" disabled={busy||!ready} onClick={()=>void finish('use')}>使用此姿势</button></>}</footer></dialog>
+ <footer>{pending?<><strong>{pending.type==='preset'?'整套应用「'+pending.name+'」会清除手脚锁定和支撑接触点。确定继续？':pending.type==='close'?'放弃尚未保存的修改？':'切换模型会放弃本次尚未保存的修改。'}</strong><button type="button" ref={safeButton} onClick={continueEditing}>继续编辑</button>{<PoseAction key={pending.type==='preset'?'清除并应用整套':pending.type==='close'?'放弃修改':'放弃并切换'} title={pending.type==='preset'?'清除并应用整套':pending.type==='close'?'放弃修改':'放弃并切换'} action={()=>void perform(pending)}/>}</>:<><button disabled={busy||!ready} onClick={()=>void finish('five')}>保存五视图</button><button disabled={busy||!ready} onClick={()=>void finish('save')}>存为我的姿势</button><button className="primary" disabled={busy||!ready} onClick={()=>void finish('use')}>使用此姿势</button></>}</footer></dialog>
 }

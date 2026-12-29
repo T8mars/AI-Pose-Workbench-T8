@@ -195,7 +195,7 @@ export function canRestoreSurveyRecipe(item: GenerationHistoryItem) {
   const snap = item.snapshot
   const provider = snap?.settings?.activeProvider
   if (outputIsPrivate(item) || !snap?.recipe || typeof snap.prompt !== 'string' || !isBatchProvider(provider) ||
-    snap.recipe.editBranch?.target === 'mask') return false
+    snap.recipe.editBranch) return false
   const model = snap.models?.[provider]?.model
   if (!model || (provider === 'seedance' ? !seedanceModel(model) : model !== RUNNINGHUB_APPS[provider].appId)) return false
   // The normal restore flow validates image availability. Do not probe remote references here.

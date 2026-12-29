@@ -1,3 +1,6 @@
+import { submissionGate, submissionIntent, type Intent } from '@/lib/submitIntent'
+import { t } from '@/i18n'
+import { toast } from '@/lib/notifications'
 import { chooseBatchFolder, folderKey, mayWrite, diskBlocked, queueBatchImage, type DiskState } from '@/lib/batchDisk'
 import { settingIssue } from '@/lib/characterCatalog'
 import { checkPoseList, skippedPose } from '@/lib/poseSkips'
@@ -15,7 +18,7 @@ import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   advanceBatchSubmission, appendBatch, authorizeBatchItems, authorizedQueueIds, batchProvider, BATCH_COUNTS, BATCH_STORAGE_KEY, discardBatchTracking,
   canDispatchBatchSubmission, checkBatchIntent, createPhotoBatch, editBatchItems, holdSerialAfter, isBatchProvider, nextBatchJob,
-  batchLookupFailure, pauseBatchSubmissions, preparationKey, requeueRunningHubCapacity, restoreBatch, seedanceQueue, serialHead, grantSize, serialPrefix, skipBatchItem, skipUnsent,
+  batchLookupFailure, pauseBatchSubmissions, preparationKey, requeueRunningHubCapacity, stageLimitedGroup, restoreBatch, seedanceQueue, serialHead, grantSize, serialPrefix, skipBatchItem, skipUnsent,
   type BatchItem, type BatchProvider, type PhotoBatchPlan, type SeedanceBatch, type SeedanceQueue, type StoredSeedanceQueue,
 } from '@/lib/seedanceBatch'
 import { snapshotGeneration } from '@/lib/generationSnapshot'
@@ -23,11 +26,12 @@ import { idbRead, idbUpdate } from '@/lib/idbStorage'
 import { SEEDANCE_BASE_URL } from '@/lib/seedanceEndpoints'
 import { stitchRecipeCanvas, type GenerationProgress } from '@/services/aiGenerator'
 import { isRunningHubProvider, isRunningHubTaskId, RUNNINGHUB_APPS, RUNNINGHUB_MODEL_NAME, type RunningHubProvider } from '@/lib/runningHubEndpoints'
-import { prepareRunningHubGeneration, resumeRunningHubTask, RunningHubAppReadError, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type PreparedRunningHubGeneration } from '@/services/runningHub'
+import { prepareRunningHubGeneration, resumeRunningHubTask, RunningHubAppReadError, RunningHubReceiptConflict, RunningHubRejectedError, RunningHubTerminalError, submitRunningHubGeneration, type PreparedRunningHubGeneration } from '@/services/runningHub'
 import { isSeedanceTaskId, prepareSeedanceGeneration, resumeSeedanceTask, SeedanceRejectedError, SeedanceTerminalError, submitSeedanceGeneration, type PreparedSeedanceGeneration } from '@/services/seedance'
 import type { ApiConfig, GenerationHistoryItem, RecipeState } from '@/types/gallery'
 
 type BatchCommand = {
+  sourceIntent?: Intent
   director?: PhotoBatchPlan
   skipUnsent?: string
   create?: { count: number; recipe: RecipeState; prompt: string; hold?: boolean }
@@ -38,6 +42,7 @@ type BatchCommand = {
   stopSerial?: string
   retry?: string
   requeueLimited?: string
+  stageLimited?: { batchId: string; ids: string[] }
   resume?: string
   saveFetched?: string
   recover?: { itemId: string; taskId: string }
@@ -71,6 +76,13 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
     })
   }
   const savingDraft = useRef(false)
+  const [claimIntent]=useState(()=>submissionGate())
+  const [lastCreated,setLastCreated]=useState<string>()
+  function claim(key:Intent){
+    const result=claimIntent(key)
+    if(!result)toast.info(t('已收到这次操作，没有重复提交。'))
+    return result
+  }
   const confirming = useRef(new Set<string>())
   const mounted = useRef(false)
   const channel = useRef<BroadcastChannel | null>(null)
@@ -360,7 +372,10 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             await patchItem(job.id, { status: 'done', resultId: job.id, error: undefined, failure: undefined },undefined,undefined,'save')
           } catch (failure) {
             // Persist bounded numeric diagnostics only, never vendor messages, URLs, keys or request data.
-            if (remote) {
+            if (sending && failure instanceof RunningHubReceiptConflict) {
+              await patchItem(job.id, { status: 'attention', task: failure.task, failure: 'query', error: undefined,
+                confirmation: undefined, runningHubRejection: undefined }, 'submitting', undefined, 'receipt')
+            } else if (remote) {
               if (unsavedImage && !imageSaved) {
                 const raster = unsavedImage
                 if (fetched && /^data:image\/(?:png|jpeg|webp|gif|avif);base64,/.test(raster)) {
@@ -559,6 +574,7 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             snapshotGeneration(recipe, config, prompt, { keepRemoteReferences: plan.hold }))
           if(plan.saveToFolder)batch.folder=await chooseBatchFolder(batch)
           await update(stored => appendBatch(stored, batch, plan.hold, queue))
+          setLastCreated(batch.id)
           const confirmation = batch.items[0].confirmation
           if (confirmation) announce({ submit: { ids: batch.items.filter(item=>item.confirmation===confirmation).map(item => item.id), confirmation } })
           return true
@@ -577,6 +593,9 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
         const size=grantSize(entries.length,command.maxNew)
         checkPoseList(entries.map(row => row.recipe.pose))
         if (!(command.fixedPoseSequence ? validPoseSequenceLength(entries.length) : SERIAL_ROUNDS.some(n => n === entries.length))) throw new Error('无效的循环生成设置')
+        const settle=claim(command.sourceIntent??entries.flatMap(row=>submissionIntent(config,row.recipe,row.prompt,size,false,'serial')))
+        if(!settle)return false
+        let created=false
         savingDraft.current = true
         setEnqueueing(true)
         let release: (() => void) | undefined
@@ -596,9 +615,12 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             })),
           }
           await update(stored => appendBatch(stored, batch, false, queue))
+          created=true
+          setLastCreated(batch.id)
           announce({ submit: { ids: batch.items.filter(item=>item.confirmation===confirmation).map(item => item.id), confirmation } })
         } finally {
           release?.()
+          settle(created)
           savingDraft.current = false
           setEnqueueing(false)
         }
@@ -613,6 +635,9 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           setError(provider === 'seedance' ? '请先配置真真 AI 的 API Key' : '请先配置对应地区的 RunningHub API Key')
           return
         }
+        const settle=claim(submissionIntent(config,recipe,prompt,count,hold))
+        if(!settle)return false
+        let created=false
         savingDraft.current = true
         setEnqueueing(true)
         let release: (() => void) | undefined
@@ -630,9 +655,12 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
             items: Array.from({ length: count }, () => ({ id: crypto.randomUUID(), status: 'queued', confirmation })),
           }
           await update(stored => appendBatch(stored, batch, Boolean(hold), queue))
+          created=true
+          setLastCreated(batch.id)
           if (confirmation) announce({ submit: { ids: batch.items.map((item) => item.id), confirmation } })
         } finally {
           release?.()
+          settle(created)
           savingDraft.current = false
           setEnqueueing(false)
         }
@@ -662,6 +690,11 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
           announce({ submit: { ids: authorized, confirmation } })
           command.onAuthorized?.(authorized)
         }
+        return
+      }
+      if (command.stageLimited) {
+        const { batchId, ids } = command.stageLimited
+        await update(stored => stageLimitedGroup(stored, queue, batchId, ids))
         return
       }
       if (command.requeueLimited) {
@@ -790,5 +823,5 @@ export function useSeedanceBatch(config: ApiConfig, enabled: boolean, saveResult
       rescueImages[item.id] = local.image
     }
   }
-  return { batches: queue.batches, shoots:queue.shoots, authorizedIds, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, rescueImages, drive, setSubmissionPaused, checkFolder, repairFolder }
+  return { lastCreated, batches: queue.batches, shoots:queue.shoots, authorizedIds, paused: queue.paused, submissionPaused: Boolean(queue.submissionPaused), ready, busy, enqueueing, error, progress, rescueImages, drive, setSubmissionPaused, checkFolder, repairFolder }
 }

@@ -161,9 +161,13 @@ export function appendBatch(stored: SeedanceQueue, batch: SeedanceBatch, hold: b
     throw new Error('请先处理当前渠道的未完成任务，再开始循环。')
   }
   const shoots=addReceipt(stored.shoots,batch)
-  const finished = stored.batches.filter(entry => !batchHasPending(entry)).slice(-19)
+  // Recoverable failures are work, not a recent-results cache. A later run must
+  // not silently evict the only copy of a rejected shot.
+  const retained = (entry: SeedanceBatch) => batchHasPending(entry) || entry.items.some(diskBlocked) ||
+    (isRunningHubProvider(batchProvider(entry)) && entry.items.some(isRunningHubCapacityHold))
+  const finished = new Set(stored.batches.filter(entry => !retained(entry)).slice(-19))
   return { ...stored, ...(shoots?{shoots}:{}), paused: hold ? stored.paused : false,
-    batches: [...stored.batches.filter(entry => batchHasPending(entry) || entry.items.some(diskBlocked) || finished.includes(entry)), batch] }
+    batches: [...stored.batches.filter(entry => retained(entry) || finished.has(entry)), batch] }
 }
 
 export type StoredSeedanceQueue = SeedanceQueue | SeedanceBatch
@@ -180,7 +184,10 @@ export function restoreBatch(batch: SeedanceBatch | undefined) {
     batch.items.some(item => item.status === 'preparing' || item.status === 'submitting' && !item.task)
   return {
     ...batch,
-    items: batch.items.map((item): BatchItem => item.status === 'submitting'
+    items: batch.items.map((item): BatchItem =>
+      item.task?.taskId && (item.status === 'unknown' || (item.status === 'failed' && item.failure === 'rejected' && !item.abandoned && !item.skipped && !item.resultId))
+      ? { ...item, status: 'attention', confirmation: undefined, failure: undefined, runningHubRejection: undefined }
+      : item.status === 'submitting'
       ? { ...item, status: item.task ? 'running' : 'unknown', confirmation: undefined }
       : item.status === 'preparing' ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined }
       : interrupted && item.status === 'queued' && item.confirmation ? { ...item, confirmation: undefined } : item),
@@ -325,13 +332,32 @@ export function holdSerialAfter(queue: SeedanceQueue, id: string) {
 }
 
 export function isRunningHubCapacityHold(item: BatchItem) {
-  return item.status === 'failed' && item.failure === 'rejected' && !item.task && item.runningHubRejection?.code === 421
+  return item.status === 'failed' && item.failure === 'rejected' && !item.task && !item.resultId && !item.abandoned &&
+    !item.skipped && !item.confirmation && item.runningHubRejection?.code === 421
+}
+
+function unconfirmed(item: BatchItem): BatchItem {
+  return { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined,
+    error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
 }
 
 export function requeueRunningHubCapacity(queue: SeedanceQueue, id: string) {
   return editBatchItems(queue, (item, batch) => item.id === id && isRunningHubProvider(batchProvider(batch)) && isRunningHubCapacityHold(item)
-    ? { ...withoutAttemptDetails(item), status: 'queued', confirmation: undefined, error: undefined, failure: undefined, runningHubRejection: undefined, referenceBindings: undefined }
-    : item)
+    ? unconfirmed(item) : item)
+}
+
+// Only the exact visible set confirmed by the user. No grants and no background retry.
+export function stageLimitedGroup(stored: SeedanceQueue, observed: SeedanceQueue, batchId: string, keys: readonly string[]) {
+  const ids = new Set(keys)
+  const before = observed.batches.find(b => b.id === batchId)
+  const owner = stored.batches.find(b => b.id === batchId)
+  if (!owner || !before || !ids.size || !isRunningHubProvider(batchProvider(owner)) ||
+      batchProvider(before) !== batchProvider(owner) ||
+      [before, owner].some(b => b.items.filter(i => ids.has(i.id) && isRunningHubCapacityHold(i)).length !== ids.size)) {
+    throw new Error('限流任务已变化，请重新核对。')
+  }
+  checkBatchIntent(stored, observed, ids)
+  return editBatchItems(stored, (item, b) => b.id === batchId && ids.has(item.id) ? unconfirmed(item) : item)
 }
 
 // Materialize a fixed list before sending. A skipped/rejected task never

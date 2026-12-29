@@ -50,9 +50,10 @@ async function main() {
     }), 'base64')
     const newPosts = [], requests = new Map(), queried = new Set(), running = new Set(), uploads = new Map()
     let release = false, peak = 0, denyGlobal = false, failDownload = false
+    let repeatedSlot = false
     const metadataReads = []
     const brokenResult = 'https://rh-images.xiaoyaoyou.com/fixture/output/recovery.png'
-    let downloadTaskId = ''
+    let downloadTaskId = '', conflictId = ''
     await page.route('**/api/proxy', async route => {
       const request = route.request()
       const url = new URL(request.headers()['x-target-url'])
@@ -73,6 +74,7 @@ async function main() {
         return route.fulfill({ json: { code: 0, data: { nodeInfoList: [
           { nodeId: '1', fieldName: 'prompt', fieldType: 'STRING' },
           { nodeId: '8', fieldName: 'image', fieldType: 'IMAGE' },
+          ...(repeatedSlot ? [{ nodeId: '8', fieldName: 'image', fieldType: 'IMAGE' }] : []),
         ] } } })
       }
       if (url.pathname === '/openapi/v2/media/upload/binary') {
@@ -91,6 +93,11 @@ async function main() {
         const taskId = String(1 + requests.size).padStart(19, '2')
         if (prompt === 'fixture missing download') downloadTaskId = taskId
         requests.set(taskId, url.hostname)
+        if (prompt === 'receipt conflict' || prompt === 'capacity hold') {
+          newPosts.push({ host:url.hostname, prompt })
+          if (prompt === 'receipt conflict') conflictId = taskId
+          return route.fulfill({json:{code:421,msg:'private-vendor-marker',data:prompt === 'receipt conflict' ? {taskId} : {}}})
+        }
         newPosts.push({ host: url.hostname, prompt })
         running.add(taskId)
         peak = Math.max(peak, running.size)
@@ -127,8 +134,10 @@ async function main() {
     await generate.click()
     await page.getByText('请提供编辑提示词和至少一张参考图。', { exact: true }).last().waitFor()
     assert.deepEqual([metadataReads.length, uploads.size, newPosts.length], [0, 0, 0])
-    await page.getByRole('button', { name: '从图库选择' }).click()
+    // With a configured channel and no reference, the primary action leads
+    // straight to the picker. It must not call the network.
     const picker = page.getByRole('dialog', { name: '从图库选择' })
+    await picker.waitFor()
     const search = picker.getByRole('textbox', { name: '搜索图库' })
     const order = picker.getByRole('combobox', { name: '图库排序' })
     const category = picker.getByRole('combobox', { name: '筛选分类' })
@@ -190,7 +199,7 @@ async function main() {
     await picker.getByText('没有找到匹配的素材', { exact: true }).waitFor()
     console.log('图库：三类独立「最新」，可叠加分类，切页记住筛选，清除仅影响当前页，安全模式保留。')
     console.log('生成前检查：空参考图拦截；应用输入 GET、上传 POST、生成 POST 均为 0。')
-    await picker.getByRole('button', { name: '完成', exact: true }).click()
+    await picker.getByRole('button', { name: '完成选图', exact: true }).click()
 
     await page.goto(base + '/settings')
     const check = page.getByRole('button', { name: '检查配置（只读）' })
@@ -252,16 +261,31 @@ async function main() {
     await page.locator('main input[type=file][multiple]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png })
     await page.getByPlaceholder('备注(如:配饰/背景)').waitFor()
     const prompt = page.locator('main textarea').last()
+    await preflight.getByRole('button',{name:'检查这套参考'}).click()
+    await preflight.getByText(/槽位匹配/).waitFor()
+    assert.deepEqual([metadataReads.length,uploads.size,newPosts.length],[3,0,0])
+    repeatedSlot = true
+    await preflight.getByRole('button',{name:'检查这套参考'}).click()
+    await preflight.getByText(/应用第 2 个图片槽位异常/).waitFor()
+    await preflight.getByRole('button',{name:'查看槽位'}).click()
+    assert.ok(await preflight.locator('details[data-sent-references][open] summary:focus').count())
+    assert.deepEqual([metadataReads.length,uploads.size,newPosts.length],[4,0,0])
+    repeatedSlot = false
+    await preflight.getByRole('button',{name:'检查这套参考'}).click()
+    await preflight.getByText(/槽位匹配/).waitFor()
     await prompt.fill('fixture CN two')
     await counts.getByRole('button', { name: '2', exact: true }).click()
-    await page.getByRole('button', { name: '生成 2 张', exact: true }).click()
+    await page.getByRole('button', { name: '核对 2 个任务', exact: true }).click()
+    await page.getByRole('button', { name: '确认提交 2 项', exact: true }).click()
     await waitFor(() => newPosts.length === 2)
-    const add = page.getByRole('button', { name: '追加生成 · 2 张', exact: true })
+    const add = page.getByRole('button', { name: '核对 2 个任务', exact: true })
     assert.equal(await add.isEnabled(), true)
     await page.getByRole('combobox').filter({ hasText: 'RunningHub 国内' }).click()
     await page.getByRole('option', { name: 'RunningHub 海外', exact: true }).click()
+    assert.equal(await preflight.getByText(/槽位匹配/).count(),0)
     await prompt.fill('fixture Global two')
     await add.click()
+    await page.getByRole('button',{name:'确认提交 2 项',exact:true}).click()
     await waitFor(() => newPosts.length === 4 && queried.size === 5)
     assert.equal(peak, 5)
     assert.deepEqual(newPosts.map(x => x.prompt).sort(), ['fixture CN two','fixture CN two','fixture Global two','fixture Global two'])
@@ -293,6 +317,34 @@ async function main() {
     await page.getByText('已完成 1/1', { exact: true }).waitFor()
     assert.equal(newPosts.length, 6)
     console.log('结果恢复：下载曾失败，查询原编号后完成；恢复前后生成 POST 都是 6。')
+    await prompt.fill('receipt conflict')
+    await page.getByRole('button', { name: '追加生成 · 1 张', exact: true }).click()
+    const conflict = page.getByText(/需核对：平台同时返回/)
+    await conflict.waitFor()
+    assert.ok(conflictId && !queried.has(conflictId))
+    await page.reload()
+    await conflict.waitFor()
+    assert.equal(await page.getByText('private-vendor-marker').count(),0)
+    assert.equal(await page.getByRole('button',{name:'重试',exact:true}).count(),0)
+    assert.ok(!queried.has(conflictId))
+    await page.getByRole('button',{name:'查询原任务',exact:true}).click()
+    await page.getByText('已完成 1/1',{exact:true}).waitFor()
+    assert.equal(newPosts.length,7)
+    assert.ok(queried.has(conflictId))
+    await prompt.fill('capacity hold')
+    await counts.getByRole('button',{name:'2',exact:true}).click()
+    await add.click()
+    await page.getByRole('button',{name:'确认提交 2 项',exact:true}).click()
+    const stage=page.getByRole('button',{name:'限流 2 项移回待提交'})
+    await stage.waitFor()
+    assert.equal(newPosts.length,9)
+    page.once('dialog',d=>d.accept())
+    await stage.click()
+    await page.getByText('运行 0 · 待提交 2',{exact:true}).waitFor()
+    await page.reload()
+    await page.getByText('运行 0 · 待提交 2',{exact:true}).waitFor()
+    assert.equal(newPosts.length,9)
+    console.log('本套参考检查只读，换区作废；421 带编号：刷新无重投、手动查原区，7 次提交不变。明确拒绝的 2 项移回待提交，刷新前后均 9 次。')
     assert.deepEqual(errors, [])
     console.log('RunningHub：国内 2 + 海外 2 在原任务跟踪时并行，峰值 5；两地区各上传一次；刷新只查询，未知回执未重发。')
   } finally {

@@ -5,7 +5,8 @@ import { registerBatchOutput } from './batch-output.mjs'
 import { createHealthMonitor } from './health.mjs'
 import { createGallery } from './gallery.mjs'
 import { createWorkbenchServer } from './server.mjs'
-import { runStartupUpdate } from './update.mjs'
+import { spawn } from 'node:child_process'
+import { downloadDescription, fileMatches, runStartupUpdate, UpdateCacheError } from './update.mjs'
 import { createRestartReservation, restartMessage } from './restart.mjs'
 import { UPDATE_PUBLIC_KEY } from './update-trust.mjs'
 import maintained from '../src/api/maintainedAssets.json' with { type: 'json' }
@@ -18,6 +19,7 @@ const origin = 'http://127.0.0.1:' + port
 const token = randomBytes(32).toString('hex')
 let window
 let server
+let updateStatus
 
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
@@ -113,14 +115,29 @@ async function openWorkbench() {
       }
     }
   })
-  ipcMain.handle('desktop:diagnostics', (event) => {
+  function diagnosticsFrame(event) {
     if (event.sender !== contents || event.senderFrame !== contents.mainFrame || !isLocal(event.senderFrame?.url) || new URL(event.senderFrame.url).pathname !== '/settings') {
       throw new Error('Diagnostics are only available in local settings')
     }
+  }
+  ipcMain.handle('desktop:show-update', async event => {
+    diagnosticsFrame(event)
+    const ready = updateStatus
+    if (!ready || ready.stage !== 'ready' || !await fileMatches(ready.filename,ready.expected)) {
+      if (ready?.stage === 'ready') updateStatus = undefined
+      return false
+    }
+    diagnosticsFrame(event)
+    shell.showItemInFolder(ready.filename)
+    return true
+  })
+  ipcMain.handle('desktop:diagnostics', (event) => {
+    diagnosticsFrame(event)
     const { path: galleryPath, mode: galleryMode } = gallery.storageStatus()
     const portable = process.env.PORTABLE_EXECUTABLE_FILE
     return { version: app.getVersion(), executable: portable && isAbsolute(portable) ? portable : process.execPath,
-      profile: app.getPath('userData'), galleryPath, galleryMode }
+      profile: app.getPath('userData'), galleryPath, galleryMode,
+      update: updateStatus && {stage:updateStatus.stage, version:updateStatus.version} }
   })
   registerBatchOutput({ipcMain,dialog,shell,nativeImage,window,profile:app.getPath('userData'),isLocal})
   let storageDialog = false
@@ -202,27 +219,50 @@ async function checkAtStartup(owner, reserveRestart) {
     return response === 0 && !owner.isDestroyed()
   }
   try {
-    await runStartupUpdate({
+    const outcome = await runStartupUpdate({
       // Electron net.fetch cancels manual redirects; Node fetch exposes Location for the pinned CDN check.
       fetcher: (url, options) => globalThis.fetch(url, options),
       currentVersion: app.getVersion(), publicKey: UPDATE_PUBLIC_KEY, directory: folder,
-      confirm: async (update) => {
+      cacheRoot: join(process.env.LOCALAPPDATA || app.getPath('userData'), 'T8-Pose-Workbench','verified-releases'),
+      onStatus: (stage,version,filename,expected) => { updateStatus = {stage,version,filename,expected} },
+      confirm: async (update,plan) => {
         approved = await ask({
           type: 'info', title: '发现新版 · AI 写真创作工作台',
           message: '发现新版 v' + update.version + '（当前 v' + app.getVersion() + '）',
-          detail: update.notes + '\n\n大小约 ' + Math.ceil(update.size / 1024 / 1024) + ' MB。下载前需要你确认，旧版文件会保留。',
-          buttons: ['下载更新', '暂不更新'], defaultId: 1, cancelId: 1, noLink: true,
+          detail: downloadDescription(update,plan),
+          buttons: [plan && !plan.bootstrap && !plan.remaining ? '重组并校验' : '下载更新', '暂不更新'], defaultId: 1, cancelId: 1, noLink: true,
         })
         return approved
       },
       onProgress: (ratio) => { if (!owner.isDestroyed()) owner.setProgressBar(ratio) },
-      offerRestart: (update, filename) => {
-        if (!owner.isDestroyed()) owner.setProgressBar(-1)
-        return ask({
-          type: 'info', title: '更新已下载', message: 'v' + update.version + ' 已通过验证并保存',
-          detail: '重启前会检查本地任务记录。已保存的任务可在新版继续查询，未提交的队列不会自动发送。\n\n' + filename,
-          buttons: ['重启到新版', '稍后启动'], defaultId: 1, cancelId: 1, noLink: true,
+      prepareVolumes: (asset,plan) => new Promise((resolve,reject) => {
+        if (owner.isDestroyed()) return resolve(false)
+        owner.setProgressBar(2)
+        // The signed bridge displays download/assembly progress. It cannot launch the app in this mode.
+        const child = spawn(asset,['--stage-only','--cache-dir='+plan.cache,'--max-download='+plan.remaining],
+          {cwd:dirname(asset),shell:false,stdio:'ignore'})
+        child.once('error',reject)
+        child.once('exit',code=>{
+          if (code === 0 || code === 2) resolve(code === 0)
+          else reject(new Error('分卷准备未完成。已验证的分卷会保留，下次可继续。'))
         })
+      }),
+      offerRestart: async (update, filename, cached) => {
+        if (owner.isDestroyed()) return false
+        approved = true
+        owner.setProgressBar(-1)
+        const {response} = await dialog.showMessageBox(owner,{
+          type:'info', title:'新版已验证，尚未切换',
+          message:'当前运行 v'+app.getVersion()+' · 可启动 v'+update.version,
+          detail:(cached?'已找到验证通过的新版，无需重复下载。\n':'')+
+            '重启前会检查本地任务。旧快捷方式仍会打开旧版，请认准窗口标题中的版本号。\n\n'+filename,
+          buttons:['启动新版','打开新版位置','稍后再说'],defaultId:2,cancelId:2,noLink:true,
+        })
+        if (response===1) {
+          if (!await fileMatches(filename,update.delivery?.final ?? update)) throw new Error('新版文件已变动，未打开')
+          shell.showItemInFolder(filename)
+        }
+        return response===0 && !owner.isDestroyed()
       },
       prepareRestart: async () => {
         if (owner.isDestroyed()) return false
@@ -243,8 +283,10 @@ async function checkAtStartup(owner, reserveRestart) {
         return true
       },
     })
+    if (outcome === 'cancelled') updateStatus = undefined
   } catch (error) {
-    if (approved && !owner.isDestroyed()) {
+    updateStatus = undefined
+    if ((approved || error instanceof UpdateCacheError) && !owner.isDestroyed()) {
       await dialog.showMessageBox(owner, { type: 'error', title: '更新未完成',
         message: '新版未启动，当前版本未更改。', detail: error?.message || '请检查网络或可用磁盘空间。' })
     } else {

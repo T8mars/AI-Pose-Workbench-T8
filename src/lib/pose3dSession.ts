@@ -17,7 +17,13 @@ export interface LimbMeasurement {
  gap?:number
  status:'unavailable'|'unlocked'|'drift'|'ok'
 }
+export type ArmSide='l'|'r'
+export type ArmView='当前方向'|'正面'|'斜侧'|'左侧'|'右侧'|'背面'|'俯视'
+export type ArmPreview={images:string[];warnings:string[];shift:number;kept:number}
 export interface Rig {
+ previewArm:(side:ArmSide,id:string,view:ArmView)=>ArmPreview
+ acceptArm:(side:ArmSide,id:string)=>void
+ cancelArm:()=>void
  limbAudit:()=>LimbMeasurement[];inspectSide:(id:string)=>()=>void
  dragTool:(tool:'move'|'rotate',axis:'free'|'x'|'y'|'z', fine:boolean)=>void
  load:(data?:ArrayBuffer|null,id?:string,saved?:ScenePose|null,expectedSha?:string|null,requiredJoint?:string|null)=>Promise<{kind:string;supported:boolean;bones:string[];detail?:string;capabilities?:PoseCapabilities}>
@@ -55,7 +61,7 @@ export async function persistScene(scene:ScenePose,blob:Blob|null,title:string,o
  const rows:PoseItem[]=shots.map(({angle,url,width,height})=>{
    const frame=width&&height?validatePosePng(url,{width,height}):posePngDimensions(url)
    return {...customReference('pose',title+(shots.length>1?' · '+angle:''),url,frame.width,frame.height,Math.floor((url.length-url.indexOf(',')-1)*.75)),
-     角度:angle,pose3dSceneId:id,pose3dOutput:output,pose3dFrame:frame}
+     ...(save?{}:{分类:'上传'}),角度:angle,pose3dSceneId:id,pose3dOutput:output,pose3dFrame:frame}
  })
  await idbUpdateMany([sk,...(blob?[mk]:[]),...(save?[library]:[])],values=>{
    const writes:[string,unknown][]=[[sk,scene]]

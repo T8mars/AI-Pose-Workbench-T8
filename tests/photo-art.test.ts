@@ -19,6 +19,20 @@ const config: ApiConfig = { ...structuredClone(DEFAULT_API_CONFIG), activeProvid
 const direct = (art: PhotoArt, index = 0, manual: string | null = null, seed = 112) =>
   directArt(art, recipe, config, manual, index, 6, seed)
 
+test('an individual light replaces only the direction of the series light, including on a returned shot',()=>{
+  const art=setArtChoice({...defaultArt(),series:true},'light','fixed',['金色逆光'])
+  const render=(ownLight:boolean,manual:string|null)=>directArt(art,recipe,config,manual,0,6,112,112,undefined,{index:0,total:6,ownLight}).prompt
+  const base=render(false,null)
+  assert.match(base,/统一布景、光向/)
+  const edited=render(true,base)
+  assert.match(edited,/金色逆光/)
+  assert.match(edited,/光线以本镜为准/)
+  assert.doesNotMatch(edited,/统一布景、光向/)
+  const restored=render(false,edited)
+  assert.match(restored,/统一布景、光向/)
+  assert.doesNotMatch(restored,/光线以本镜为准/)
+})
+
 test('unchanged editor uses the studio defaults and preserves authored prompts and style cards', () => {
   const art = defaultArt()
   assert.equal(direct(art).prompt, buildStudioRecipePrompt(recipe, config))

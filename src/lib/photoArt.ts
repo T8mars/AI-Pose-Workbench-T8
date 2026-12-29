@@ -216,6 +216,7 @@ export function artSteps(script: string) {
   return script.split(/[\r\n\u2028\u2029]+/).map(line => line.trim()).filter(Boolean)
 }
 
+const SERIES_LIGHT_OVERRIDE = '系列拍摄：统一布景、画风、调色和道具，保持空间关系稳定，光线以本镜为准。'
 const SERIES_LINE = '系列拍摄：统一布景、光向、画风、调色和道具，保持空间关系稳定。'
 const MOMENT_LINE = '只呈现本轮的一个瞬间，动作间的重心转移要自然连贯，不做分格或拼图。'
 const scriptedLines = ART_SCRIPTS.flatMap(item => item.steps.map(step => '• 本轮动作：' + step))
@@ -303,7 +304,7 @@ function draw(key: ArtKey, pool: string[], seed: number, index: number) {
   return deck[offset]
 }
 
-function resolveChoices(art: PhotoArt, seed: number, groupSeed: number, index: number, warnings: string[]) {
+export function resolveChoices(art: PhotoArt, seed: number, groupSeed: number, index: number, warnings: string[]) {
   const labels: Partial<Record<ArtKey, string>> = {}
   const values: Partial<Record<ArtKey, string>> = {}
   for (const key of ART_KEYS) {
@@ -471,7 +472,7 @@ function previousDirections(source: string, values: Values, generated: Set<strin
 
 
 export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig, customPrompt: string | null,
-  index: number, total: number, seed: number, groupSeed = seed, choice?:Decision, position?:{index:number;total:number}): {
+  index: number, total: number, seed: number, groupSeed = seed, choice?:Decision, position?:{index:number;total:number;ownLight?:boolean}): {
     prompt:string; description:string; warnings:string[]; review?:DirectionReview; manualHair?:boolean
   } {
   const warnings: string[] = []
@@ -549,7 +550,7 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
   }
   const overrideCamera = Boolean(values.lens || values.light || values.scene || values.color || values.framing || values.aperture)
   if (!autoStudio && previous && authored) {
-    const oldLines = new Set(['• ' + SERIES_LINE, '• ' + MOMENT_LINE])
+    const oldLines = new Set(['• ' + SERIES_LINE, '• ' + SERIES_LIGHT_OVERRIDE, '• ' + MOMENT_LINE])
     if (action) for (const line of scriptedLines) oldLines.add(line)
     authored = previousDirections(heading + previous.slice(oldTitle.length), values, oldLines, overrideCamera, faceless)
     if (ART_KEYS.some(key => values[key] && authored?.includes(ART_FIELDS[key].label + '：')) ||
@@ -618,7 +619,7 @@ export function directArt(art: PhotoArt, recipe: RecipeState, config: ApiConfig,
     .map(key => ART_FIELDS[key].label + '：' + values[key])
   if (instructions.length) lines.push(instructions.join('；').replace(/。；/g, '；').replace(/。?$/, '。'))
   const alreadyHas = (line: string) => ('\n' + base + '\n').includes('\n• ' + line + '\n')
-  if (art.series && total > 1) lines.push(SERIES_LINE)
+  if (art.series && total > 1) lines.push(position?.ownLight ? SERIES_LIGHT_OVERRIDE : SERIES_LINE)
   if (action && !used.has('action') && !alreadyHas('本轮动作：' + action)) lines.push('本轮动作：' + action)
   if (steps.length > 1 && total > 1) lines.push(MOMENT_LINE)
   if (notes && !alreadyHas('导演补充：' + notes)) lines.push('导演补充：' + notes)

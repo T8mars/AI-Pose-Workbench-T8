@@ -86,7 +86,8 @@ async function start(page,{everySlot=false}={}) {
     await group.getByRole('checkbox',{name:/人像/}).check()
     await group.getByRole('checkbox',{name:/服装/}).check()
   }
-  await page.getByRole('button',{name:'开始循环 · 3 轮',exact:true}).click()
+  await page.getByRole('button',{name:'核对 3 个任务',exact:true}).click()
+  await page.getByRole('button',{name:'确认提交 3 项',exact:true}).click()
 }
 async function waitFor(test,message){
   for(let i=0;i<120;i++){if(test()) return;await sleep(150)}
@@ -114,22 +115,26 @@ async function main(){
   {
    const {page,state,close}=await fixture(browser,base)
    const pose=await choose(page,'姿势','P080')
-   await pose.dialog.getByRole('button',{name:'完成',exact:true}).click()
+   await pose.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
    await page.getByRole('button',{name:'清除姿势参考图',exact:true}).waitFor()
    const newPose=await choose(page,'姿势','P394')
    assert.notEqual(newPose.title,pose.title)
    state.release=1
-   await newPose.dialog.getByRole('button',{name:'完成并生成',exact:true}).click()
+   assert.equal(await newPose.dialog.getByRole('button',{name:'完成并生成',exact:true}).count(),0)
+   await newPose.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
+   await newPose.dialog.waitFor({state:'hidden'})
+   assert.equal(state.posts.length,0)
+   await page.getByRole('button',{name:'生成角色图',exact:true}).click()
    await status(page,'1/1')
    assert.equal(state.posts.length,1)
    assert.ok(state.posts[0].prompt.includes(newPose.title))
-   console.log('Quick picker opens pose tab without deleting the old pose; Done and generate submits the newly chosen pose, exactly once.')
+   console.log('Quick picker opens pose tab without deleting the old pose; Only explicit Generate submits the newly chosen pose, exactly once.')
    await close()
   }
   for(const which of ['hair','pressure']){
    const {page,state,close}=await fixture(browser,base,{mode:which})
    const face=await choose(page,'人像','T8-FACE-R4-001')
-   await face.dialog.getByRole('button',{name:'完成',exact:true}).click()
+   await face.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
    await page.getByRole('button',{name:/^发型设置/}).click()
    await page.getByRole('button',{name:'发型试戴',exact:true}).click()
    const panel=page.locator('#hair-design-panel')
@@ -167,11 +172,11 @@ async function main(){
   for(const which of ['ok','421','unknown','reload','stop']){
    const {page,state,close}=await fixture(browser,base,{mode:which,region:which==='421'?'ai':'cn'})
    const first=await choose(page,'姿势','P080')
-   await first.dialog.getByRole('button',{name:'完成',exact:true}).click()
+   await first.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
    if(which==='ok'){
     for(const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-OUTFIT-R2-898']]){
      const selected=await choose(page,slot,id)
-     await selected.dialog.getByRole('button',{name:'完成',exact:true}).click()
+     await selected.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
     }
    }
    await start(page,{everySlot:which==='ok'})

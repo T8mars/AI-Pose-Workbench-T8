@@ -90,14 +90,22 @@ try{
   },Array.from(Object.values(copy)[0]))
   assert.deepEqual(alpha,[221,307,0,128])
   console.log('PASS: 12 passed, zero retained. PNG tEXt and JPEG EXIF markers preserved in originals only; 12 re-encoded PNGs, alpha 0/128.')
+  await page.context().grantPermissions(['clipboard-read','clipboard-write'],{origin})
   const issued=await download('下载编号小样')
   assert.ok(!issued.zip.includes(marker)&&!issued.zip.includes('case-'))
   const id=issued.name.slice(3,-4)
   assert.match(id,/^S-[A-F0-9]{10}$/)
+  await b('复制回传示例').click()
+  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),id+' C02 C07')
+  const second=await download('下载编号小样')
+  assert.notEqual(second.name,issued.name)
   await page.reload()
   await open()
-  await delivery.getByLabel('本机选片单').selectOption(id)
   const reply=delivery.getByLabel('回选编号')
+  await reply.fill('C02 C07')
+  await b('预览回选').click()
+  await delivery.getByText(/多个小样单/).waitFor()
+  await delivery.getByLabel('本机选片单').selectOption(id)
   for(const bad of ['C02 C02','C13','S-FFFF000000 C02','C00']){
     await reply.fill(bad);await b('预览回选').click();await delivery.getByRole('alert').waitFor()
     assert.equal(await b('确认下载回选原图').count(),0)
@@ -107,6 +115,13 @@ try{
   await delivery.getByText(/编号乱序/).waitFor()
   await delivery.getByRole('img',{name:'C02 C07 C10'}).waitFor()
   if(process.env.T8_PHOTO_QA)await delivery.screenshot({path:join(process.env.T8_PHOTO_QA,'contact-sheet.png')})
+  assert.equal(await delivery.getByLabel('本机选片单').inputValue(),id)
+  await delivery.getByRole('checkbox',{name:/2048/}).check()
+  const cleanReply=unzipSync((await download('下载回选分享副本')).zip)
+  assert.deepEqual(Object.keys(cleanReply),['C02.png','C07.png','C10.png'])
+  assert.ok(Object.values(cleanReply).every(bytes=>!Buffer.from(bytes).includes(marker)))
+  assert.deepEqual(Object.values(cleanReply),[Object.values(copy)[1],Object.values(copy)[6],Object.values(copy)[9]])
+  console.log('PASS: complete example copied, ambiguous page refused, auto-selected correct receipt; exact three clean PNGs, no original and no upscaling.')
   const pick=unzipSync((await download('确认下载回选原图')).zip)
   assert.deepEqual(Object.values(pick),[original[1],original[6],original[9]])
   await page.setViewportSize({width:390,height:844})
@@ -125,6 +140,57 @@ try{
   assert.equal(downloads,n)
   assert.deepEqual(errors,[])
   console.log('PASS: stale privacy and corrupt PNG refused without a fallback. No network, no retention changes.')
+
+  // Two independent pages in one delivery. Same C codes on each must not
+  // collide. Re-open after issuing, and reject stale access even while open.
+  const pages=history.concat(history.map((row,i)=>({...row,id:'ext-'+i,createdAt:2000+i,imageUrl:demo[(i+4)%demo.length]})))
+  await update({[key]:pages,'t8_photo_survey_v1':Object.fromEntries(pages.map(h=>[localIdentity(h.id+':'+h.createdAt),{issues:[],pass:true}]))})
+  await page.reload()
+  const originals=Object.values(unzipSync((await download('下载通过图 (24)')).zip))
+  await open()
+  const copies=Object.values(unzipSync((await download('下载分享副本')).zip))
+  const one=(await download('下载编号小样')).name.slice(3,-4)
+  await delivery.getByLabel('小样页').selectOption('1')
+  const two=(await download('下载编号小样')).name.slice(3,-4)
+  const valid=two+' c07 c02\r\n'+one+'：Ｃ０２、Ｃ０７'
+  await page.reload()
+  await open()
+  for(const width of [1366,768,390,320]){
+    await page.setViewportSize({width,height:width<400?640:800})
+    await reply.fill(valid);await b('预览回选').click()
+    await delivery.getByText('共 2 页 · 选中 4 张').waitFor()
+    assert.deepEqual(await delivery.getByRole('img').evaluateAll((rows:HTMLImageElement[])=>rows.map(x=>x.alt)),
+      ['P01-C02 P01-C07','P02-C02 P02-C07'])
+    assert.ok(await delivery.evaluate((el:HTMLElement)=>el.scrollWidth<=el.clientWidth+1))
+    if(width===390&&process.env.T8_PHOTO_QA)await delivery.screenshot({path:join(process.env.T8_PHOTO_QA,'multi-page.png')})
+    for(const bad of [one+' C02\nC07',one+' C02\n'+two+' C13',one+' C02\n'+one+' C05',id+' C02\n'+two+' C02',
+                      one+' C02\n'+two+' C02 C02',valid+'\nBroken']){
+      await reply.fill(bad)
+      assert.equal(await b('确认下载回选原图').count(),0)
+      await b('预览回选').click();await delivery.getByRole('alert').waitFor()
+      assert.equal(await b('下载回选分享副本').count(),0)
+    }
+  }
+  await reply.fill(valid);await b('预览回选').click()
+  const which=[1,6,13,18]
+  const share=unzipSync((await download('下载回选分享副本')).zip)
+  assert.deepEqual(Object.keys(share),['P01-C02.png','P01-C07.png','P02-C02.png','P02-C07.png'])
+  assert.deepEqual(Object.values(share),which.map(i=>copies[i]))
+  const returned=unzipSync((await download('确认下载回选原图')).zip)
+  assert.deepEqual(Object.values(returned),which.map(i=>originals[i]))
+  const before=downloads
+  await update({[PRIVACY_MARKS_KEY]:{'result:ext-1':true}})
+  await b('下载回选分享副本').click()
+  await delivery.getByRole('alert').waitFor()
+  assert.equal(downloads,before)
+  assert.equal(await b('确认下载回选原图').count(),0)
+  await update({[PRIVACY_MARKS_KEY]:{}})
+  await b('预览回选').click();await b('确认下载回选原图').waitFor()
+  await update({t8_contact_sheets_v1:[]})
+  await b('确认下载回选原图').click();await delivery.getByRole('alert').waitFor()
+  assert.equal(downloads,before)
+  assert.deepEqual(errors,[])
+  console.log('PASS: 2 sheets x 12, reversed and fullwidth, order 2,7,14,19 byte-identical in share and originals; 4 widths. Invalid line, stale privacy or deleted receipts block ALL.')
 } catch(e){
   console.error(errors,(await page.locator('body').innerText()).slice(-850));throw e
 } finally{await browser.close()}

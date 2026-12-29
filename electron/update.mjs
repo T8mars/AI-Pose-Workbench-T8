@@ -71,6 +71,33 @@ async function boundedBody(response, limit) {
   return Buffer.concat(chunks)
 }
 
+export function displayBytes(n) {
+  const units = ['B', 'KiB', 'MiB', 'GiB']
+  let u = 0
+  while (n >= 1024 && u < units.length - 1) { n /= 1024; u++ }
+  return Number(n.toFixed(2)) + ' ' + units[u]
+}
+
+export function validateDelivery(data, version) {
+  if (!versionParts(version) || data?.kind !== 'split-v1' || !Array.isArray(data.parts) ||
+      data.parts.length < 2 || data.parts.length > 96) throw new Error('更新分卷说明无效')
+  const archive = 'T8-Pose-Workbench-' + version + '-win-x64.zip'
+  function spec(bytes, digest, name) {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > 16 * 1024 ** 3 ||
+        typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) throw new Error('更新分卷校验项无效')
+    return Object.freeze({ size:bytes, sha256:digest, name })
+  }
+  const parts = data.parts.map((part,i) => spec(part?.bytes, part?.sha256, archive + '.' + String(i+1).padStart(3,'0')))
+  if (parts.reduce((n,p)=>n+p.size,0) !== data.archiveBytes) throw new Error('更新分卷总量不符')
+  return Object.freeze({ archive:spec(data.archiveBytes, data.archiveSha, archive),
+    final:spec(data.exeBytes, data.exeSha, portableAssetName(version)), parts:Object.freeze(parts) })
+}
+
+export function volumeNotice(bootstrapSize, delivery) {
+  return '分卷更新：' + displayBytes(bootstrapSize) + ' 只是引导器，另有 ' + delivery.parts.length +
+    ' 卷共 ' + displayBytes(delivery.archive.size) + '。重组校验后才能启动新版，旧版保留。'
+}
+
 export function verifyManifest(content, signature, publicKey, version) {
   const encoded = signature.toString('ascii').trim()
   if (!/^[A-Za-z0-9+/]{86}==$/.test(encoded) ||
@@ -89,7 +116,9 @@ export function verifyManifest(content, signature, publicKey, version) {
         typeof web.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(web.sha256)) throw new Error('网页更新清单与版本不匹配')
     legacyWeb = Object.freeze({ asset: web.asset, size: web.size, sha256: web.sha256 })
   }
-  return Object.freeze({ version, asset: data.asset, size: data.size, sha256: data.sha256, notes: data.notes, ...(legacyWeb && { legacyWeb }) })
+  const delivery = data.delivery === undefined ? undefined : validateDelivery(data.delivery,version)
+  return Object.freeze({ version, asset: data.asset, size: data.size, sha256: data.sha256, notes: data.notes,
+    ...(legacyWeb && { legacyWeb }), ...(delivery && { delivery }) })
 }
 
 export async function checkPortableUpdate({ fetcher, currentVersion, publicKey }) {
@@ -104,7 +133,7 @@ export async function checkPortableUpdate({ fetcher, currentVersion, publicKey }
   return verifyManifest(content, signature, publicKey, version)
 }
 
-async function fileMatches(path, update) {
+export async function fileMatches(path, update) {
   try {
     const info = await lstat(path)
     if (!info.isFile() || info.size !== update.size) return false
@@ -112,6 +141,50 @@ async function fileMatches(path, update) {
     for await (const chunk of createReadStream(path)) hash.update(chunk)
     return hash.digest('hex') === update.sha256
   } catch { return false }
+}
+
+async function pathInfo(path) {
+  try { return await lstat(path) } catch (e) { if (e.code !== 'ENOENT') throw e }
+}
+
+export class UpdateCacheError extends Error {}
+
+/** Only the signed, version-specific paths. Never count an unverified file as cached. */
+export async function inspectVolumes(update, directory, cacheRoot) {
+  const { delivery } = update
+  if (!delivery || !cacheRoot) throw new Error('缺少分卷更新配置')
+  const cache = join(cacheRoot, 'v' + update.version)
+  for (const path of [cacheRoot, cache]) {
+    const entry = await pathInfo(path)
+    if (entry && !entry.isDirectory()) throw new UpdateCacheError('不可使用链接或文件作为更新目录')
+  }
+  const path = join(cache, delivery.final.name)
+  if (await fileMatches(path, delivery.final)) {
+    return {cache, path, ready:true, remaining:0, scratch:0, bootstrap:0, verified:0 }
+  }
+  if (await pathInfo(path)) throw new UpdateCacheError('同名新版程序校验不符，已保留原文件：' + path)
+  let remaining = 0, verified = 0
+  for (const part of delivery.parts) {
+    const local = join(directory, part.name)
+    const stored = join(cache, part.name)
+    const source = await pathInfo(local) ? local : stored
+    if (!(await pathInfo(source))) remaining += part.size
+    else if (await fileMatches(source,part)) verified++
+    else throw new UpdateCacheError('分卷 ' + part.name.slice(-3) + ' 校验失败，请先移走损坏的分卷：' + source)
+  }
+  const bootstrap = await fileMatches(join(directory,update.asset),update) ? 0 : update.size
+  return { cache, path, ready:false, remaining, bootstrap, verified,
+    scratch:remaining+delivery.archive.size+delivery.final.size }
+}
+
+export function downloadDescription(update, plan) {
+  if (!plan) return update.notes + '\n\n本次下载文件 ' + displayBytes(update.size) + '。如有后续分卷，以分卷提示为准。旧版会保留。'
+  const first = volumeNotice(update.size, update.delivery)
+  const notes = update.notes.startsWith(first) ? update.notes.slice(first.length).trim() : update.notes
+  return '还需下载 ' + displayBytes(plan.remaining + plan.bootstrap) + '（引导器 ' +
+    (plan.bootstrap ? displayBytes(plan.bootstrap) : '已验证') + '，剩余分卷 ' + displayBytes(plan.remaining) + '）。' +
+    '\n已验证 ' + plan.verified + '/' + update.delivery.parts.length + ' 卷。更新盘还需约 ' +
+    displayBytes(plan.scratch) + '，含临时重组文件。旧版会保留。\n\n' + notes
 }
 
 export async function downloadPortableUpdate(options) {
@@ -163,17 +236,32 @@ async function downloadVerified({ fetcher, update, directory, onProgress = () =>
   }
 }
 
-export async function runStartupUpdate({ fetcher, currentVersion, publicKey, directory, confirm, onProgress, offerRestart, prepareRestart, restart }) {
+export async function runStartupUpdate({ fetcher, currentVersion, publicKey, directory, confirm, onProgress, offerRestart, prepareRestart, restart,
+  cacheRoot, prepareVolumes, onStatus = () => {} }) {
   const update = await checkPortableUpdate({ fetcher, currentVersion, publicKey })
   if (!update) return 'current'
-  if (!(await confirm(update))) return 'declined'
-  const executable = await downloadPortableUpdate({ fetcher, update, directory, onProgress })
-  if (await offerRestart(update, executable)) {
+  const plan = update.delivery ? await inspectVolumes(update, directory, cacheRoot) : undefined
+  let executable = plan?.path
+  if (!plan?.ready) {
+    if (!(await confirm(update, plan))) return 'declined'
+    onStatus('downloading', update.version)
+    const asset = await downloadPortableUpdate({ fetcher, update, directory, onProgress })
+    if (plan) {
+      if (!prepareVolumes || !(await fileMatches(asset, update))) throw new Error('更新引导器校验失败')
+      onStatus('preparing', update.version)
+      // Keep this process open. Never launch the bridge as the new workbench.
+      if (await prepareVolumes(asset, plan) === false) return 'cancelled'
+      if (!(await fileMatches(executable, update.delivery.final))) throw new Error('重组后新版程序校验失败')
+    } else executable = asset
+  }
+  const expected = update.delivery?.final ?? update
+  onStatus('ready',update.version,executable,expected)
+  if (await offerRestart(update, executable, !!plan?.ready)) {
     const release = prepareRestart ? await prepareRestart() : undefined
     if (release === false) return 'saved'
     let restarting = false
     try {
-      if (!(await fileMatches(executable, update))) throw new Error('新版文件已变动，未启动')
+      if (!(await fileMatches(executable, expected))) throw new Error('新版文件已变动，未启动')
       restarting = await restart(executable) !== false
       return restarting ? 'restarting' : 'saved'
     } finally {

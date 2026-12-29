@@ -82,7 +82,9 @@ async function main() {
     const side = choices.filter({ hasText: '侧面' })
     await side.click()
     assert.equal(await side.getAttribute('aria-pressed'), 'true')
-    await picker.getByRole('button', { name: '完成', exact: true }).click()
+    await picker.getByRole('button', { name: '完成选图', exact: true }).click()
+    await picker.waitFor({state:'hidden'})
+    await page.getByText('踏台回望 · 侧面', { exact: true }).first().waitFor({timeout:3500})
     await page.reload()
     await page.getByText('踏台回望 · 侧面', { exact: true }).first().waitFor()
     const pose = await page.evaluate(() => new Promise((resolve, reject) => {

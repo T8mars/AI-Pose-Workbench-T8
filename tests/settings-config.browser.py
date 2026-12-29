@@ -94,7 +94,7 @@ def run(browser, origin):
         model = page.get_by_label('自定义模型 ID', exact=True)
         assert model.input_value() == 'fixture-model' and value('model') == 'custom'
         model.fill('   ')
-        button('保存配置').click()
+        button('保存并应用到合成台').click()
         page.get_by_text('请选择或填写有效的模型名称', exact=True).first.wait_for()
         assert not msg('配置已保存')
         model.fill('fixture-model')
@@ -106,7 +106,7 @@ def run(browser, origin):
         button(re.compile('^本地 ComfyUI')).first.click()
         port = page.get_by_label('ComfyUI 监听端口',exact=True)
         port.fill('65536')
-        button('保存配置').click()
+        button('保存并应用到合成台').click()
         page.wait_for_timeout(200)
         page.get_by_text('请输入 1–65535 的端口，或选择使用自动识别。', exact=True).first.wait_for()
         assert not msg('配置已保存') and value('port') == '/comfy'
@@ -114,7 +114,7 @@ def run(browser, origin):
         assert port.input_value() == ''
         print('invalid port refused and reset clears invalid draft')
         port.fill('8304')
-        button('保存配置').click()
+        button('保存并应用到合成台').click()
         page.wait_for_timeout(200)
         assert value('port') == '/comfy/port/8304'
         page.reload()
@@ -123,7 +123,7 @@ def run(browser, origin):
         print('port draft saved and reloaded as 8304')
         page.evaluate("window.fixtureDeny=true")
         port.fill('8305')
-        button('保存配置').click()
+        button('保存并应用到合成台').click()
         page.wait_for_timeout(300)
         page.get_by_text('配置未保存，请检查浏览器存储空间或权限。', exact=True).first.wait_for()
         assert not msg('配置已保存') and value('port') == '/comfy/port/8304'

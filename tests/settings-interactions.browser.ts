@@ -34,7 +34,7 @@ try {
   const gpt = channel(/^OpenAI GPT Image/), comfy = channel(/^本地 ComfyUI/)
   const base = page.locator('#provider-base-url'), port = page.locator('#comfy-listen-port')
   const current = () => page.evaluate(() => document.activeElement?.id)
-  const save = button('保存配置')
+  const save = button('保存并应用到合成台')
   await page.goto(origin + '/settings', { timeout: 30000 })
   await gpt.waitFor()
   if (!(await page.locator('#provider-image-mode').innerText()).includes('URL')) issues.push('Stale transfer mode renders blank')

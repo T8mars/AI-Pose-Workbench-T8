@@ -53,7 +53,7 @@ export function PassedDownload({ files, disabled, verify, scope, checked=false, 
     <Button variant={checked?'outline':'default'} disabled={disabled || busy || !files.length} size="sm" onClick={() => void download()}>
       <DownloadIcon />{busy ? tr('正在核验…','Verifying…','กำลังตรวจสอบ…') : checked ? tr('下载勾选图','ZIP checked photos','ดาวน์โหลดรูปที่เลือก') : tr('下载通过图','ZIP passed photos','ดาวน์โหลดรูปที่ผ่าน')} ({files.length})
     </Button>
-    {!!files.length&&<ShareAction key={signature+String(disabled||busy)} files={files} verify={verify} scope={scope} disabled={disabled||busy}/>}
+    {!!files.length&&<ShareAction checked={checked} key={signature+String(disabled||busy)} files={files} verify={verify} scope={scope} disabled={disabled||busy}/>}
     <span className="text-muted-foreground">{scope}</span>
     {skipped && (skipped.private+skipped.unavailable+skipped.invalid)>0 && <span className="text-muted-foreground">
       {tr('未包含','Excluded','ไม่รวม')} {[
@@ -72,11 +72,11 @@ export function PassedDownload({ files, disabled, verify, scope, checked=false, 
   </div>
 }
 
-function ShareAction({files,verify,scope,disabled}:Parameters<typeof PassedDownload>[0]){
+function ShareAction({files,verify,scope,disabled,checked}:Parameters<typeof PassedDownload>[0]){
   const [open,setOpen]=useState(false)
   return <>
     <Button size="sm" variant="outline" disabled={disabled}
       aria-label={t('分享与回选')+' · '+scope} onClick={()=>setOpen(true)}>{t('分享与回选')}</Button>
-    {open&&!disabled&&<ShareCopies files={files} verify={verify} scope={scope} close={()=>setOpen(false)}/>}
+    {open&&!disabled&&<ShareCopies kind={checked?'checked':'approved'} files={files} verify={verify} scope={scope} close={()=>setOpen(false)}/>}
   </>
 }

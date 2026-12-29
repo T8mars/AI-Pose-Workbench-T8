@@ -20,6 +20,7 @@ import { surveyStamp } from '@/lib/repairRelay'
 import { LocalInpaintButton } from './LocalInpaintButton'
 import { editableRasterHref } from '@/lib/localInpaintBrowser'
 import { PhotoSurveyContinue } from './PhotoSurveyContinue'
+import { deliveryVersions,versionScope,type Family,type VersionChoices } from '@/lib/deliveryVersions'
 import { historyDelivery, verifyHistoryPasses } from '@/lib/passedPhotos'
 import { historyRounds } from '@/lib/surveyRounds'
 import { HistoryRoundReview } from './HistoryRoundReview'
@@ -36,17 +37,19 @@ const zones = {
   limbs: { x: 0.5, y: 0.76, zoom: 1.8 },
 }
 
-export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, origins }: {
+export function PhotoSurvey({ items, initialId, initialPin, close, checked, seriesHeader, origins }: {
+  initialPin?:string
   origins?: Map<string,Omit<FolderOrigin,'live'>>
   seriesHeader?: React.ReactNode
   items: GenerationHistoryItem[]; initialId?: string; close: () => void; checked?: boolean
 }) {
   const { privacyMarks, privacyReady, seedanceBatch, history } = useStudio()
   const [activeId, setActiveId] = useState(initialId)
-  const [pinnedKey, setPinnedKey] = useState<string>()
+  const [pinnedKey, setPinnedKey] = useState<string|undefined>(initialPin)
+  const [choices,setChoices]=useState<VersionChoices>(new Map())
   const [perPage, setPerPage] = useState(4)
   const [filter, setFilter] = useState<ReviewFilter>('all')
-  const [view, setView] = useState(FIT)
+  const [zoom, setZoom] = useState({ left: FIT, right: FIT, split: false, target: '' })
   const [drawing, setDrawing] = useState(false)
   const [reviews, setReviews] = useState<Reviews>()
   const [error, setError] = useState('')
@@ -78,6 +81,22 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
   const anchor = items.findIndex(item => item.id === activeId)
   const current = rows.find(row => row.index >= anchor) ?? rows.at(-1)
   const selectedKey = current ? reviewKey(current.item) : ''
+  const split = !!pinned && zoom.split
+  const view = split && zoom.target !== selectedKey ? FIT : zoom.right
+  const pinnedView = pinned ? zoom.left : view
+  function setView(next: typeof FIT, left = false) {
+    if (split) {
+      setZoom({ split, target: selectedKey, left: left ? next : pinnedView, right: left ? view : next })
+      return
+    }
+    // Relinking preserves each crop. Apply only the delta on the next drag.
+    const start = left ? pinnedView : view
+    const other = left ? view : pinnedView
+    const linked = next === FIT ? FIT : surveyZoom({
+      x:other.x+next.x-start.x, y:other.y+next.y-start.y, zoom:other.zoom,
+    }, other.zoom * next.zoom / start.zoom)
+    setZoom({ split:false, target:selectedKey, left:left?next:linked, right:left?linked:next })
+  }
   const { active: at, points } = repairList(current?.review)
   const focusPoint = points[at]
   const kindFor = (item: GenerationHistoryItem) => {
@@ -94,6 +113,33 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
     [items, privacyReady, privacyMarks, reviews, seedanceBatch.batches,seedanceBatch.shoots])
   const picked = useMemo(() => checked && privacyReady ? historyDelivery(items,privacyMarks,{},seedanceBatch.batches,true,seedanceBatch.shoots) : undefined,
     [items,checked,privacyReady,privacyMarks,seedanceBatch.batches,seedanceBatch.shoots])
+  const versions=useMemo(()=>versionScope(items,history,privacyMarks),[items,history,privacyMarks])
+  const delivery=deliveryVersions(passed?.files??[],versions,choices)
+  const checkDelivery=picked?deliveryVersions(picked.files,versions,choices):undefined
+  const problems=checkDelivery??delivery
+  const pending=problems.pending[0]??delivery.pending[0]
+  // A checked export deliberately does not require approval. Preserve both
+  // independent gates without calling a valid checked choice out of date.
+  const stale=problems.stale
+  const checkedOnly=!!checkDelivery&&!checkDelivery.stale&&delivery.stale
+  const changed=problems.missing||delivery.missing
+  const canChoose=new Set((picked??passed)?.files.map(f=>f.key))
+  const currentFamily=versions.byKey.get(selectedKey)
+  function compareFamily(group:Family){
+    const [first,...others]=group.members
+    if(!others.length)return
+    const i=others.findIndex(m=>m.id===current?.item.id)
+    const next=others[pinnedKey===reviewKey(first)?(i+1)%others.length:Math.max(0,i)]
+    setRoundMode(false);setDrawing(false);setFilter('all')
+    setPinnedKey(reviewKey(first));setActiveId(next.id)
+    setZoom({left:FIT,right:FIT,target:'',split:false})
+  }
+  function choose(group:Family,key:string){
+    const next=new Map(choices)
+    if(next.get(group.root)?.key===key)next.delete(group.root)
+    else if(canChoose.has(key))next.set(group.root,{key,signature:group.signature})
+    setChoices(next)
+  }
   const roundGroups=useMemo(()=>!checked&&privacyReady?historyRounds(items,seedanceBatch.batches,privacyMarks,seedanceBatch.shoots):[],
     [items,checked,seedanceBatch.batches,seedanceBatch.shoots,privacyReady,privacyMarks])
   const roundView=roundMode&&roundGroups.length>0&&!!reviews
@@ -195,27 +241,50 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
             }}>
             {filters.map(value => <option key={value} value={value}>{filterName(value)}</option>)}
           </select>}
-          <PassedDownload files={passed?.files??[]} skipped={passed?.skipped} disabled={!privacyReady || saving || packing}
+          <PassedDownload files={delivery.files} skipped={passed?.skipped} disabled={!privacyReady || saving || packing || delivery.blocked}
             scope={checked ? label('勾选范围','Checked only','เฉพาะที่เลือก') : label('本组选片','Current group','กลุ่มนี้')}
-            verify={part => verifyHistoryPasses(part, latestItems.current)} />
-          {picked&&<PassedDownload checked files={picked.files} skipped={picked.skipped} disabled={!privacyReady || saving || packing}
-            scope={label('不要求通过','Pass not required','ไม่ต้องผ่าน')} verify={part=>verifyHistoryPasses(part,latestItems.current,true)}/>}
+            verify={part => verifyHistoryPasses(part,latestItems.current,false,{scope:versions,reviews:reviews??{}})} />
+          {picked&&checkDelivery&&<PassedDownload checked files={checkDelivery.files} skipped={picked.skipped} disabled={!privacyReady || saving || packing || checkDelivery.blocked}
+            scope={label('不要求通过','Pass not required','ไม่ต้องผ่าน')}
+            verify={part=>verifyHistoryPasses(part,latestItems.current,true,{scope:versions,reviews:reviews??{}})}/>}
           <Button variant="outline" size="sm" disabled={!downloadCount || packing || !privacyReady} onClick={() => void download()}>
             <DownloadIcon />{label('下载本组保留图', 'ZIP kept photos', 'ดาวน์โหลดรูปที่เก็บ')} ({downloadCount})
           </Button>
         </div>
+        {(changed||pending||stale||choices.size>0||!!currentFamily&&currentFamily.members.length>1)&&
+          <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-muted/60 px-2 py-1 text-xs">
+            <span role="status">{changed?t('缺少原版或无法核验关联，请重新选择交付范围。')
+              :stale?t('版本、范围或通过标记已变，请撤回后重新指定。')
+              :pending?t('同一张有 {n} 个版本，请指定交付版。',{n:pending.members.length})
+              :checkedOnly?t('指定版未标为通过，可下载勾选图。要下载通过图，请先标记通过或撤回指定。')
+              :choices.size?t('本次已指定 {n} 组，不改通过和保留标记。',{n:choices.size})
+              :t('通过多个版本后，可指定本次交付版。')}</span>
+            {pending&&<Button size="xs" variant="outline" disabled={saving||packing} onClick={()=>compareFamily(pending)}>
+              {pinnedKey===reviewKey(pending.members[0])&&pending.members.length>2?t('下个版本'):t('对比版本')}</Button>}
+            {choices.size>0&&<Button size="xs" variant="outline" onClick={()=>setChoices(new Map())} disabled={packing||saving}>{t('撤回全部指定')}</Button>}
+            <span className="text-muted-foreground">{t('仅影响通过图、勾选图和回选，保留图另存全部保留项。')}</span>
+          </div>}
         {seriesHeader}
         <DialogDescription className="text-xs">{localHelp}</DialogDescription>
         {!roundView&&<div className="flex flex-wrap items-center gap-1.5">
+          {pinned&&<Button size="sm" variant={split?'default':'outline'} aria-pressed={split} onClick={()=>{
+            setZoom({split:!split,target:selectedKey,left:pinnedView,right:view})
+          }}>{split?t('一起看'):t('分开看')}</Button>}
+          {split&&<label className="flex items-center gap-1.5 text-xs tabular-nums">
+            {t('左图')}
+            <input aria-label={t('左图缩放')} className="w-20 cursor-pointer accent-primary" type="range" min="1" max="8" step="0.1"
+              value={pinnedView.zoom} onChange={event=>setView(surveyZoom(pinnedView,Number(event.target.value)),true)}/>
+            {pinnedView.zoom.toFixed(1)}×
+          </label>}
           <label className="flex items-center gap-1.5 text-xs tabular-nums">
-            {label('同步放大', 'Linked zoom', 'ซูมพร้อมกัน')}
+            {split?t('右图'):label('同步放大', 'Linked zoom', 'ซูมพร้อมกัน')}
             <input className="w-20 cursor-pointer accent-primary sm:w-28" type="range" min="1" max="8" step="0.1"
-              value={view.zoom} onChange={event => setView(surveyZoom(view, Number(event.target.value)))} />
+              aria-label={split?t('右图缩放'):t('同步放大')} value={view.zoom} onChange={event => setView(surveyZoom(view, Number(event.target.value)))} />
             {view.zoom.toFixed(1)}×
           </label>
           <Button size="icon-sm" variant="outline" aria-label={t('适应窗口')} title={t('适应窗口')}
-            onClick={() => { setView(FIT); setDrawing(false) }}><RotateCcwIcon /></Button>
-          <div role="group" aria-label={label('同步查看区域', 'View area', 'ดูพื้นที่')} className="flex flex-wrap gap-0.5 rounded-md bg-muted p-0.5">
+            onClick={() => { setZoom({left:FIT,right:FIT,split,target:selectedKey}); setDrawing(false) }}><RotateCcwIcon /></Button>
+          <div role="group" aria-label={split?t('右图查看区域'):label('同步查看区域', 'View area', 'ดูพื้นที่')} className="flex flex-wrap gap-0.5 rounded-md bg-muted p-0.5">
             {ISSUES.map(key => <Button key={key} size="xs" variant="ghost" onClick={() => {
               setDrawing(false)
               setView(zones[key])
@@ -233,6 +302,7 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
           {items.length > 1 && <Button size="sm" variant={pinned ? 'default' : 'outline'} aria-pressed={!!pinned}
             disabled={saving || (!pinned && rows.length < 2)} onClick={() => {
               setDrawing(false)
+              setZoom({split:false,target:'',left:view,right:view})
               setPinnedKey(!pinned && current ? reviewKey(current.item) : undefined)
             }}>{pinned ? t('取消固定') : t('固定左图')}</Button>}
           {pinned && <div className="ml-auto flex items-center gap-1 text-xs tabular-nums">
@@ -262,10 +332,13 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
             const active = current?.item.id === item.id
             const source = projected.get(item.id)
             const origin = origins?.get(item.id)
+            const key=reviewKey(item)
+            const group=versions.byKey.get(key)
+            const chosen=group&&choices.get(group.root)?.key===key
             const title = '#' + (index + 1) + ' · ' + item.recipeSummary
             return <div key={item.id} data-current={active} className={'flex min-h-52 min-w-0 flex-col overflow-hidden rounded-lg border ' +
               (active ? 'border-primary ring-2 ring-primary ring-offset-1 ring-offset-background' : '')}>
-              <PhotoSurveyViewport imageUrl={item.imageUrl} alt={title} view={view} onView={setView} drawing={!fixed && drawing} box={review?.box}
+              <PhotoSurveyViewport imageUrl={item.imageUrl} alt={title} view={fixed?pinnedView:view} onView={next=>setView(next,fixed)} drawing={!fixed && drawing} box={review?.box}
                 points={review?.points} activePoint={review?.active} zoomToMark={active ? zoomToMark : undefined}
                 activate={() => selectPhoto(item.id)} onBox={box => {
                   if (repairList(review?.shelved ?? review).points.length >= MAX_REPAIR_POINTS) {
@@ -290,6 +363,11 @@ export function PhotoSurvey({ items, initialId, close, checked, seriesHeader, or
                   </span> : filterName('pending')}
                 </span>
               </button>
+              {group&&group.members.length>1&&<div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-2 text-xs">
+                <b>{group.root===key?t('原版'):t('返修版')} · {group.members.indexOf(item)+1}/{group.members.length}</b>
+                {(chosen||canChoose.has(key))&&<Button size="xs" variant={chosen?'default':'outline'} aria-pressed={!!chosen}
+                  disabled={saving||packing} onClick={()=>choose(group,key)}>{chosen?t('已指定 · 撤回'):t('交付用这版')}</Button>}
+              </div>}
               {origin&&reviews&&<CompareFolderMark source={origin} item={item} busy={saving||packing}
                 update={next=>{setLast(undefined);setReviews(next)}}/>}
             </div>

@@ -16,13 +16,13 @@ export interface ZoomViewportProps {
 }
 
 /** Zoom is relative to fit, so 100% always shows the complete image. */
-export function ZoomViewport(props: ZoomViewportProps & { onImageReady?: (url?: string) => void }) {
+export function ZoomViewport(props: ZoomViewportProps & { onImageReady?: (url?: string, width?:number, height?:number) => void }) {
   const restoreFocus = useRef(false)
   return <ZoomSurface key={`${props.imageUrl}|${props.resetKey}|${props.contentWidth}|${props.contentHeight}`} {...props} restoreFocus={restoreFocus} />
 }
 
 function ZoomSurface({ imageUrl, alt: altProp, children, contentWidth = 1000, contentHeight = 1400, className, restoreFocus, onImageReady }:
-  ZoomViewportProps & { restoreFocus: RefObject<boolean>; onImageReady?: (url?: string) => void }) {
+  ZoomViewportProps & { restoreFocus: RefObject<boolean>; onImageReady?: (url?: string, width?:number, height?:number) => void }) {
   const alt = altProp ?? t('图片预览')
   const viewport = useRef<HTMLDivElement>(null)
   const shrink = useRef<HTMLButtonElement>(null)
@@ -138,7 +138,7 @@ function ZoomSurface({ imageUrl, alt: altProp, children, contentWidth = 1000, co
           onError={() => { reset(); setStatus('failed'); onImageReady?.() }}
           onLoad={(e) => {
             setNatural({ width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight })
-            reset(); setStatus('ready'); onImageReady?.(imageUrl)
+            reset(); setStatus('ready'); onImageReady?.(imageUrl,e.currentTarget.naturalWidth,e.currentTarget.naturalHeight)
           }} />)}
       </div>
       {!children && status === 'failed' && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-background/90 p-4 text-center" onPointerDown={(e) => e.stopPropagation()}>

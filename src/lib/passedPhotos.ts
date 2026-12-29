@@ -1,4 +1,5 @@
 import { historyImageHandle, HISTORY_KEY, ownedHistoryImage } from './historyMedia'
+import { assertVersionScope, type VersionScope } from './deliveryVersions'
 import { historyMediaStatus } from './generationPrivacy'
 import { outputIsPrivate, PRIVACY_MARKS_KEY, type PrivacyMarks } from './manualPrivacy'
 import { rasterImageMime } from './imageFiles'
@@ -97,10 +98,12 @@ export function historyPassed(items: readonly GenerationHistoryItem[], marks: Pr
 }
 
 // Re-read the original records and marks together, including edits from another window.
-export async function verifyHistoryPasses(part: readonly PassedFile[], selected: readonly GenerationHistoryItem[], checked=false) {
+export async function verifyHistoryPasses(part: readonly PassedFile[], selected: readonly GenerationHistoryItem[], checked=false,
+  versions?:{scope:VersionScope;reviews:Reviews}) {
   const [rows, labels, reviews, stored] = await idbReadMany([HISTORY_KEY, PRIVACY_MARKS_KEY, SURVEY_KEY, BATCH_STORAGE_KEY])
   if (!Array.isArray(rows) || labels !== undefined && (!labels || typeof labels !== 'object' || Array.isArray(labels))) throw Error()
   const saved = readReviews(reviews as Reviews)
+  if(versions)assertVersionScope(versions.scope,part,selected,rows,(labels??{}) as PrivacyMarks,versions.reviews,saved,checked)
   const queue=seedanceQueue(stored as StoredSeedanceQueue)
   const plan=part.find(f=>f.planId)?.planId
   const linked=plan?shootLinks(plan,queue.batches,queue.shoots):undefined

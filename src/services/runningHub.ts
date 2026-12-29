@@ -17,6 +17,8 @@ export interface RunningHubTaskHandle {
   taskId: string
   model: string
   submittedAt: number
+  /** Valid receipt paired with an error. Only an explicit lookup can settle it. */
+  needsReview?: true
 }
 
 export class RunningHubRejectedError extends Error {
@@ -24,6 +26,15 @@ export class RunningHubRejectedError extends Error {
   constructor(message: string, diagnostic?: RunningHubSubmitDiagnostic) { super(message); this.diagnostic = diagnostic }
 }
 export class RunningHubTerminalError extends Error {}
+
+/** Deliberately not a rejection: resubmitting might incur a second charge. */
+export class RunningHubReceiptConflict extends Error {
+  readonly task: RunningHubTaskHandle
+  constructor(task: RunningHubTaskHandle) {
+    super('需核对：平台同时返回了错误和任务编号。请只查询原任务，不要重复提交。')
+    this.task = { ...task, needsReview: true }
+  }
+}
 
 type NodeInfo = {
   nodeId: string
@@ -79,12 +90,16 @@ function nodesFrom(raw: unknown): NodeInfo[] {
 export function runningHubInputFields(raw: unknown, count: number) {
   const nodes = nodesFrom(raw)
   const images = nodes.filter((node) => node.fieldType === 'IMAGE')
+  if (Array.isArray(raw) && raw.filter(row => string(object(row).fieldType).toUpperCase() === 'IMAGE').length !== images.length)
+    throw new RunningHubReferenceLayoutError('有图片槽位无法识别；未上传文件或提交。')
   if (new Set(images.map(node => node.nodeId + ':' + node.fieldName)).size !== images.length) {
     throw new RunningHubReferenceLayoutError('应用声明了重复的图片输入；未上传文件或提交。')
   }
   const declared = images.map(node => {
     const field = /^(?:images\.)?image[_-]?([1-9][0-9]?)$/i.exec(node.fieldName)
     const caption = /^(?:图(?:片)?|参考图|Image)\s*([1-9][0-9]?)(?![0-9])/i.exec((node.nodeName ?? '').trim())
+    if (field && caption && field[1] !== caption[1])
+      throw new RunningHubReferenceLayoutError('应用声明的参考图序号不完整或冲突；未上传文件或提交。')
     return Number(field?.[1] || caption?.[1] || 0)
   })
   if (declared.some(Boolean)) {
@@ -100,7 +115,9 @@ export function runningHubInputFields(raw: unknown, count: number) {
   const described = positive.filter((node) => /prompt|指令|提示词|编辑描述/i.test([node.fieldName, node.description].join(' ')))
   const prompt = exact.length === 1 ? exact[0] : described.length === 1 ? described[0] : positive.length === 1 ? positive[0] : undefined
   if (!prompt || !images.length) throw new Error('应用未返回可识别的编辑提示词和图片输入；未上传文件或提交。')
-  if (count < 1) throw new Error('请选择或上传至少 1 张参考图。')
+  if (nodes.some(n => n !== prompt && n.nodeId === prompt.nodeId && n.fieldName === prompt.fieldName))
+    throw new RunningHubReferenceLayoutError('应用的提示词输入冲突；未上传文件或提交。')
+  if (!Number.isInteger(count) || count < 1) throw new Error('请选择或上传至少 1 张参考图。')
   if (count > images.length) throw new Error('该应用最多接收 ' + images.length + ' 张参考图，请减少参考图后再试。')
   if (images.slice(count).some((node) => node.required)) throw new Error('该应用还有必填图片输入，请补齐参考图。')
   return { prompt, images: images.slice(0, count) }
@@ -272,6 +289,59 @@ export async function prepareRunningHubGeneration(params: {
 
 export type RunningHubAngleEditImages = Record<keyof typeof RH_ANGLE_SLOTS, Blob>
 
+function angleInputIssue(raw: unknown) {
+  const nodes = nodesFrom(raw)
+  const declared = new Map(nodes.map(n => [n.nodeId + ':' + n.fieldName, n]))
+  const prompt = RH_ANGLE_PROMPT
+  const slots = Object.values(RH_ANGLE_SLOTS)
+  const wrong = slots.findIndex(id => declared.get(id + ':image')?.fieldType !== 'IMAGE')
+  if (wrong !== -1) return { slot: wrong + 1 }
+  if (!Array.isArray(raw) || raw.length !== slots.length + 1 || declared.size !== raw.length ||
+      declared.get(prompt.nodeId + ':' + prompt.fieldName)?.fieldType !== prompt.fieldType) return { slot: 0 }
+}
+
+export type ReferenceCheck =
+  | { kind: 'ready'; max: number }
+  | { kind: 'missing-key' | 'denied' | 'unavailable' }
+  | { kind: 'layout' | 'missing' | 'excess'; row: number; slot: number }
+
+/** Explicit read-only check. No file, prompt or reference name ever leaves the client.
+ * Generation rechecks the same contract on each real request, never reuses this result. */
+export async function checkReferenceSlots(provider: RunningHubProvider, apiKey: string, counts: readonly number[],
+  angle: boolean, signal?: AbortSignal): Promise<ReferenceCheck> {
+  if (!apiKey.trim()) return { kind: 'missing-key' }
+  if (!counts.length || counts.some(n => !Number.isSafeInteger(n) || n < 1))
+    return { kind: 'missing', row: Math.max(0, counts.findIndex(n => !Number.isSafeInteger(n) || n < 1)), slot: 1 }
+  let raw: unknown
+  try {
+    raw = await readAppInputs(provider, apiKey, signal, angle ? RUNNINGHUB_APPS[provider].angleAppId : RUNNINGHUB_APPS[provider].appId)
+  } catch (error) {
+    signal?.throwIfAborted()
+    return { kind: error instanceof RunningHubAuthError ? 'denied' : 'unavailable' }
+  }
+  if (angle) {
+    const problem = angleInputIssue(raw)
+    if (problem) return { kind: 'layout', row: 0, slot: problem.slot }
+    const row = counts.findIndex(n => n !== 5)
+    if (row >= 0) return { kind: counts[row] > 5 ? 'excess' : 'missing', row, slot: Math.min(6, counts[row] + 1) }
+    return { kind: 'ready', max: 5 }
+  }
+  const nodes = nodesFrom(raw).filter(n => n.fieldType === 'IMAGE')
+  const max = nodes.length
+  let fields
+  try { fields = runningHubInputFields(raw, max) }
+  catch {
+    const repeated = nodes.findIndex((n, i) => nodes.some((v, j) => j < i && v.nodeId === n.nodeId && v.fieldName === n.fieldName))
+    return { kind: 'layout', row: 0, slot: repeated + 1 }
+  }
+  for (const [row, count] of counts.entries()) {
+    if (count > max) return { kind: 'excess', row, slot: max + 1 }
+    const missing = fields.images.findIndex((n, i) => i >= count && n.required)
+    if (missing !== -1) return { kind: 'missing', row, slot: missing + 1 }
+  }
+  return { kind: 'ready', max }
+}
+
 /** Dedicated, opt-in image edit. Files selected for ordinary synthesis are not
  * interchangeable with these named roles, and no missing slot is repeated. */
 export async function prepareRunningHubAngleEdit(params: {
@@ -290,14 +360,7 @@ export async function prepareRunningHubAngleEdit(params: {
   if (Object.keys(images).some(k => !Object.hasOwn(RH_ANGLE_SLOTS, k))) throw fail('图片槽位不受此应用支持')
   onProgress?.({ stage: 'check', message: prefix(provider) + '正在读取多角编辑应用输入' })
   const raw = await readAppInputs(provider, key, signal, appId)
-  const nodes = nodesFrom(raw)
-  const declared = new Map(nodes.map(n => [n.nodeId + ':' + n.fieldName, n]))
-  const {nodeId: promptId, fieldName: promptField, fieldType: promptType} = RH_ANGLE_PROMPT
-  if (!Array.isArray(raw) || raw.length !== slots.length + 1 || declared.size !== raw.length ||
-      declared.get(promptId + ':' + promptField)?.fieldType !== promptType ||
-      slots.some(([,id]) => declared.get(id + ':image')?.fieldType !== 'IMAGE')) {
-    throw fail('多角编辑 AI 应用的输入结构与已核验配置不一致')
-  }
+  if (angleInputIssue(raw)) throw fail('多角编辑 AI 应用的输入结构与已核验配置不一致')
   // Both verified apps declare nonempty opaque defaults. Do not use those
   // defaults, including if metadata omits "required"; preflight all five local files.
   const files = []
@@ -319,8 +382,25 @@ export async function prepareRunningHubAngleEdit(params: {
     }
     payload.push({nodeId, fieldName:'image', fieldValue})
   }
-  payload.push({nodeId:promptId, fieldName:promptField, fieldValue:prompt})
+  payload.push({nodeId:RH_ANGLE_PROMPT.nodeId, fieldName:RH_ANGLE_PROMPT.fieldName, fieldValue:prompt})
   return {provider,payload:{webappId:appId,nodeInfoList:payload}}
+}
+
+async function submitAndRecord(prepared: PreparedRunningHubGeneration, params: {
+  apiKey: string; signal?: AbortSignal; onSubmitted?: (task: RunningHubTaskHandle) => Promise<void>
+}, model?: string) {
+  let receipt: RunningHubTaskHandle
+  try {
+    receipt = await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal)
+  } catch (error) {
+    if (!(error instanceof RunningHubReceiptConflict)) throw error
+    const conflict = model ? new RunningHubReceiptConflict({ ...error.task, model }) : error
+    await params.onSubmitted?.(conflict.task)
+    throw conflict
+  }
+  const task = model ? { ...receipt, model } : receipt
+  await params.onSubmitted?.(task)
+  return task
 }
 
 export async function generateRunningHubAngleEdit(params: Parameters<typeof prepareRunningHubAngleEdit>[0] & {
@@ -328,8 +408,7 @@ export async function generateRunningHubAngleEdit(params: Parameters<typeof prep
 }) {
   const prepared = await prepareRunningHubAngleEdit(params)
   await params.onSubmitting?.()
-  const task = await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal)
-  await params.onSubmitted?.(task)
+  const task = await submitAndRecord(prepared, params)
   return resumeRunningHubTask({ ...params, task })
 }
 
@@ -349,8 +428,7 @@ export async function generateRunningHubMaskedEdit(params: {
   ].join('\n')
   const prepared = await prepareRunningHubAngleEdit({ ...params, prompt, images: { base, front: base, left: guide ?? base, right: base, mask } })
   await params.onSubmitting?.()
-  const task = { ...await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal), model: RUNNINGHUB_MASK_MODEL_NAME }
-  await params.onSubmitted?.(task)
+  const task = await submitAndRecord(prepared, params, RUNNINGHUB_MASK_MODEL_NAME)
   return resumeRunningHubTask({ ...params, task })
 }
 
@@ -374,16 +452,24 @@ export async function submitRunningHubGeneration(prepared: PreparedRunningHubGen
   }
   const data = await responseData(res)
   const diagnostic = runningHubSubmitDiagnostic(res.status, data.code)
-  const taskId = object(data.data).taskId
-  // Provider codes for queued/running are not rejections. Without a receipt, reconcile rather than retry.
+  const nested = object(data.data).taskId
+  const top = data.taskId
+  const taskId = nested ?? top
   const acceptedState = diagnostic.code === 804 || diagnostic.code === 813
+  const unknown = () => new Error(prefix(provider) + '未收到可靠的任务编号；提交结果未知，请先核对任务记录。')
+  // Never round a 19-digit JSON number, choose between disagreeing IDs or retry an ambiguous receipt.
+  if (nested != null && top != null && nested !== top) throw unknown()
+  if (isRunningHubTaskId(taskId)) {
+    const task = { provider, baseUrl: app.origin, taskId,
+      model: payload.webappId === app.angleAppId ? RUNNINGHUB_ANGLE_MODEL_NAME : RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() }
+    if (!res.ok || (diagnostic.code !== 0 && !acceptedState) || nested == null) throw new RunningHubReceiptConflict(task)
+    return task
+  }
+  if (taskId != null && taskId !== '') throw unknown()
   if (!acceptedState && ((res.ok && diagnostic.code !== undefined && diagnostic.code !== 0) || [400, 401, 403, 422].includes(res.status))) {
     throw new RunningHubRejectedError(prefix(provider) + '提交被拒绝：' + message(res.status, data, key), diagnostic)
   }
-  if (!res.ok || (diagnostic.code !== 0 && !acceptedState) || !isRunningHubTaskId(taskId)) {
-    throw new Error(prefix(provider) + '未收到可靠的任务编号；提交结果未知，请先核对任务记录。')
-  }
-  return { provider, baseUrl: app.origin, taskId, model: payload.webappId === app.angleAppId ? RUNNINGHUB_ANGLE_MODEL_NAME : RUNNINGHUB_MODEL_NAME, submittedAt: Date.now() }
+  throw unknown()
 }
 
 export async function generateWithRunningHub(params: {
@@ -392,7 +478,6 @@ export async function generateWithRunningHub(params: {
 }) {
   const prepared = await prepareRunningHubGeneration(params)
   await params.onSubmitting?.()
-  const task = await submitRunningHubGeneration(prepared, params.apiKey.trim(), params.signal)
-  await params.onSubmitted?.(task)
+  const task = await submitAndRecord(prepared, params)
   return resumeRunningHubTask({ ...params, task })
 }

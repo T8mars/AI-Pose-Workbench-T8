@@ -14,7 +14,20 @@ async function main() {
   await fs.writeFile(path.join(stage, 'package.json'), '{"name":"t8-roadmap-test","version":"2.1.0","main":"electron/main.cjs"}')
   await build({ entryPoints: ['electron/main.mjs'], outfile: path.join(runtime, 'main.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'] })
   for (const file of ['preload.cjs','setup.html','setup.css','setup.mjs']) await fs.copyFile(path.join('electron',file), path.join(runtime,file))
-  await fs.cp('dist',path.join(stage,'dist'), { recursive: true })
+  // The read-only stock media alone are several GiB. Local repeated runs can
+  // link just these files on the same drive. HTML and other mutable files stay separate.
+  const linkMedia = process.env.T8_TEST_LINK_MEDIA === '1'
+  let linked = 0
+  await fs.cp('dist',path.join(stage,'dist'), { recursive: true,
+    async filter(src, dest) {
+      if (!linkMedia || !/^assets\/system-(portraits|poses|costumes)\/.+\.webp$/i.test(path.relative('dist',src).split(path.sep).join('/'))) return true
+      assert.ok((await fs.lstat(src)).isFile())
+      await fs.link(src, dest)
+      linked++
+      return false
+    }
+  })
+  if(linkMedia)console.log('Read-only bundled WebP links:',linked)
   const html = path.join(stage,'dist','index.html')
   await fs.writeFile(html,(await fs.readFile(html,'utf8')).replace(/<script defer src="https:\/\/u\.authbox\.cn\/script\.js"[^>]*><\/script>/, ''))
   const profile = path.join(stage, 'test-profile')
@@ -85,7 +98,7 @@ async function main() {
       await card.locator('img').evaluate(img => img.decode())
       await starterClick(card)
     }
-    await starterClick(modal.getByRole('button', { name:'完成', exact:true }))
+    await starterClick(modal.getByRole('button', { name:'完成选图', exact:true }))
     await starterClick(page.getByRole('button',{name:'参考拼图',exact:true}))
     const preview = page.getByRole('dialog', { name: '参考图拼合卡片' }).getByAltText('参考拼图')
     await preview.waitFor()
@@ -151,6 +164,8 @@ async function main() {
     await page.getByRole('link', { name: '配置 API Key' }).click()
     await page.getByRole('button',{ name: /RunningHub 国内/ }).click()
     await page.getByLabel('RunningHub 国内 API Key').fill(token)
+    assert.equal(posts,0)
+    await page.getByRole('button',{name:'保存并应用到合成台',exact:true}).click()
     await page.getByRole('link',{ name: '返回合成台' }).click()
     await page.getByRole('button',{ name: '生成角色图', exact:true }).click()
     for (let i=0;i<100 && !respondToSubmit;i++) await delay(80)

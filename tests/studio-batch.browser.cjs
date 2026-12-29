@@ -77,7 +77,8 @@ async function main() {
     const prompt = 'Render a blue square in a pale studio.'
     await page.locator('textarea').fill(prompt)
     await page.getByRole('group', { name: '出图数量' }).getByRole('button', { name: '4', exact: true }).click()
-    await page.getByRole('button', { name: '生成 4 张' }).click()
+    await page.getByRole('button', { name: '核对 4 个任务', exact: true }).click()
+    await page.getByRole('button', { name: '确认提交 4 项', exact: true }).click()
     await page.waitForFunction(() => {
       const items = [...document.querySelectorAll('ol > li')]
       return items.filter((item) => item.textContent.includes('生成中…')).length === 4
@@ -104,7 +105,15 @@ async function main() {
     for (const entry of Object.values(archive)) assert.deepEqual(Buffer.from(entry), png)
     await page.reload()
     await page.getByText('已完成 4/4', { exact: true }).waitFor()
-    await page.getByRole('img', { name: '生成结果 4' }).evaluate((image) => image.decode())
+    // A completed task is not a decoded thumbnail: it is attached only after
+    // the card enters the lazy viewport. Still require real pixels after reload.
+    const savedFourth = page.getByRole('img', { name: '生成结果 4' })
+    await savedFourth.scrollIntoViewIfNeeded()
+    await page.waitForFunction(() => {
+      const image = document.querySelector('img[alt="生成结果 4"]')
+      return image?.complete && image.naturalWidth > 0
+    }, null, { timeout: 6500 })
+    await savedFourth.evaluate((image) => image.decode())
     assert.equal(posts, 5)
     if (process.env.BROWSER_EVIDENCE) await page.screenshot({ path: path.join(process.env.BROWSER_EVIDENCE, 'batch-desktop.png'), fullPage: true })
     await page.setViewportSize({ width: 390, height: 844 })

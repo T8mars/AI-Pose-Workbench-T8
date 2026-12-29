@@ -6,6 +6,7 @@ export type DesktopRuntimeInfo = {
   profile: string
   galleryPath: string | null
   galleryMode: GalleryMode
+  update?: {stage:'downloading'|'preparing'|'ready'; version:string}
 }
 
 export function runtimeVersion(value: unknown): string | undefined {

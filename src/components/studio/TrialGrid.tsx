@@ -57,7 +57,7 @@ export function TrialGrid({art,rows,toggle,carry,planId,source,canCarry}:{planId
   </section>
 }
 
-function CellResult({id,items}:{id:string;items:ReturnType<typeof trialResults>[number]}){
+export function CellResult({id,items}:{id:string;items:ReturnType<typeof trialResults>[number]}){
   const [choice,choose]=useState<number>()
   const [zoom,setZoom]=useState(false)
   const current=items.find(it=>it.copy===choice)??items.find(it=>it.url)??items[0]

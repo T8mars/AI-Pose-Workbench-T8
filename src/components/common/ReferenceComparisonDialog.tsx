@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useRef, useState, type CSSProperties, type P
 import { MinusIcon, PlusIcon, RotateCcwIcon, XIcon } from 'lucide-react'
 import { Dialog as DialogPrimitive } from 'radix-ui'
 import { Button } from '@/components/ui/button'
+import { factsText,outputFacts } from '@/lib/outputFacts'
 import { comparisonReferences } from '@/lib/comparisonReferences'
 import { PROVIDER_META } from '@/services/aiGenerator'
 import type { GenerationHistoryItem } from '@/types/gallery'
@@ -40,17 +41,32 @@ export function ReferenceComparisonDialog({ result, comparisonTarget, open, onOp
 }
 
 function OutputFacts({ a, b }: { a: GenerationHistoryItem; b: GenerationHistoryItem }) {
-  const facts = [a.provider !== b.provider ? t('渠道') : '', a.model !== b.model ? t('模型') : '', a.prompt !== b.prompt ? t('提示词') : ''].filter(Boolean)
-  return <div className="shrink-0 space-y-1 rounded-md border px-2 py-1.5 text-xs text-muted-foreground">
-    <div className="grid grid-cols-2 gap-3">
+  const {apiConfig}=useStudio()
+  const credentials=Object.values(apiConfig.providers).flatMap(p=>[p.apiKey,p.baseUrl]).filter(Boolean)
+  const facts=outputFacts(a,b,credentials)
+  const basis={unknown:t('依据未知'),draft:t('草稿快照'),submission:t('提交记录')}
+  const title=(item:GenerationHistoryItem)=>factsText(item.recipeSummary,credentials)
+  const provider=(item:GenerationHistoryItem)=>t(PROVIDER_META[item.provider]?.name??t('依据未知'))
+  return <div className="grid min-w-0 shrink-0 gap-1 rounded-md border px-2 py-1.5 text-xs text-muted-foreground">
+    <div className="grid min-w-0 grid-cols-2 gap-3">
       {([a, b] as const).map((item, i) => <div key={item.id} className="min-w-0">
-        <p className="truncate font-medium text-foreground" title={item.recipeSummary}>{i === 0 ? t('成片 A') : t('成片 B')} · {item.recipeSummary}</p>
-        <p className="truncate" title={item.model}>{t(PROVIDER_META[item.provider]?.name ?? item.provider)} · {item.model}</p>
+        <p className="truncate font-medium text-foreground" title={title(item)}>{i === 0 ? t('成片 A') : t('成片 B')} · {title(item)}</p>
+        <p className="truncate">{provider(item)} · {factsText(item.model,credentials)}</p>
+        <p className="font-medium">{basis[i===0?facts.left:facts.right]}</p>
       </div>)}
     </div>
-    <p>{facts.length ? t('已记录的不同项：{list}', { list: facts.join(' · ') })
-      : t('渠道、模型与提示词记录一致；不代表生成条件相同。')}</p>
-    {(!a.snapshot || !b.snapshot) && <p>{t('至少一张没有完整快照，仅进行画面对比。')}</p>}
+    {facts.rows.length>0&&<details className="min-w-0" open={facts.rows.length<=3}>
+      <summary className="cursor-pointer py-1 font-medium text-foreground">{t('已核对出 {n} 处不同',{n:facts.rows.length})}</summary>
+      <dl className="max-h-[21dvh] min-w-0 divide-y overflow-y-auto [overflow-wrap:anywhere]">
+        {facts.rows.map(row=><div key={row.label} className="grid min-w-0 grid-cols-2 gap-x-3 py-1">
+          <dt className="col-span-2 font-semibold text-foreground">{row.label}</dt>
+          <dd>{row.left}</dd><dd>{row.right}</dd>
+        </div>)}
+      </dl>
+    </details>}
+    {facts.unknown?<p>{t('至少一张没有完整快照，仅进行画面对比。')}</p>
+      :<>{!facts.rows.length&&<p>{t('可核对的项目没有变化，不代表生成条件完全相同。')}</p>}
+        {facts.incomplete&&<p>{t('部分输入无法核对，未推测工作流或参考顺序。')}</p>}</>}
   </div>
 }
 

@@ -20,9 +20,9 @@ foreach($part in $receipt.volumeSet){
 if($sum -ne $receipt.bytes -or $n -lt 2 -or $n -gt 999 -or !$receipt.concatenationByteIdentical -or !$receipt.missingLastVolumeExit){throw 'Volume set incomplete or not verified'}
 $out=[IO.Path]::GetFullPath($OutputDirectory);[IO.Directory]::CreateDirectory($out)|Out-Null
 if(Test-Path -LiteralPath "$out/$exe"){throw "Refusing to overwrite existing bootstrap"}
-$desc=[ordered]@{version=$version;archive=$expected;archiveSha=$receipt.sha256;archiveBytes=$receipt.bytes;exe=$exe;exeSha=$receipt.portableSha;exeBytes=$receipt.portableBytes;parts=@($receipt.volumeSet)}
+$desc=[ordered]@{bridgeProtocol=2;version=$version;archive=$expected;archiveSha=$receipt.sha256;archiveBytes=$receipt.bytes;exe=$exe;exeSha=$receipt.portableSha;exeBytes=$receipt.portableBytes;parts=@($receipt.volumeSet)}
 $resource=Join-Path $out 'volume-descriptor.json';[IO.File]::WriteAllText($resource,($desc|ConvertTo-Json -Depth 5))
 $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $csc /nologo /optimize+ /target:winexe /platform:x64 "/out:$out/$exe" "/win32icon:$project/electron/icon.ico" "/resource:$resource,t8.descriptor" /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll (Join-Path $PSScriptRoot 'update-bridge/VolumeUpdater.cs')
+& $csc /nologo /codepage:65001 /optimize+ /target:winexe /platform:x64 "/out:$out/$exe" "/win32icon:$project/electron/icon.ico" "/resource:$resource,t8.descriptor" /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll (Join-Path $PSScriptRoot 'update-bridge/VolumeUpdater.cs')
 if($LASTEXITCODE){throw "Bridge compilation failed: $LASTEXITCODE"}
 "Windows split bootstrap: $exe / $n pinned parts / $sum bytes."

@@ -84,7 +84,7 @@ export function generationPreflight(
       size = config.pixaiParams.aspectRatio
     } else if (provider === 'gemini') size = config.geminiParams.aspectRatio
     else if (provider === 'gpt' && config.gptParams.size !== 'auto' &&
-      ['images_edits_json', 'images_edits'].includes(config.gptParams.endpointMode)) size = config.gptParams.size
+      ['images_edits_json', 'images_edits', 'responses'].includes(config.gptParams.endpointMode)) size = config.gptParams.size
     else if (provider === 'qwen') size = config.qwenParams.size
     else if (provider === 'doubao') size = config.doubaoParams.size
   }

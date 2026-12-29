@@ -11,6 +11,9 @@ const flip=n=>n.endsWith('_l')?n.slice(0,-1)+'r':n.endsWith('_r')?n.slice(0,-1)+
 const flipP=p=>[-p[0],p[1],p[2]],flipQ=q=>[q[0],-q[1],-q[2],q[3]]
 const vec=(v,n)=>Array.isArray(v)&&v.length===n&&v.every(Number.isFinite)
 const quat=v=>vec(v,4)&&Math.abs(Math.hypot(...v)-1)<.02
+// Keep history replay byte-stable for unit rotations from this editor.
+// Imported values outside the floating point tolerance still need normalizing.
+function readRotation(q,array){q.fromArray(array);if(Math.abs(q.lengthSq()-1)>1e-12)q.normalize()}
 const record=x=>!!x&&typeof x==='object'&&!Array.isArray(x)
 export function validateCamera(c){
  if(!c||!vec(c.p,3)||!vec(c.t,3)||!(Number.isFinite(c.zoom)&&c.zoom>0)||V().fromArray(c.p).distanceToSquared(V().fromArray(c.t))<1e-16)throw Error('场景机位无效')
@@ -204,9 +207,9 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
   for(const [n,p] of Object.entries(s.poles))if(!endPattern.test(n)||!bones[n]||!vec(p,3))throw Error('场景肘膝导向无效：'+n)
   for(const [b,q] of sourceRest)b.quaternion.copy(q)
   extra=new Set()
-  for(const [b,q] of edits){b.quaternion.fromArray(q).normalize();if(!bodyKeys.has(b)&&sourceRest.get(b).angleTo(b.quaternion)>1e-6)extra.add(b)}
+  for(const [b,q] of edits){readRotation(b.quaternion,q);if(!bodyKeys.has(b)&&sourceRest.get(b).angleTo(b.quaternion)>1e-6)extra.add(b)}
   if(restPelvis)bones.pelvis.position.copy(restPelvis).add(V().fromArray(s.pelvisOffset||[0,0,0]))
-  host.position.fromArray(s.position);host.quaternion.fromArray(s.rotation).normalize()
+  host.position.fromArray(s.position);readRotation(host.quaternion,s.rotation)
   locks=structuredClone(s.locks);poles=structuredClone(s.poles);host.updateMatrixWorld(true)
   // v1 stored proxy anchors at the ankle/ball instead of on the sole. Preserve the
   // existing posed surface and the previous reach residual when upgrading that anchor.
@@ -282,5 +285,29 @@ export function createPoseControls(host,bones,{supported=true,capabilities={cali
   }
   host.updateMatrixWorld(true)
  }
- return {move,rotate,solve,hold,limbAudit,lock,place,contact,hand,finger,preset,mirror,state,restore}
+ // Synchronous, read-only trial: restore the exact bone and guide values even
+ // on a WebGL or measurement failure. Do not normalize unaffected rotations.
+ function trial(run){
+  const snap=[...sourceRest.keys()].map(b=>[b,b.quaternion.clone()])
+  const pos=host.position.clone(),q=host.quaternion.clone(),hip=bones.pelvis?.position.clone()
+  const backup={extra:new Set(extra),locks,poles,say}
+  try{say=()=>{};locks=structuredClone(locks);poles=structuredClone(poles);return run()}
+  finally{
+   for(const [b,rotation] of snap)b.quaternion.copy(rotation)
+   if(hip)bones.pelvis.position.copy(hip)
+   host.position.copy(pos);host.quaternion.copy(q)
+   ;({extra,locks,poles,say}=backup)
+   host.updateMatrixWorld(true)
+  }
+ }
+ function installArm(s,keys,rotations){
+  if(!supported||!capabilities.calibrated||!['l','r'].includes(s)||locks['hand_'+s]||
+     keys.length!==19||new Set(keys).size!==19||keys.some(n=>!bones[n]||!n.endsWith('_'+s)||
+     !/^(clavicle|upperarm|lowerarm|hand|thumb_|index_|middle_|ring_|pinky_)/.test(n)||!quat(rotations[n])))
+   throw Error('手臂或锁定状态已变。')
+  for(const n of keys)bones[n].quaternion.fromArray(rotations[n])
+  delete poles['hand_'+s]
+  host.updateMatrixWorld(true)
+ }
+ return {move,rotate,solve,hold,limbAudit,lock,place,contact,hand,finger,preset,mirror,state,restore,trial,installArm}
 }

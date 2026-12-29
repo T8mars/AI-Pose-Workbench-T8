@@ -2,8 +2,8 @@ import { t } from '@/i18n'
 import { newSubmissionLimit, PHOTO_BATCH_LIMIT } from '@/lib/seedanceBatch'
 
 /** Local to this confirmation. Never restore a grant from storage. */
-export function SerialPermit({value, set, total, disabled=false}: {
-  value:string; set:(v:string)=>void; total:number; disabled?:boolean
+export function SerialPermit({value, set, total, disabled=false, compact=false}: {
+  value:string; set:(v:string)=>void; total:number; disabled?:boolean; compact?:boolean
 }) {
   const limit=newSubmissionLimit(value)
   return <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
@@ -13,7 +13,7 @@ export function SerialPermit({value, set, total, disabled=false}: {
         aria-invalid={limit===null} disabled={disabled} onChange={e=>set(e.currentTarget.value)} />
     </label>
     {limit===null ? <span role="alert" className="text-destructive">{t('请输入 1–{max} 的整数，或留空。',{max:PHOTO_BATCH_LIMIT})}</span> :
-      <span className="text-muted-foreground">{t('本次 {n} 项，另外 {rest} 项待确认。查询不占名额，不代表费用上限。',{
+      !compact && <span className="text-muted-foreground">{t('本次 {n} 项，另外 {rest} 项待确认。查询不占名额，不代表费用上限。',{
         n:Math.min(total,limit??total),rest:Math.max(0,total-(limit??total)),
       })}</span>}
   </div>

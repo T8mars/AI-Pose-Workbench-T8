@@ -74,12 +74,12 @@ export function shareableLink(link:ShotLink,marks:PrivacyMarks){
   return !!recipe&&!recipeHasRestrictedReference(recipe)&&!jobIsPrivate(link.job.id,recipe,marks)&&!isMarked(marks,'result',link.job.id)
 }
 
-export function trialResults(links:ShotLinks|undefined,history:GenerationHistoryItem[],marks:PrivacyMarks,safe:boolean){
-  const cells=Array.from({length:4},()=>[] as {copy:number;label:string;url?:string}[])
+export function trialResults(links:ShotLinks|undefined,history:GenerationHistoryItem[],marks:PrivacyMarks,safe:boolean,count=4){
+  const cells=Array.from({length:count},()=>[] as {copy:number;label:string;url?:string}[])
   if(!links)return cells
   for(const link of links.values()){
     const {job,batch,round,copy}=link
-    if(round>4||batch.director?.shoot?.rounds!==4)continue
+    if(round>count||batch.director?.shoot?.rounds!==count)continue
     const entries=history.filter(i=>i.id===job.id)
     const entry=entries.length===1?entries[0]:undefined
     const recipe=(job.variant?.snapshot??batch.snapshot)?.recipe

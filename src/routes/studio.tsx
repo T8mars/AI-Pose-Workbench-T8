@@ -16,6 +16,8 @@ import { ComfyProfileShelf } from '@/components/studio/ComfyProfileShelf'
 import { NamedDraftShelf } from '@/components/studio/NamedDraftShelf'
 import { CreativeCardShelf } from '@/components/studio/CreativeCardShelf'
 import { CharacterAnglePanel } from '@/components/studio/CharacterAnglePanel'
+import { focusReferenceSlot } from '@/lib/focusReferenceSlot'
+import { RunningHubPlanCheck } from '@/components/studio/RunningHubPlanCheck'
 import { RunningHubAngleEdit } from '@/components/studio/RunningHubAngleEdit'
 import { characterAnglePlan } from '@/lib/characterAngles'
 import { styleCardPrompt } from '@/lib/stylePresets'
@@ -31,8 +33,14 @@ import type { ReferenceKind } from '@/lib/recipeImages'
 import { ReferenceNumberWarning, RequestReferenceList } from '@/components/studio/RequestReferenceList'
 import { SeedanceParameters } from '@/components/studio/SeedanceParameters'
 import { SeedanceBatchResults, type BatchLocator } from '@/components/studio/SeedanceBatchResults'
+import { QuickPoseAngle } from '@/components/studio/QuickPoseAngle'
+import { Redo2Icon, Undo2Icon } from 'lucide-react'
 import { ReferenceGalleryPicker } from '@/components/studio/ReferenceGalleryPicker'
-import { BATCH_COUNTS, batchHasPending, isBatchProvider } from '@/lib/seedanceBatch'
+import { hasLook, originalLook, checkLook } from '@/lib/reusePose'
+import { sameSlot } from '@/lib/referenceTrail'
+import { StudioActions } from '@/components/studio/StudioActions'
+import { submissionIntent, submissionGate } from '@/lib/submitIntent'
+import { batchHasPending, isBatchProvider } from '@/lib/seedanceBatch'
 import { RepairRelay } from '@/components/studio/RepairRelay'
 import { LocalInpaintButton } from '@/components/studio/LocalInpaintButton'
 import { INPAINT_TEMPLATES_ENABLED } from '@/lib/localInpaintTemplates'
@@ -109,8 +117,8 @@ import { ManualPrivacyTag } from '@/components/common/ManualPrivacyTag'
 import { outputIsPrivate,recipeIsPrivate,isMarked } from '@/lib/manualPrivacy'
 import { historyMediaStatus, recipeHasRestrictedReference } from '@/lib/generationPrivacy'
 import { PoseSequenceEditor } from '@/components/studio/PoseSequenceEditor'
-import { checkPoseList } from '@/lib/poseSkips'
-import { MAX_POSE_SEQUENCE, planExplicitPoseSequence, PoseSequenceError, poseSequenceKey, validPoseSequenceLength, type PoseSequenceRow } from '@/lib/poseSequence'
+import { checkPoseList, skippedPose } from '@/lib/poseSkips'
+import { planExplicitPoseSequence, PoseSequenceError, validPoseSequenceLength, type PoseSequenceRow } from '@/lib/poseSequence'
 import type { PoseItem } from '@/types/gallery'
 import type {
   ComfyUiParams,
@@ -168,22 +176,44 @@ function StudioPage() {
     updateDoubaoParams,
     updateComfyUiParams,
     omitCharacterAngles,
-    photoLocks, randomizeRecipe,
+    photoLocks, randomizeRecipe, referenceEdits,
     randomizeSlot,
   } = useStudio()
   const [comparisonResult, setComparisonResult] = useState<GenerationHistoryItem | null>(null)
   const [batchCount, setBatchCount] = useState<number>(1)
   const [openGallerySlot, setOpenGallerySlot] = useState<ReferenceSlot | null>(null)
+  const countToken=useRef(crypto.randomUUID())
+  const travel=async(redo:boolean)=>{
+    const token=countToken.current
+    const count=await referenceEdits.travel(redo,token)
+    if(count!==undefined && countToken.current===token)setBatchCount(count)
+  }
+  useEffect(()=>{
+    const shortcuts=(e:KeyboardEvent)=>{
+      if(e.defaultPrevented || e.isComposing || e.altKey || e.repeat || !(e.ctrlKey||e.metaKey) ||
+        e.key.toLowerCase()!=='z' || (e.target as HTMLElement)?.closest?.('input,select,textarea,[contenteditable],[role="textbox"]') ||
+        document.querySelector('dialog[open],[role="dialog"],[role="alertdialog"],[role="listbox"],[role="menu"]'))return
+      if(!hydrated||draftLocked||!(e.shiftKey?referenceEdits.canRedo:referenceEdits.canUndo))return
+      e.preventDefault()
+      void travel(e.shiftKey)
+    }
+    window.addEventListener('keydown',shortcuts)
+    return ()=>window.removeEventListener('keydown',shortcuts)
+  })
   const [serialCap,setSerialCap]=useState('')
   const [serialMode, setSerialMode] = useState(false)
   const [serialKind, setSerialKind] = useState<'random' | 'fixed'>('random')
   const [poseSequence, setPoseSequence] = useState<PoseSequenceRow[]>([])
   const [sequencePicker, setSequencePicker] = useState(false)
+  const [reuse,setReuse]=useState<{item:GenerationHistoryItem;base:Awaited<ReturnType<typeof originalLook>>}>()
+  const reuseTicket=useRef(0)
+  useLayoutEffect(()=>()=>{reuseTicket.current++},[recipe,openGallerySlot,safeMode,apiConfig,serialMode,privacyMarks])
   const [serialRounds, setSerialRounds] = useState<number>(3)
   const [serialSlots, setSerialSlots] = useState<Record<ReferenceSlot, boolean>>({ portrait: false, costume: false, pose: true })
   const [serialPlanning, setSerialPlanning] = useState(false)
   const locateRef = useRef<BatchLocator>(null)
   const serialPlanningRef = useRef(false)
+  const [claimSingle]=useState(()=>submissionGate())
   const slotLabels: Record<ReferenceSlot, string> = { portrait: '人像', costume: '服装', pose: '姿势' }
   const rawPreview = history.find((item) => item.imageUrl === previewUrl)
   const previewHidden = Boolean(safeMode && rawPreview && historyMediaStatus(rawPreview) === 'restricted')
@@ -197,19 +227,20 @@ function StudioPage() {
   const [uploadingMain, setUploadingSlot] = useState<string | null>(null)
   const [uploadingExtras, setUploadingExtras] = useState(false)
   const uploadingSlot = uploadingExtras ? 'extra' : uploadingMain
-  const [randomizingSlot, setRandomizingSlot] = useState<ReferenceSlot | null>(null)
+  const [randomizingSlot, setRandomizingSlot] = useState<ReferenceSlot | 'all' | 'angle' | null>(null)
   const [randomScopes, setRandomScopes] = useState<Record<ReferenceSlot, RandomScope>>({ portrait: 'similar', costume: 'similar', pose: 'similar' })
   const costumeViews = recipe.costume?.views?.filter((view) => view.原图 && view.缩略图) || []
   const [showReferenceErrors, setShowReferenceErrors] = useState(false)
+  const preflightPanel = useRef<HTMLDivElement>(null)
   const referenceErrorsRef = useRef<HTMLDivElement | null>(null)
 
   const activeProvider = apiConfig.activeProvider
   // Ignore late FileReader callbacks after switching recipes, channels or pages.
   const readContext = useRef<object | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     readContext.current = {}
     return () => { readContext.current = null }
-  }, [recipe, activeProvider])
+  }, [recipe, activeProvider, safeMode, privacyMarks])
   const maskedEdit = recipe.editBranch?.target === 'mask' ? recipe.editBranch : undefined
   const maskedGuideMissing = Boolean(maskedEdit?.guideRequired && !maskedGuideReady)
   const useBatch = !maskedEdit && isBatchProvider(activeProvider)
@@ -471,7 +502,8 @@ function StudioPage() {
     ? independentReferences(previewRecipe).filter(ref => (cp.stitchedNodeId && cp.stitchedNodeId !== 'none') || (ref.kind !== 'extra' && comfyProjection[ref.kind]?.nodeId))
     : outboundRefs
   const validAnchor = customPrompt !== null && promptAnchor?.text === customPrompt ? promptAnchor : undefined
-  const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || uploadingSlot !== null ||
+  const changingReference=uploadingSlot!==null || randomizingSlot!==null || referenceEdits.traveling
+  const batchControlsDisabled = !hydrated || (!!activeTask && !(useBatch && legacyRunningHub)) || changingReference ||
     (useBatch ? !seedanceBatch.ready || savingBatch : isGenerating) || serialPlanning
 
 
@@ -507,7 +539,7 @@ function StudioPage() {
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       const target = e.target as HTMLElement | null
-      if (e.defaultPrevented || target?.isContentEditable || target?.closest?.('input, textarea, [role="dialog"], [role="alertdialog"]')) return
+      if (e.defaultPrevented || target?.isContentEditable || target?.closest?.('input, textarea, dialog[open], [role="dialog"], [role="alertdialog"]')) return
       const items = Array.from(e.clipboardData?.items || [])
       const files = items
         .filter((it) => it.type.startsWith('image/'))
@@ -523,30 +555,30 @@ function StudioPage() {
   })
 
   const handleRandom = async () => {
-    if (recipe.portrait?.settingCard) {
-      randomizeRecipe({ poses: (await qc.ensureQueryData(posesQuery)).items })
-      return
-    }
-    const [posesRes, costumes, portraits] = await Promise.all([
-      qc.ensureQueryData(posesQuery),
-      qc.ensureQueryData(costumesQuery),
-      qc.ensureQueryData(portraitsQuery),
-    ])
-    randomizeRecipe({
-      poses: posesRes.items,
-      costumes,
-      portraits,
-    })
+    if(changingReference)return
+    const expected=readContext.current
+    setRandomizingSlot('all')
+    try{
+      const [poses, costumes, portraits] = await Promise.all([
+        qc.ensureQueryData(posesQuery),
+        setting ? undefined : qc.ensureQueryData(costumesQuery),
+        setting ? undefined : qc.ensureQueryData(portraitsQuery),
+      ])
+      if(expected && expected===readContext.current)randomizeRecipe({poses:poses.items,costumes,portraits})
+    }catch{toast.error(t('素材库加载失败，请稍后重试'))}
+    finally{setRandomizingSlot(null)}
   }
 
   const handleRandomSlot = async (slot: ReferenceSlot) => {
+    if(changingReference)return
+    const expected=readContext.current
     const expectedId = recipe[slot]?.id ?? null
     setRandomizingSlot(slot)
     try {
       const pools = slot === 'portrait' ? { portraits: await qc.ensureQueryData(portraitsQuery) }
         : slot === 'costume' ? { costumes: await qc.ensureQueryData(costumesQuery) }
         : { poses: (await qc.ensureQueryData(posesQuery)).items }
-      randomizeSlot(slot, randomScopes[slot], pools, expectedId)
+      if(expected && expected===readContext.current)randomizeSlot(slot, randomScopes[slot], pools, expectedId)
     } catch {
       toast.error(t('素材库加载失败，请稍后重试'))
     } finally {
@@ -554,17 +586,17 @@ function StudioPage() {
     }
   }
 
-  const randomControls = (slot: ReferenceSlot, label: string) => <div className="flex basis-full flex-wrap items-center gap-2 border-t pt-2">
+  const randomControls = (slot: ReferenceSlot, label: string) => <div className={`flex max-w-full basis-full flex-wrap items-center gap-1.5 border-t pt-2 ${setting?'':'@min-[30rem]/section:basis-auto @min-[30rem]/section:border-none @min-[30rem]/section:pt-0'}`}>
     {!recipe[slot] && photoLocks[slot] && <SlotLock slot={slot} />}
     <Select value={randomScopes[slot]} onValueChange={(value) => setRandomScopes((current) => ({ ...current, [slot]: value as RandomScope }))}>
-      <SelectTrigger aria-label={t('{label}换样范围', { label: t(label) })} className="min-h-11 w-24"><SelectValue /></SelectTrigger>
+      <SelectTrigger aria-label={t('{label}换样范围', { label: t(label) })} className="min-h-10 w-20 px-2 text-xs"><SelectValue /></SelectTrigger>
       <SelectContent><SelectItem value="similar">{t('同类')}</SelectItem><SelectItem value="all">{t('全部')}</SelectItem></SelectContent>
     </Select>
-    <Button type="button" variant="outline" className="min-h-11" disabled={photoLocks[slot] || uploadingSlot !== null || randomizingSlot !== null} onClick={() => void handleRandomSlot(slot)} aria-label={t('{label}换一个', { label: t(label) })}>
+    <Button type="button" variant="outline" className="min-h-10 px-2 text-xs" disabled={photoLocks[slot] || uploadingSlot !== null || randomizingSlot !== null} onClick={() => void handleRandomSlot(slot)} aria-label={t('{label}换一个', { label: t(label) })}>
       {randomizingSlot === slot ? <LoaderCircleIcon className="size-4 animate-spin motion-reduce:animate-none" /> : <DicesIcon className="size-4" />}{t('换一个')}
     </Button>
-    <Button type="button" variant="outline" className="min-h-11" disabled={uploadingSlot !== null || randomizingSlot !== null}
-      onClick={() => setOpenGallerySlot(slot)} aria-label={t('浏览{label}图库', { label: t(label) })}>
+    <Button type="button" variant="outline" className="min-h-10 px-2 text-xs" disabled={changingReference}
+      data-ref-open onClick={() => setOpenGallerySlot(slot)} aria-label={t('浏览{label}图库', { label: t(label) })}>
       <SearchIcon className="size-4" />{t('浏览图库')}
     </Button>
   </div>
@@ -604,22 +636,22 @@ function StudioPage() {
     }
   }
 
-  function addSequencePose(pose: PoseItem) {
-    if (poseSequence.length >= MAX_POSE_SEQUENCE) { toast.error(t('队列最多 10 项。')); return false }
-    if (poseSequence.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))) {
-      toast.info(t('这个姿势和视图已加入队列。'))
-      return false
-    }
-    setPoseSequence(current => current.length >= MAX_POSE_SEQUENCE || current.some(row => poseSequenceKey(row.pose) === poseSequenceKey(pose))
-      ? current : [...current, { id: crypto.randomUUID(), pose }])
-    return true
+  function addSequencePoses(poses:PoseItem[]) {
+    if(poses.length)setPoseSequence(current=>[...current,...poses.map(pose=>({id:crypto.randomUUID(),pose}))])
   }
 
+  const total=serial?effectiveRounds:useBatch?batchCount:1
+  const allowed=serial?Math.min(total,maxNew??total):total
+  function intent() {
+    return submissionIntent(apiConfig,recipe,outgoingPrompt,total,false,serial?
+      JSON.stringify([serialKind,allowed,fixedSerial?poseSequence.map(r=>r.id):[serialSlots,randomScopes]]):'',anglePlan.matched)
+  }
   const startSerial = async () => {
     if (!serialReady || serialPlanningRef.current) return
     if (fixedSerial ? photoLocks.pose : REFERENCE_SLOTS.some(slot => serialSlots[slot] && photoLocks[slot])) {
       toast.error('循环换样与已固定的参考冲突，请解锁或取消勾选。');return
     }
+    const sourceIntent=intent()
     serialPlanningRef.current = true
     setSerialPlanning(true)
     try {
@@ -639,7 +671,7 @@ function StudioPage() {
           try { await image.decode() }
           catch { throw new PoseSequenceError('missing', pose.姿势编号 || pose.id) }
         }
-        await seedanceBatch.drive({ serial: rows, fixedPoseSequence: true, maxNew:maxNew??undefined })
+        await seedanceBatch.drive({ sourceIntent, serial: rows, fixedPoseSequence: true, maxNew:maxNew??undefined })
         return
       }
       const [poses, costumes, portraits] = await Promise.all([
@@ -649,10 +681,11 @@ function StudioPage() {
       ])
       const scopes = Object.fromEntries(REFERENCE_SLOTS.filter(slot => serialSlots[slot]).map(slot => [slot, randomScopes[slot]]))
       const recipes = planSerialRecipes(recipe, serialRounds, scopes, {
-        portraits, costumes: costumes.filter(item => !safeMode || !isNsfwCostume(item)),
-        poses: poses.filter(item => !safeMode || !isNsfwPose(item)),
+        portraits: portraits.filter(item=>!isMarked(privacyMarks,'asset',item.id)),
+        costumes: costumes.filter(item => !isMarked(privacyMarks,'asset',item.id) && (!safeMode || !isNsfwCostume(item))),
+        poses: poses.filter(item => !skippedPose(item) && !isMarked(privacyMarks,'asset',item.id) && (!safeMode || !isNsfwPose(item))),
       }, recipe.pose?.useDepth ?? poseDepthMode)
-      await seedanceBatch.drive({ maxNew:maxNew??undefined, serial: recipes.map(next => ({
+      await seedanceBatch.drive({ sourceIntent, maxNew:maxNew??undefined, serial: recipes.map(next => ({
         recipe: next, prompt: withStyle(replaceHairLayer(customPrompt ?? buildStudioRecipePrompt(next, apiConfig), next, apiConfig)),
       })) })
     } catch (failure) {
@@ -670,7 +703,29 @@ function StudioPage() {
   }
 
   const currentPrivate=recipeIsPrivate(recipe,privacyMarks)
+  async function reuseLook(item:GenerationHistoryItem) {
+    const base=item.snapshot?.recipe
+    if(!base || !hasLook(item))return
+    if(serial||setting||recipe.editBranch||comfyTextOnly){
+      toast.info(t('请先返回单张自由组合，再沿用这组参考。'));return
+    }
+    if(outputIsPrivate(item,privacyMarks) || (safeMode&&recipeHasRestrictedReference(base))){
+      toast.info(t('这组参考为私密或当前不可见，未更改草稿。'));return
+    }
+    const ticket=++reuseTicket.current
+    try{
+      const source=await originalLook(item)
+      if(ticket!==reuseTicket.current)return
+      if(photoLocks.pose || (photoLocks.portrait && !sameSlot(recipe,source,'portrait'))||
+          (photoLocks.costume && !sameSlot(recipe,source,'costume'))){
+        toast.info(t('请先在合成台解除固定，再更换该参考。'));return
+      }
+      setReuse({item,base:source})
+      setOpenGallerySlot('pose')
+    }catch{toast.error(t('素材已移除、变更或不可见，请重新选择。'))}
+  }
   const handleGenerate = (hold = false) => {
+    if(changingReference)return
     if (!maskedEdit && !comfyProfileCanSubmit) { toast.error(t('当前工作流配置尚未通过本次检查；未提交。')); return }
     if (safeMode && recipeHasRestrictedReference(recipe)) { toast.error(t('当前安全模式限制了队列中的参考图；没有提交。')); return }
     if (activeProvider === 'comfyui' && !maskedEdit) {
@@ -689,21 +744,54 @@ function StudioPage() {
     const issue = hold ? generationPreflight(apiConfig, recipe, outgoingPrompt, batchCount, undefined, { requireKey: false }).issue : preflight.issue
     if (issue) { toast.error(t(issue)); return }
     if (maskedGuideMissing) { toast.error(t('引导图未随草稿保存，请重新选择后再生成。')); return }
-    if (!useBatch) { void startGeneration(outgoingPrompt); return }
+    if (!useBatch) {
+      const settle=claimSingle(intent())
+      if(!settle){toast.info(t('已收到这次操作，没有重复提交。'));return}
+      settle(true)
+      void startGeneration(outgoingPrompt);return
+    }
     if (serial && !hold) { void startSerial(); return }
     void seedanceBatch.drive({ create: { count: batchCount, recipe, prompt:outgoingPrompt, hold } })
   }
 
+  const latest=seedanceBatch.batches.find(batch=>batch.id===seedanceBatch.lastCreated)
+  const noKey=activeProvider!=='comfyui' && !providerCfg.apiKey.trim()
+  const needsReview=missingReferences.length?t('待补参考图：{list}',{list:missingReferences.map(label=>t(label)).join(t('、'))}):
+    !serialReady?t('请检查循环设置'):maskedGuideMissing?t('引导图未随草稿保存，请重新选择后再生成。'):
+    useBatch && seedanceBatch.submissionPaused?t('已暂停提交，查看任务'):
+    !maskedEdit&&!comfyProfileCanSubmit?t('当前工作流配置尚未通过本次检查；未提交。'):
+    preflight.issue?t(preflight.issue):undefined
+  const checkDraft=()=>{
+    if(missingReferences.length){
+      setShowReferenceErrors(true)
+      requestAnimationFrame(()=>referenceErrorsRef.current?.focus())
+      return
+    }
+    if(!noKey&&!hasAnyRef&&preflight.issue&&!comfyTextOnly&&!maskedEdit){
+      setOpenGallerySlot('portrait')
+      return
+    }
+    const target=!serialReady?document.getElementById('rh-serial-mode'):
+      useBatch&&seedanceBatch.submissionPaused?document.getElementById('studio-batch-results'):preflightPanel.current
+    target?.scrollIntoView({block:'center'})
+    target?.focus({preventScroll:true})
+    if(needsReview)toast.info(needsReview)
+  }
   if (!privacyReady || !hydrated || draftLocked) return <DraftNotice />
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border p-2 text-xs">
-        <span>{t('当前草稿隐私')} · {currentPrivate?t('私密 · 仅本机'):t('未标记')}</span>
-        <Button type="button" variant="ghost" size="sm" onClick={()=>{
-          if (recipe.privateLocal && !window.confirm(t('移除本条手动私密标记？原素材上的私密标记仍然有效。'))) return
-          void setDraftPrivate(!recipe.privateLocal).catch(()=>toast.error(t('无法保存此隐私标签。')))
-        }}>{recipe.privateLocal?t('移除草稿私密标记'):t('标为私密草稿')}</Button>
-      </div>
+      <StudioActions channel={t(providerMeta.shortName)} model={preflightModel} refs={preflight.references}
+        batch={useBatch} serial={serial} total={total} allowed={allowed}
+        issue={needsReview} noKey={noKey}
+        label={useBatch&&hasQueuedBatch?t('追加生成 · {n} 张',{n:batchCount}):maskedEdit?t('生成局部修图'):t('生成角色图')}
+        busy={savingBatch||serialPlanning?t('正在添加批次…'):!useBatch&&isGenerating?t('生成中…'):undefined}
+        disabled={batchControlsDisabled || !serialReady || (!maskedEdit && !comfyProfileCanSubmit) || (!!maskedEdit && !!preflight.issue) || maskedGuideMissing || (useBatch && seedanceBatch.submissionPaused)}
+        holdDisabled={batchControlsDisabled}
+        check={checkDraft} intent={intent} change={n=>{countToken.current=crypto.randomUUID();setBatchCount(n)}} submit={handleGenerate}
+        view={showBatch&&latest?.items.length?()=>{
+          if(!locateRef.current?.(latest.id,latest.items[0].id))toast.info(t('当前批次已变更，请重新查看。'))
+        }:!showBatch&&(displayPreviewUrl||isGenerating||generationError)?()=>document.getElementById('studio-result')?.scrollIntoView({block:'start'}):undefined}/>
+
       {recipe.editBranch && <div className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-sm" role="status">
         <span>{blockedEdit ? t('安全模式已隐藏此编辑分支的成片参考') : t('正在编辑成片分支；原成片不会改变。')}</span>
         {!blockedEdit && INPAINT_TEMPLATES_ENABLED && maskedEdit?.template && <span className="rounded bg-muted px-2 py-1 text-xs">
@@ -723,16 +811,22 @@ function StudioPage() {
       <PageHeader
         title={t('AI 写真创作工作台')}
         actions={<>
+          <Button type="button" variant={currentPrivate?'secondary':'ghost'} size="sm" className="text-xs"
+            aria-label={recipe.privateLocal?t('移除草稿私密标记'):t('标为私密草稿')}
+            title={t('当前草稿隐私')+' · '+(currentPrivate?t('私密 · 仅本机'):t('未标记'))} onClick={()=>{
+          if (recipe.privateLocal && !window.confirm(t('移除本条手动私密标记？原素材上的私密标记仍然有效。'))) return
+          void setDraftPrivate(!recipe.privateLocal).catch(()=>toast.error(t('无法保存此隐私标签。')))
+          }}>{currentPrivate?t('私密 · 仅本机'):t('标为私密草稿')}</Button>
           <NamedDraftShelf />
           {!setting && <CreativeCardShelf />}
           {!setting && <RunningHubAngleEdit provider={isRunningHubProvider(activeProvider) ? activeProvider : undefined}
             keys={{ 'runninghub-cn': apiConfig.providers['runninghub-cn'].apiKey, 'runninghub-global': apiConfig.providers['runninghub-global'].apiKey }}
             privateDraft={currentPrivate} disabled={batchControlsDisabled || hasQueuedBatch} />}
           <Button variant="outline" size="sm" asChild><Link to="/history"><HistoryIcon />{t('历史记录')}</Link></Button>
-          {activeProvider === 'comfyui' ? <ComfyConnectionStatus compact /> : <Button variant="outline" size="sm" asChild>
+          {activeProvider === 'comfyui' ? <ComfyConnectionStatus compact /> : !noKey&&<Button variant="outline" size="sm" asChild>
             <Link to="/settings">
               <KeyRoundIcon className="size-4" />
-              {providerCfg.apiKey.trim() ? t('{name} 已配置', { name: providerMeta.shortName }) : t('配置 API Key')}
+              {t('{name} 已配置', { name: providerMeta.shortName })}
             </Link>
           </Button>}
         </>}
@@ -765,19 +859,36 @@ function StudioPage() {
                   className="hidden"
                   onChange={handleUploadFiles}
                 />
+                {(referenceEdits.canUndo||referenceEdits.canRedo)&&<div className="flex gap-0.5">
+                  <Button type="button" size="sm" variant="ghost" aria-label={t('撤销换样')} title={t('撤销换样')+' (Ctrl+Z)'} className="h-8 px-1.5 text-xs"
+                    disabled={!referenceEdits.canUndo||referenceEdits.traveling} onClick={()=>void travel(false)}><Undo2Icon/>{t('撤销')}</Button>
+                  <Button type="button" size="icon-sm" variant="ghost" aria-label={t('重做换样')} title={t('重做换样')+' (Ctrl+Shift+Z)'}
+                    disabled={!referenceEdits.canRedo||referenceEdits.traveling} onClick={()=>void travel(true)}><Redo2Icon/></Button>
+                </div>}
                 {!recipe.editBranch&&<CharacterLibraryButton disabled={batchControlsDisabled}/>}
-                <ReferenceGalleryPicker disabled={uploadingSlot !== null || randomizingSlot !== null}
+                <ReferenceGalleryPicker disabled={changingReference}
                   openSlot={openGallerySlot} onOpenSlot={slot => {
                     setOpenGallerySlot(slot)
-                    if (!slot) setSequencePicker(false)
+                    if (!slot) {setSequencePicker(false);setReuse(undefined)}
                   }}
-                  sequence={sequencePicker ? { count: poseSequence.length, add: addSequencePose } : undefined}
-                  canGenerate={!batchControlsDisabled && serialReady && (maskedEdit || comfyProfileCanSubmit) && !missingReferences.length && !preflight.issue && (!useBatch || !seedanceBatch.submissionPaused)}
-                  onGenerate={() => handleGenerate()} serial={serial} />
+                  reuse={reuse?{base:reuse.base,check:next=>checkLook(reuse.item,next,safeMode),
+                    apply:(expected,next)=>{
+                      if(!history.some(row=>row.id===reuse.item.id&&row.createdAt===reuse.item.createdAt) || serial || recipe.editBranch){
+                        toast.info(t('参考已发生变化，请重新选择。'));return false
+                      }
+                      const ok=referenceEdits.apply(expected,{portrait:next.portrait,costume:next.costume,
+                        pose:next.pose,characterAngles:next.characterAngles}, {before:batchCount,after:1,token:countToken.current})
+                      if(!ok)return false
+                      setBatchCount(1)
+                      toast.success(t('已沿用人像和服装，只更新草稿，未提交。'))
+                      return true
+                    }}:undefined}
+                  sequence={sequencePicker ? { rows:poseSequence, apply:addSequencePoses } : undefined} />
                 <Button
                   variant="outline"
                   size="sm"
                   className="h-8 px-2.5 text-xs"
+                  disabled={changingReference}
                   onClick={handleRandom}
                 >
                   <DicesIcon className="size-3.5" />
@@ -805,7 +916,7 @@ function StudioPage() {
               </div>
             )}
             {/* 3 个核心图库槽位：手机端单列舒展展示，平板/桌面端三列并排 */}
-            <div className={setting?'grid min-w-0 grid-cols-1 gap-2 @min-[34rem]/section:grid-cols-2':'grid min-w-0 grid-cols-1 gap-2 @min-[42rem]/section:grid-cols-3'}>
+            <div className={setting?'grid min-w-0 grid-cols-1 gap-2 @min-[34rem]/section:grid-cols-2':'grid min-w-0 grid-cols-1 gap-2'}>
               {setting ? <div className="flex min-w-0 flex-col gap-2 rounded-xl bg-background p-2.5">
                 <button type="button" className="cursor-zoom-in" onClick={()=>setZoomImageUrl(setting.原图)}>
                   <img className="mx-auto max-h-40 w-full rounded-lg object-contain" src={setting.缩略图} alt={setting.标题}/>
@@ -846,16 +957,17 @@ function StudioPage() {
                   </>
                 ) : (
                   <>
-                    <Link
-                      to="/portraits"
+                    <button type="button" data-ref-open
+                      disabled={changingReference}
+                      onClick={()=>setOpenGallerySlot('portrait')}
                       className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <div className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg bg-muted">
                         <UserRoundIcon className="size-4" />
                       </div>
                       <span className="truncate text-xs">{t('+ 选人像')}</span>
-                    </Link>
-                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传人像参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('人像') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'portrait'} disabled={uploadingSlot !== null || randomizingSlot !== null} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'portrait'; slotInputRef.current?.click() }}>
+                    </button>
+                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传人像参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('人像') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'portrait'} disabled={changingReference} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'portrait'; slotInputRef.current?.click() }}>
                       {uploadingSlot === 'portrait' ? <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <ImagePlusIcon className="size-3.5" />}
                       {uploadingSlot === 'portrait' ? t('处理中') : t('上传')}
                     </Button>
@@ -895,7 +1007,7 @@ function StudioPage() {
                       </div>
                       {costumeViews.length > 0 && <Select
                         value={costumeViews.find((view) => view.id === recipe.costume?.selectedView)?.id || costumeViews.find((view) => view.id === 'front')?.id || costumeViews[0].id}
-                        disabled={uploadingSlot !== null || randomizingSlot !== null}
+                        disabled={changingReference}
                         onValueChange={(value) => {
                           if (recipe.costume && uploadingSlot === null && randomizingSlot === null) setCostume(selectCostumeView(recipe.costume, value))
                         }}
@@ -907,16 +1019,17 @@ function StudioPage() {
                   </>
                 ) : (
                   <>
-                    <Link
-                      to="/costumes"
+                    <button type="button" data-ref-open
+                      disabled={changingReference}
+                      onClick={()=>setOpenGallerySlot('costume')}
                       className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <div className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg bg-muted">
                         <ShirtIcon className="size-4" />
                       </div>
                       <span className="truncate text-xs">{t('+ 选服装')}</span>
-                    </Link>
-                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传服装参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('服装') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'costume'} disabled={uploadingSlot !== null || randomizingSlot !== null} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'costume'; slotInputRef.current?.click() }}>
+                    </button>
+                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传服装参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('服装') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'costume'} disabled={changingReference} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'costume'; slotInputRef.current?.click() }}>
                       {uploadingSlot === 'costume' ? <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <ImagePlusIcon className="size-3.5" />}
                       {uploadingSlot === 'costume' ? t('处理中') : t('上传')}
                     </Button>
@@ -1002,22 +1115,27 @@ function StudioPage() {
                   </>
                 ) : (
                   <>
-                    <Link
-                      to="/poses"
+                    <button type="button" data-ref-open
+                      disabled={changingReference}
+                      onClick={()=>setOpenGallerySlot('pose')}
                       className="flex min-h-12 min-w-0 flex-1 items-center gap-2 rounded-lg text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                     >
                       <div className="flex h-10 w-8 shrink-0 items-center justify-center rounded-lg bg-muted">
                         <PersonStandingIcon className="size-4" />
                       </div>
                       <span className="truncate text-xs">{t('+ 选姿势')}</span>
-                    </Link>
-                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传姿势参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('姿势') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'pose'} disabled={uploadingSlot !== null || randomizingSlot !== null} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'pose'; slotInputRef.current?.click() }}>
+                    </button>
+                    <Button type="button" variant="ghost" size="sm" aria-label={t('上传姿势参考图')} aria-describedby={showReferenceErrors && missingReferences.includes('姿势') ? 'reference-errors' : undefined} aria-busy={uploadingSlot === 'pose'} disabled={changingReference} className="h-12 shrink-0 border-l px-2 text-xs" onClick={() => { uploadSlotRef.current = 'pose'; slotInputRef.current?.click() }}>
                       {uploadingSlot === 'pose' ? <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <ImagePlusIcon className="size-3.5" />}
                       {uploadingSlot === 'pose' ? t('处理中') : t('上传')}
                     </Button>
                   </>
                 )}
-                {randomControls('pose', '姿势')}<Pose3DEntry /><PoseIdentityGuard />
+                {randomControls('pose', '姿势')}
+                <div className="flex w-full flex-wrap items-center gap-2">
+                  <QuickPoseAngle disabled={changingReference} onChecking={reading=>setRandomizingSlot(reading?'angle':null)}/>
+                  <Pose3DEntry /><PoseIdentityGuard />
+                </div>
               </div>
             </div>
 
@@ -1915,14 +2033,7 @@ function StudioPage() {
                 {!serialReady && !fixedSerial && <p className="text-xs text-destructive">{t('请先选好要换样的参考，并确认没有旧任务正在跟踪。')}</p>}
               </>}
             </div>}
-            {useBatch && !serial && <Field label={t('出图数量')}>
-              <div role="group" aria-label={t('出图数量')} className="grid grid-cols-4 gap-1">
-                {BATCH_COUNTS.map((count) => <Button key={count} type="button" size="sm"
-                  variant={batchCount === count ? 'default' : 'outline'} aria-pressed={batchCount === count}
-                  onClick={() => setBatchCount(count)}>{count}</Button>)}
-              </div>
-            </Field>}
-            <div role="region" aria-label={t('生成前检查')} className="space-y-1 rounded-lg border bg-background px-3 py-2 text-xs">
+            <div ref={preflightPanel} tabIndex={-1} role="region" aria-label={t('生成前检查')} className="space-y-1 rounded-lg border bg-background px-3 py-2 text-xs">
               <p className="break-words font-medium">{t('生成前检查')} · {t(providerMeta.name)} · {preflightModel}</p>
               <p className="text-muted-foreground">{serial ? t('共 {n} 轮，每次只提交 1 个任务', { n: effectiveRounds })
                 : t('本次提交 {tasks} 个任务 · 每个任务 {refs} 张参考图 · 输出 {size}', {
@@ -1930,7 +2041,12 @@ function StudioPage() {
                 })}</p>
               {preflight.issue && <p className="text-destructive">{t(preflight.issue)}</p>}
               {missingReferences.length > 0 && <p className="text-destructive">{t('待补参考图：{list}', { list: missingReferences.map((label) => t(label)).join(t('、')) })}</p>}
-              {currentReferenceAnchor && <RequestReferenceList refs={currentReferenceAnchor.refs}
+              {isRunningHubProvider(activeProvider) && !maskedGuideMissing && (!maskedEdit || !preflight.issue) &&
+                <RunningHubPlanCheck provider={activeProvider} apiKey={providerCfg.apiKey} model={preflightModel}
+                  rows={[{refs:outboundRefs}]} inputs={[maskedEdit,maskedGuideReady]}
+                  angleSlots={maskedEdit ? ['编辑底图','编辑底图',maskedEdit.guideRequired?'引导图':'编辑底图','编辑底图','PNG 遮罩'] : undefined}
+                  locate={maskedEdit ? undefined : (_,slot)=>{focusReferenceSlot(preflightPanel.current,slot)}} />}
+              {!maskedEdit && currentReferenceAnchor && <RequestReferenceList refs={currentReferenceAnchor.refs}
                 runningHub={isRunningHubProvider(activeProvider)} stitched={apiConfig.sendStitchedSheet} />}
               <ReferenceGeometry refs={geometryRefs} config={apiConfig} recipe={previewRecipe} output={preflight.size} />
             </div>
@@ -1939,36 +2055,13 @@ function StudioPage() {
             {currentReferenceAnchor && customPrompt !== null && <ReferenceNumberWarning prompt={customPrompt}
               current={currentReferenceAnchor} anchor={validAnchor}
               acknowledge={() => setPromptAnchor({ ...currentReferenceAnchor, text: customPrompt })} />}
-            <div className={useBatch ? 'grid gap-2 sm:grid-cols-[1fr_auto]' : ''}>
-            <Button
-              onClick={() => handleGenerate()}
-              disabled={batchControlsDisabled || !serialReady || (!maskedEdit && !comfyProfileCanSubmit) || (Boolean(maskedEdit) && Boolean(preflight.issue)) || maskedGuideMissing || (useBatch && seedanceBatch.submissionPaused)}
-              className="h-11 w-full text-sm font-semibold"
-            >
-              {(useBatch ? savingBatch || serialPlanning : isGenerating) ? (
-                <>
-                  <LoaderCircleIcon className="size-4 animate-spin" />
-                  {savingBatch || serialPlanning ? t('正在添加批次…') : t('生成中…')}
-                </>
-              ) : (
-                <>
-                  <SparklesIcon className="size-4" />
-                  {serial ? t('开始循环 · {n} 轮', { n: effectiveRounds })
-                    : useBatch && hasQueuedBatch ? t('追加生成 · {n} 张', { n: batchCount })
-                    : useBatch && batchCount > 1 ? t('生成 {n} 张', { n: batchCount }) : maskedEdit ? t('生成局部修图') : t('生成角色图')}
-                </>
-              )}
-            </Button>
-            {useBatch && !serial && <Button type="button" variant="outline" className="h-11" disabled={batchControlsDisabled} onClick={() => handleGenerate(true)}>
-              {t('保存为待提交')}
-            </Button>}
-            </div>
+
           </Section>
         </div>
 
         {/* 右栏：专注展示 AI 生成结果与生成状态 */}
-        <div className="min-w-0 space-y-4 lg:col-span-5">
-          {showBatch ? <div id="studio-batch-results"><SeedanceBatchResults locateRef={locateRef} state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult}  targetBatch={targetBatch} targetItem={targetItem} /></div> : <Section
+        <div id="studio-result" className="min-w-0 space-y-4 lg:col-span-5">
+          {showBatch ? <div id="studio-batch-results" tabIndex={-1}><SeedanceBatchResults reuse={reuseLook} locateRef={locateRef} state={seedanceBatch} history={history} zoom={setZoomImageUrl} compare={setComparisonResult}  targetBatch={targetBatch} targetItem={targetItem} /></div> : <Section
             title={t('生成结果')}
             className="@lg/section:grid-cols-1"
             actions={
@@ -1986,6 +2079,7 @@ function StudioPage() {
               <Button className="min-h-11" variant="outline" onClick={() => setComparisonResult(previewResult)}>{t('对比参考')}</Button>
               <GalleryPublishButton item={previewResult} />
               <ManualPrivacyTag kind="result" id={previewResult.id} inherited={outputIsPrivate(previewResult,privacyMarks) && !isMarked(privacyMarks,'result',previewResult.id)} />
+              {hasLook(previewResult)&&<Button type="button" variant="outline" data-ref-open onClick={()=>void reuseLook(previewResult)}>{t('用这组只换姿势')}</Button>}
               <EditBranchButton item={previewResult} />
               <RepairRelay item={previewResult} />
                     <LocalInpaintButton item={previewResult} />
@@ -2048,14 +2142,17 @@ function StudioPage() {
             </div>
           </Section>}
           {activeTask && <div id="studio-legacy-task"><Section title={t('待确认任务')} className="@lg/section:grid-cols-1">
-            <p className="break-all text-xs">{activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: 'promptId' in activeTask.task ? activeTask.task.promptId : activeTask.task.taskId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
+            {activeTask.task && 'needsReview' in activeTask.task && activeTask.task.needsReview && activeTask.paused &&
+              <p role="alert" className="text-xs">{t('需核对：平台同时返回了错误和任务编号。请只查询原任务，不要重复提交。')}</p>}
+            <p className="break-all text-xs">{activeTask.task && 'needsReview' in activeTask.task && activeTask.task.needsReview && activeTask.paused
+              ? t('原任务编号') + '：' + activeTask.task.taskId : activeTask.task ? t('任务 {id}：刷新后查询原任务，不重复提交。', { id: 'promptId' in activeTask.task ? activeTask.task.promptId : activeTask.task.taskId }) : t('提交结果未知或提交前被中断，请核对后端队列；不会自动重试提交。')}</p>
             {!activeTask.task && (activeTask.provider === 'pixai' || activeTask.provider === 'seedance' || isRunningHubProvider(activeTask.provider)) && <div className="flex flex-wrap gap-2">
               <Input aria-label={t('已确认的任务编号')} placeholder={t('已确认的任务编号')} value={recoveryTaskId} onChange={(e) => setRecoveryTaskId(e.target.value)} />
               <Button disabled={isTrackingSingleTask || !recoveryTaskId.trim()} onClick={() => void recoverProviderTask(recoveryTaskId)}>{t('按编号恢复（只查询）')}</Button>
             </div>}
             {showBatch && isTrackingSingleTask && generationProgress && <p className="text-xs text-muted-foreground">{t(generationProgress.message)}</p>}
             <div className="flex flex-wrap gap-2">
-              <Button disabled={isTrackingSingleTask || !activeTask.task} onClick={() => void resumeGeneration()}>{t('恢复跟踪')}</Button>
+              <Button disabled={isTrackingSingleTask || !activeTask.task} onClick={() => void resumeGeneration()}>{t(activeTask.task && 'needsReview' in activeTask.task && activeTask.task.needsReview ? '仅查询原任务' : '恢复跟踪')}</Button>
               <Button variant="outline" disabled={!isTrackingSingleTask} onClick={() => void stopTracking()}>{t('暂停跟踪（保留记录）')}</Button>
               <Button variant="outline" disabled={isTrackingSingleTask} onClick={() => void abandonTask()}>{t('放弃记录（不取消服务器任务）')}</Button>
             </div>

@@ -1,4 +1,5 @@
-import {useEffect,useRef,useState} from 'react'
+import {LocalBlobImage} from './LocalBlobImage'
+import {useRef,useState} from 'react'
 import {poseProjectFilename,type PoseProject} from '@/lib/pose3dProject'
 
 export function downloadLocalBlob(blob:Blob,name:string){
@@ -14,14 +15,6 @@ export function Pose3DProjectPanel({busy,enabled,importEnabled,external,review,c
 }){
  const picker=useRef<HTMLInputElement>(null),locatePicker=useRef<HTMLInputElement>(null)
  const [include,setInclude]=useState(false)
- const [image,setImage]=useState<{snapshot:Blob;url:string}|null>(null)
- const snapshot=review?.snapshot
- useEffect(()=>{
-  if(!snapshot)return
-  const url=URL.createObjectURL(snapshot)
-  setImage({snapshot,url})
-  return ()=>URL.revokeObjectURL(url)
- },[snapshot])
  return <fieldset disabled={busy}><legend>可编辑工程</legend>
   <small>工程 ZIP 保存骨骼、锁点、道具、两套机位和输出设置；普通 PNG 或多通道 ZIP 只有成图，不能恢复编辑。</small>
   {external&&<label><input type="checkbox" checked={include} onChange={e=>setInclude(e.target.checked)}/> 将源 GLB / VRM 放入工程包</label>}
@@ -33,7 +26,7 @@ export function Pose3DProjectPanel({busy,enabled,importEnabled,external,review,c
   </div>
   {review&&<section className="p3d-project-review" aria-label="工程导入预览">
    <strong>{review.title}</strong>
-   {image&&image.snapshot===snapshot&&<img alt="工程灰模快照" src={image.url}/>}
+   <LocalBlobImage alt="工程灰模快照" file={review.snapshot}/>
    <small>{review.width} × {review.height} · {review.reason??'可打开继续编辑，不会自动加入图库或覆盖当前配方。'}</small>
    {review.editor&&<small>{({builtin:'内置人体（需匹配模型指纹）',embedded:'附带源模型',local:'使用本机已有的同指纹模型'})[review.editor.model.kind]}</small>}
    <div className="p3d-row">

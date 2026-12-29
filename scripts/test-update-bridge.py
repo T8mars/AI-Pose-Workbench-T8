@@ -16,12 +16,26 @@ def main(artifacts,volumes,scratch):
    args=[str(bridge),'--prepare-only','--parts-dir='+str(parts),'--cache-dir='+str(cache)]
    p=subprocess.run(args,timeout=600,capture_output=True)
    assert (p.returncode==0)==expected,(p.returncode,p.stderr[-400:]);return p.returncode
+  def inspect(parts,cache):
+   args=[str(bridge),'--inspect-only','--parts-dir='+str(parts),'--cache-dir='+str(cache)]
+   p=subprocess.run(args,timeout=600,capture_output=True)
+   assert p.returncode==0,(p.returncode,p.stderr[-400:])
+   return json.loads(p.stdout)
+  empty=root/'empty';empty.mkdir()
+  none=inspect(empty,root/'uncreated')
+  assert not (root/'uncreated').exists() and not none['ready'] and none['verified']==0
+  assert none['remaining']==desc['archiveBytes'] and none['scratch']==desc['archiveBytes']*2+desc['exeBytes']
   cache=root/'good';ok=run(volumes,cache,True)
+  ready=inspect(empty,cache)
+  assert ready['ready'] and ready['remaining']==ready['scratch']==0
   file=cache/desc['exe'];assert digest(file)==desc['exeSha'] and file.stat().st_size==desc['exeBytes']
   missing=root/'missing';missing.mkdir()
   for v in desc['parts'][:-1]:
    try:os.link(volumes/v['name'],missing/v['name'])
    except OSError:copyfile(volumes/v['name'],missing/v['name'])
+  partial=inspect(missing,root/'missing-result')
+  assert partial['verified']==len(desc['parts'])-1 and partial['remaining']==desc['parts'][-1]['bytes']
+  assert partial['scratch']==partial['remaining']+desc['archiveBytes']+desc['exeBytes']
   absent=run(missing,root/'missing-result',False)
   assert not (root/'missing-result'/desc['exe']).exists()
   corrupt=root/'corrupt';corrupt.mkdir()
@@ -31,7 +45,7 @@ def main(artifacts,volumes,scratch):
   assert not (root/'corrupt-result'/desc['exe']).exists()
   again=run(corrupt,cache,True)
   assert digest(file)==desc['exeSha']
-  print(json.dumps(dict(ok=ok,cacheOffline=again,missing=absent,corruptSameLength=bad,wrongFilesLaunched=0,actualExeSHA256=digest(file),verifiedVolumes=len(desc['parts']))))
+  print(json.dumps(dict(empty=none,partial=partial,ready=ready,ok=ok,cacheOffline=again,missing=absent,corruptSameLength=bad,wrongFilesLaunched=0,actualExeSHA256=digest(file),verifiedVolumes=len(desc['parts']))))
 if __name__=='__main__':
  main(*(Path(p).resolve() for p in sys.argv[1:]))
 

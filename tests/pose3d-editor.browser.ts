@@ -77,7 +77,24 @@ try {
     issues.push('Changing the saved joint closes without a dirty warning')
     await open()
     await joint.selectOption('head')
-  } else await button('继续编辑').click()
+  } else {
+    // Simulate moving directly from the confirmation to the name field.
+    // A delayed focus restore must not steal the newly selected text.
+    const held=await button('继续编辑').evaluate(btn=>new Promise<boolean>(resolve=>{
+      const dialog=btn.closest('dialog')!
+      const observer=new MutationObserver(()=>{
+        if(dialog.querySelector('.p3d-main[inert]'))return
+        observer.disconnect()
+        const name=dialog.querySelector<HTMLInputElement>('aside label input')!
+        name.focus();name.select()
+        requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(
+          document.activeElement===name&&name.selectionStart===0&&name.selectionEnd===name.value.length)))
+      })
+      observer.observe(dialog,{childList:true,subtree:true,attributes:true,attributeFilter:['inert']})
+      btn.click()
+    }))
+    assert.equal(held,true,'resuming editing must not steal focus back from the title')
+  }
   // A title edit must not serialize the entire rig for each keystroke.
   // Count the real camera snapshots from rig.pose(), not React renders.
   await page.evaluate(() => {
@@ -91,6 +108,7 @@ try {
     } as typeof window.structuredClone
   })
   await editor.getByLabel('姿势名称').fill('')
+  assert.equal(await editor.getByLabel('姿势名称').inputValue(),'')
   await editor.getByLabel('姿势名称').pressSequentially('QA chair')
   const copies = await page.evaluate(() => (window as any).stopCounting())
   console.log('Camera snapshots from title edits:', copies)
@@ -156,6 +174,7 @@ try {
     return { id: recipe.result.pose.id, scenes: keys.result.filter(k => String(k).startsWith('t8/pose3d/scenes/')).length }
   })
   assert.equal(saved.id, 'locked-fixture')
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.t8_photo_locks_v1).pose), true)
   if (saved.scenes) issues.push('Cancelled use leaves an orphan scene')
   await project.setInputFiles(file)
   await review.waitFor()
@@ -170,6 +189,7 @@ try {
   await button('继续编辑').click()
   await button('使用此姿势').click()
   await editor.waitFor({ state: 'hidden' })
+  assert.equal(await page.evaluate(()=>JSON.parse(localStorage.t8_photo_locks_v1).pose), false)
   await page.getByRole('button', { name: '编辑 3D 姿势', exact: true }).click()
   await joint.waitFor()
   assert.equal(await editor.getByLabel('姿势名称').inputValue(), 'QA chair')

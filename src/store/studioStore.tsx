@@ -34,6 +34,8 @@ import { useComfyConnection, type ComfyConnectionState } from './useComfyConnect
 import { useSeedanceBatch } from './useSeedanceBatch'
 import { useFanCostumes } from '@/store/useFanCostumes'
 import { useCustomReferences } from './useCustomReferences'
+import { changedFixedSlot } from '@/lib/directorReview'
+import { useReferenceEdits } from './useReferenceEdits'
 import { useReferenceShortcuts } from './useReferenceShortcuts'
 import { shortcutKey, type ReferenceShortcut } from '@/lib/referenceShortcuts'
 import { moveExtraReference } from '@/lib/requestReferences'
@@ -178,6 +180,7 @@ interface StudioContextValue {
   updateExtraImageName: (id: string, name: string) => void
   setWorkflowImage: (nodeId: string, image: ExtraReferenceImage | null, identity: string) => void
   clearRecipe: () => void
+  referenceEdits: ReturnType<typeof useReferenceEdits>
   photoLocks: Locks
   setPhotoLocks: (locks:Locks)=>void
   applyPhoto: (row:RecipeState,prompt:string,manualHair?:boolean)=>Promise<void>
@@ -283,8 +286,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       toast.info(t('请先返回自由组合，再选人像或服装。'))
       return false
     }
-    return !lockRef.current[k] || !recipe[k] || window.confirm('此参考已固定，仍要手动替换或移除吗？')
+    if(lockRef.current[k] && recipe[k]) {
+      toast.info(t('请先在合成台解除固定，再更换该参考。'))
+      return false
+    }
+    return true
   }
+  const referenceEdits=useReferenceEdits({
+    recipe, depth:poseDepthMode, safe:safeMode, locks:lockRef, canReplace, canChange:canChangeRecipe,
+    replace:(patch,depth)=>{
+      setPoseDepthModeState(depth)
+      setRecipe(current=>({...current,...patch}))
+    },
+  })
   const randomContext = useRef({ recipe, safeMode, poseDepthMode })
   useEffect(() => { randomContext.current = { recipe, safeMode, poseDepthMode } }, [recipe, safeMode, poseDepthMode])
 
@@ -491,6 +505,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       await writeDraft(candidate, previous)
       if(mode)requestContinuation(candidate.recipe,mode)
       setUndoDraft(previous)
+      referenceEdits.clear()
       setRecipe(candidate.recipe)
       setCustomPrompt(candidate.prompt)
       setPoseDepthModeState(Boolean(candidate.recipe.pose?.useDepth))
@@ -523,6 +538,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       })
       setComfyProfilePermit(undefined)
       setUndoDraft(previous)
+      referenceEdits.clear()
       setRecipe(switched)
       setApiConfig(current => ({ ...current, activeProvider:'comfyui', comfyuiParams:nextComfy }))
     } finally { restoringDraft.current = false }
@@ -736,19 +752,14 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  const setPortrait = (portrait: PortraitItem | null) => canReplace('portrait') && setRecipe((r) => ({ ...r, portrait, characterAngles:undefined }))
-  const omitCharacterAngles=()=>setRecipe(r=>({...r,characterAngles:undefined}))
-  const setCostume = (costume: CostumeItem | null) => canReplace('costume') && setRecipe((r) => ({ ...r, costume }))
-  const setPose = (pose: PoseItem | null) => canReplace('pose') && setRecipe((r) => ({ ...r, pose }))
+  const setPortrait = (portrait: PortraitItem | null) => referenceEdits.apply(recipe,{portrait}) ? undefined : false
+  const omitCharacterAngles=()=>{referenceEdits.apply(recipe,{characterAngles:undefined})}
+  const setCostume = (costume: CostumeItem | null) => referenceEdits.apply(recipe,{costume}) ? undefined : false
+  const setPose = (pose: PoseItem | null) => referenceEdits.apply(recipe,{pose}) ? undefined : false
 
   const setPoseDepthMode = (val: boolean) => {
-    if(!canChangeRecipe())return false
-    if(recipe.pose&&recipe.pose.source!=='upload'&&!!recipe.pose.useDepth!==val&&!canReplace('pose'))return false
-    setPoseDepthModeState(val)
-    setRecipe((r) => {
-      if (!r.pose || r.pose.source === 'upload' || Boolean(r.pose.useDepth) === val) return r
-      return { ...r, pose: { ...r.pose, useDepth: val } }
-    })
+    const pose=recipe.pose && recipe.pose.source!=='upload' ? {...recipe.pose,useDepth:val} : recipe.pose
+    if(!referenceEdits.apply(recipe,{pose},undefined,val))return false
   }
 
   const toggleRecipePoseDepth = () => {
@@ -758,22 +769,19 @@ export function StudioProvider({ children }: { children: ReactNode }) {
   }
 
   const togglePortrait = (item: PortraitItem) => {
-    if(!canReplace('portrait'))return
     const remove = recipe.portrait?.id === item.id
-    setRecipe((r) => ({ ...r, portrait: remove ? null : item, characterAngles:undefined }))
+    if(setPortrait(remove ? null : item)===false)return
     toast.success(remove ? t('已移除人像') : t('已选人像：{name}', { name: portraitStyle(item) }))
   }
   const toggleCostume = (item: CostumeItem) => {
-    if(!canReplace('costume'))return
     const remove = recipe.costume?.id === item.id && (recipe.costume.selectedView || 'front') === (item.selectedView || 'front')
-    setRecipe((r) => ({ ...r, costume: remove ? null : item }))
+    if(setCostume(remove ? null : item)===false)return
     toast.success(remove ? t('已移除服装') : t('已选服装：{name}', { name: costumeName(item) }))
   }
   const togglePose = (item: PoseItem) => {
-    if(!canReplace('pose'))return
     const useDepth = item.source === 'upload' ? false : (item.useDepth ?? poseDepthMode)
     const remove = recipe.pose?.id === item.id && Boolean(recipe.pose?.useDepth) === useDepth
-    setRecipe((r) => ({ ...r, pose: remove ? null : { ...item, useDepth } }))
+    if(setPose(remove ? null : { ...item, useDepth })===false)return
     const description = item.角度
       ? t('已选姿势：{name}（{angle}）', { name: poseName(item), angle: `${term(item.角度)}${useDepth ? t(' · 深度图') : ''}` })
       : t('已选姿势：{name}', { name: poseName(item) })
@@ -863,6 +871,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
     if(!canChangeRecipe())return
     if(photoSlots.some(k=>lockRef.current[k]&&recipe[k])&&!window.confirm('包含已固定的参考，确认清空并解锁吗？'))return
     setPhotoLocks(noLocks)
+    referenceEdits.clear()
     setRecipe({ portrait: null, costume: null, pose: null, extraImages: [] })
     toast.success(t('已清空配方'))
   }
@@ -874,25 +883,24 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       return
     }
     if(photoSlots.every(k=>lockRef.current[k])){toast.info('三项参考均已固定');return}
-    const posePool = safeMode ? (pools.poses || []).filter((p) => !isNsfwPose(p)) : pools.poses || []
-    const upstreamCostumes = (pools.costumes || []).filter((c) => !c.source && c.一级分类 !== '二次元' && (!safeMode || !isNsfwCostume(c)))
+    const canUse = (item: PortraitItem|CostumeItem|PoseItem) => !safeMode || !isMarked(manualPrivacy.marks,'asset',item.id)
+    const posePool=(pools.poses||[]).filter(p=>canUse(p)&&!skippedPose(p)&&(!safeMode||!isNsfwPose(p)))
+    const upstreamCostumes=(pools.costumes||[]).filter(c=>canUse(c)&&!c.source&&c.一级分类!=='二次元'&&(!safeMode||!isNsfwCostume(c)))
     const costumePool = upstreamCostumes.length ? upstreamCostumes
-      : (pools.costumes || []).filter((c) => c.source === 'system' && !isNsfwCostume(c))
-    const portraitPool = pools.portraits || []
-
-    setRecipe((prev) => ({
-      ...prev,
-      characterAngles:lockRef.current.portrait || !portraitPool.length ? prev.characterAngles : undefined,
-      portrait: !lockRef.current.portrait && portraitPool.length
-        ? portraitPool[Math.floor(Math.random() * portraitPool.length)]
-        : prev.portrait,
-      costume: !lockRef.current.costume && costumePool.length
-        ? costumePool[Math.floor(Math.random() * costumePool.length)]
-        : prev.costume,
-      pose: !lockRef.current.pose && posePool.length
-        ? { ...posePool[Math.floor(Math.random() * posePool.length)], useDepth: poseDepthMode }
-        : prev.pose,
-    }))
+      : (pools.costumes || []).filter(c=>canUse(c)&&c.source==='system'&&!isNsfwCostume(c))
+    function draw<T extends {id:string}>(pool:T[],current:T|null,slot:PhotoSlot) {
+      if(lockRef.current[slot])return current
+      const choices=pool.filter(item=>item.id!==current?.id)
+      return choices.length?choices[Math.floor(Math.random()*choices.length)]:current
+    }
+    const portrait=draw((pools.portraits||[]).filter(canUse),recipe.portrait,'portrait')
+    const costume=draw(costumePool,recipe.costume,'costume')
+    const nextPose=draw(posePool,recipe.pose,'pose')
+    if (portrait===recipe.portrait && costume===recipe.costume && nextPose===recipe.pose) {
+      toast.info(t('没有其他可用素材'));return
+    }
+    const pose=nextPose===recipe.pose||!nextPose?recipe.pose:{...nextPose,useDepth:nextPose.source!=='upload'&&poseDepthMode}
+    if(!referenceEdits.apply(recipe,{portrait,costume,pose}))return
     toast.success(safeMode ? t('已随机抽取一套角色配方（安全模式）') : t('已随机抽取一套角色配方'))
   }
 
@@ -905,16 +913,18 @@ export function StudioProvider({ children }: { children: ReactNode }) {
       toast.info(t('参考已更改，本次换样已取消'))
       return
     }
+    const visible=(item:{id:string})=>!current.safeMode||!isMarked(manualPrivacy.marks,'asset',item.id)
     const next = randomSlot(current.recipe, slot, scope, {
       ...pools,
-      costumes: (pools.costumes || []).filter((item) => !current.safeMode || !isNsfwCostume(item)),
-      poses: (pools.poses || []).filter((item) => !current.safeMode || !isNsfwPose(item)),
+      portraits: (pools.portraits || []).filter(visible),
+      costumes: (pools.costumes || []).filter(item=>visible(item)&&(!current.safeMode||!isNsfwCostume(item))),
+      poses: (pools.poses || []).filter(item=>visible(item)&&!skippedPose(item)&&(!current.safeMode||!isNsfwPose(item))),
     }, current.poseDepthMode)
     if (!next) {
       toast.info(scope === 'similar' ? t('没有其他同类素材，可切到“全部”再试') : t('没有其他可用素材'))
       return
     }
-    setRecipe((previous) => ({ ...previous, [slot]: next[slot], ...(slot==='portrait'?{characterAngles:undefined}:{}) }))
+    if(!referenceEdits.apply(current.recipe,{[slot]:next[slot]}))return
     toast.success(t('已更换{slot}，其他参考保持不变', { slot: t({ portrait: '人像', costume: '服装', pose: '姿势' }[slot]) }))
   }
 
@@ -1238,7 +1248,7 @@ export function StudioProvider({ children }: { children: ReactNode }) {
           controller.signal.throwIfAborted()
         },
         onSubmitted: async (task) => {
-          record = { ...record, task, unknown: false, paused: controller.signal.aborted }
+          record = { ...record, task, unknown: false, paused: controller.signal.aborted || ('needsReview' in task && !!task.needsReview) }
           activeTaskRef.current = record
           setActiveTask(record)
           await saveActive(record)
@@ -1420,8 +1430,9 @@ export function StudioProvider({ children }: { children: ReactNode }) {
         updateExtraImageName,updateExtraPurpose,
         setWorkflowImage,
         clearRecipe,
-        photoLocks, setPhotoLocks,
+        photoLocks, setPhotoLocks, referenceEdits,
         applyPhoto: (next,prompt,manualHair) => applyDraft(current => {
+          if(changedFixedSlot(current.recipe,next,lockRef.current))throw Error(t('请先在合成台解除固定，再更换该参考。'))
           if(current.safeMode && (recipeHasRestrictedReference(next)||recipeIsPrivate(next,manualPrivacy.marks))) throw Error('请先检查素材的隐私设置')
           return {recipe:next,prompt,options:{...editorOptions(current.apiConfig,true),...(manualHair?{hair:undefined}:{}),styleCardNote:undefined}}
         }),

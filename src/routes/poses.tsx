@@ -1,3 +1,6 @@
+import { PoseReview,ChangedPose } from '@/components/common/PoseReview'
+import { poseFormatLabel,recordSkipped } from '@/lib/poseReview'
+import { PoseAlternatives } from '@/components/common/PoseAlternatives'
 import { galleryMatcher } from '@/lib/gallerySearch'
 import { Pose3DEntry } from '@/components/studio/Pose3DEditor'
 import { ZoomViewport } from '@/components/common/ZoomViewport'
@@ -18,7 +21,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { setPoseSkip } from '@/lib/poseSkips'
 import { assetIsPrivate } from '@/lib/manualPrivacy'
 import { toast } from '@/lib/notifications'
-import { ANGLES, isNsfwPose, isNsfwPoseSystem, isT8Pose, posesQuery } from '@/api/gallery'
+import { ANGLES, buildPoseGroups, isNsfwPose, isNsfwPoseSystem, isT8Pose, posesQuery } from '@/api/gallery'
 import { CatalogOrder } from '@/components/common/CatalogOrder'
 import { sortCatalogByDate } from '@/lib/galleryRecency'
 import { EmptyState } from '@/components/common/EmptyState'
@@ -59,8 +62,14 @@ function PosesPage() {
 }
 
 function BuiltInPoses() {
-  const { data } = useSuspenseQuery(posesQuery)
+  const { data: catalog } = useSuspenseQuery(posesQuery)
   const { recipe, togglePose, privacyReady, privacyMarks, safeMode, requestUnlockNsfw, poseDepthMode, setPoseDepthMode } = useStudio()
+
+  const data=useMemo(()=>{
+    if(!safeMode&&privacyReady)return catalog
+    const visible=privacyReady?catalog.items.filter(item=>!assetIsPrivate(item,privacyMarks)):[]
+    return visible.length===catalog.items.length?catalog:{...catalog,...buildPoseGroups(visible)}
+  },[catalog,privacyReady,privacyMarks,safeMode])
 
   const [showSkipped, setShowSkipped] = useState(false)
   const skipped = data.skippedViews.filter(item => privacyReady && (!safeMode ||
@@ -75,11 +84,13 @@ function BuiltInPoses() {
   const [page, setPage] = useState(1)
   const shown = page * (viewMode === 'single' ? 96 : 60)
   const [hoverAngles, setHoverAngles] = useState<Record<string, string>>({})
+  const [dimensions,setDimensions]=useState<{url:string;width:number;height:number}>()
   const [viewerState, setViewer] = useState<{ groupIndex: number; item: PoseItem } | null>(null)
 
   function skipView(item: PoseItem, skip: boolean) {
     try {
       setPoseSkip(item, skip)
+      void recordSkipped(item,poseDepthMode,skip)
       setViewer(null)
       setHoverAngles({})
       toast.success(t(skip ? '已跳过此视角，其他视角仍可用。' : '已恢复此视角。'))
@@ -110,17 +121,17 @@ function BuiltInPoses() {
   const lang = useLang()
   const q = useMemo(() => galleryMatcher(query, lang), [query, lang])
 
-  const filteredSingles = useMemo(() => {
-    const hits = baseItems.filter((it) => {
+  const inScope = useMemo(() => baseItems.filter((it) => {
       if (t8Only && !isT8Pose(it)) return false
       if (activeLine && it.体系 !== activeLine) return false
       if (category !== 'all' && it.分类 !== category) return false
       if (angle && it.角度 !== angle) return false
-      if (!q(it)) return false
       return true
-    })
+    }), [baseItems, activeLine, category, angle, t8Only])
+  const filteredSingles = useMemo(() => {
+    const hits = inScope.filter(q)
     return latest ? sortCatalogByDate(hits, (item) => item.catalogAddedOn) : hits
-  }, [baseItems, activeLine, category, angle, q, latest, t8Only])
+  }, [inScope, q, latest])
 
   // The thumbnail, quick-add button and viewer must start on the same matching pose.
   const matched = useMemo(() => new Set(filteredSingles.map(item => item.id)), [filteredSingles])
@@ -240,7 +251,7 @@ function BuiltInPoses() {
                 {!skipped.length && <p className="text-sm">{t('当前没有可恢复的视角。')}</p>}
                 {skipped.map(item => <div key={item.id} className="flex items-center gap-3">
                   <img loading="lazy" width="48" alt="" src={'/'+poseThumbPath(item, poseDepthMode)} />
-                  <span className="flex-1 text-sm">{item.姿势编号} · {poseName(item)} · {term(item.角度)}</span>
+                  <span className="flex-1 text-sm">{item.姿势编号} · {poseName(item)} · {term(item.角度)}<ChangedPose item={item}/></span>
                   <Button size="sm" variant="outline" onClick={()=>skipView(item,false)}>{t('恢复此视角')}</Button>
                 </div>)}
               </DialogContent>
@@ -373,7 +384,14 @@ function BuiltInPoses() {
 
       {/* 列表区 */}
       {totalCount === 0 ? (
-        <EmptyState title={t('没有找到匹配的姿势')} description={t('试试更换搜索词或重置筛选条件')} />
+        <div>
+          <PoseAlternatives value={query} choose={text=>{setQuery(text);setPage(1);setHoverAngles({})}}
+            count={match=>{
+              const ids=new Set(inScope.filter(match).map(item=>item.id))
+              return viewMode==='single'?ids.size:baseGroups.filter(g=>g.items.some(x=>ids.has(x.id))).length
+            }}/>
+          <EmptyState title={t('没有找到匹配的姿势')} description={t('试试更换搜索词或重置筛选条件')} />
+        </div>
       ) : viewMode === 'group' ? (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
           {filteredGroups.slice(0, shown).map((group, gIdx) => {
@@ -532,7 +550,8 @@ function BuiltInPoses() {
             return (
               <div className="grid md:grid-cols-[1fr_300px]">
                 <div className="relative flex max-h-[78dvh] min-h-[min(360px,65dvh)] items-center justify-center bg-muted/60 p-4">
-                  <ZoomViewport imageUrl={`/${activeImgPath}`} alt={poseName(it)} className="min-h-0 h-[58dvh]" />
+                  <ZoomViewport imageUrl={`/${activeImgPath}`} alt={poseName(it)} className="min-h-0 h-[58dvh]"
+                    onImageReady={(url,width,height)=>setDimensions(url&&width&&height?{url,width,height}:undefined)}/>
                   {grp && grp.order.length > 1 && (
                     <>
                       <Button
@@ -599,9 +618,10 @@ function BuiltInPoses() {
                       <span className="truncate">{it.id}</span>
                       <button
                         type="button"
-                        onClick={() => {
-                          void navigator.clipboard.writeText(it.id)
-                          toast.success(t('已复制姿势 ID'))
+                        aria-label={t('复制姿势 ID')}
+                        onClick={async() => {
+                          try{await navigator.clipboard.writeText(it.id);toast.success(t('已复制姿势 ID'))}
+                          catch{toast.error(t('未能复制，请手动选择信息。'))}
                         }}
                         className="ml-2 shrink-0 text-primary hover:underline"
                       >
@@ -641,13 +661,14 @@ function BuiltInPoses() {
                       <dt className="text-muted-foreground">{t('动作分类')}</dt>
                       <dd className="font-medium">{term(it.分类)}</dd>
                       <dt className="text-muted-foreground">{t('当前模式')}</dt>
-                      <dd className="font-medium">{poseDepthMode ? t('深度图 (Depth Map)') : t('3D 素体白模')}</dd>
+                      <dd className="font-medium">{t(poseFormatLabel(it,poseDepthMode))}</dd>
                       <dt className="text-muted-foreground">{t('原图尺寸')}</dt>
-                      <dd className="font-medium">900 × 1200 {poseDepthMode ? 'WebP' : 'PNG'}</dd>
+                      <dd className="font-medium">{dimensions?.url==='/'+activeImgPath?dimensions.width+' × '+dimensions.height:'—'}</dd>
                     </dl>
                   </div>
 
                   <div className="flex flex-col gap-2">
+                    <PoseReview key={activeImgPath} item={it} depth={poseDepthMode}/>
                     <Button size="sm" variant="outline" onClick={() => skipView(it,true)}>{t('跳过此视角')}</Button>
                     <Button onClick={() => togglePose(it)} variant={picked ? 'secondary' : 'default'}>
                       {picked ? <CheckIcon className="size-4" /> : <PlusIcon className="size-4" />}

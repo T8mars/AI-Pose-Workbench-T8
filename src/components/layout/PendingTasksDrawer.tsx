@@ -19,7 +19,9 @@ export function PendingTasksDrawer() {
   const [receipt,setReceipt]=useState('')
   const [tab,setTab]=useState<'pending'|'recent'>('pending')
   const groups=projectTaskDiagnostics(seedanceBatch.batches,seedanceBatch.paused,activeTask,isTrackingSingleTask,seedanceBatch.rescueImages)
-  const rows=groups[tab]
+  const count = groups.attention.length + groups.pending.length
+  const [limit,setLimit] = useState(40)
+  const rows = tab === 'pending' ? [...groups.attention,...groups.pending] : groups.recent
 
   async function copy(id: string) {
     try { await navigator.clipboard.writeText(id); toast.success(t('已复制任务编号')) }
@@ -33,12 +35,12 @@ export function PendingTasksDrawer() {
     catch { toast.error(t('无法复制，请手动复制脱敏回执。')) }
   }
 
-  return <Dialog open={open} onOpenChange={value=>{setOpen(value);if(!value){setReceipt('');setTab('pending')}}}>
+  return <Dialog open={open} onOpenChange={value=>{setOpen(value);if(!value){setReceipt('');setTab('pending');setLimit(40)}}}>
     <DialogTrigger asChild>
       <Button type="button" size="sm" variant="outline" aria-label={t('待处理任务')} title={t('待处理任务')}>
         <ClipboardListIcon />
         <span className="hidden @2xl/header:inline">{t('待处理任务')}</span>
-        <span className="tabular-nums">{groups.pending.length}</span>
+        <span className={groups.attention.length ? 'font-semibold tabular-nums text-amber-700 dark:text-amber-300' : 'tabular-nums'}>{count}</span>
       </Button>
     </DialogTrigger>
     <DialogContent className="fixed inset-y-0 right-0 left-auto top-0 h-dvh max-h-dvh w-full max-w-sm translate-x-0 translate-y-0 content-start overflow-y-auto rounded-none sm:max-w-md">
@@ -47,7 +49,7 @@ export function PendingTasksDrawer() {
         <DialogDescription>{t('这里只查看本机任务。打开详情不会重新提交。')}</DialogDescription>
       </DialogHeader>
       <div className="flex gap-2">
-        <Button type="button" size="sm" variant={tab==='pending'?'secondary':'outline'} aria-pressed={tab==='pending'} onClick={()=>{setTab('pending');setReceipt('')}}>{t('正在处理')} ({groups.pending.length})</Button>
+        <Button type="button" size="sm" variant={tab==='pending'?'secondary':'outline'} aria-pressed={tab==='pending'} onClick={()=>{setTab('pending');setReceipt('')}}>{t('待处理')} ({count})</Button>
         <Button type="button" size="sm" variant={tab==='recent'?'secondary':'outline'} aria-pressed={tab==='recent'} onClick={()=>{setTab('recent');setReceipt('')}}>{t('近期结果')} ({groups.recent.length})</Button>
       </div>
       {seedanceBatch.error && <p role="alert" className="break-words text-sm text-destructive">{t('任务操作未完成，请到任务详情查看。')}</p>}
@@ -58,7 +60,7 @@ export function PendingTasksDrawer() {
       {!hydrated || !seedanceBatch.ready || !privacyReady ? <p role="status">{t('正在读取任务记录…')}</p> : !rows.length
         ? <p className="text-sm text-muted-foreground">{t(tab==='pending'?'暂无待处理任务':'暂无近期结果')}</p>
         : <ul className="space-y-2">
-          {rows.map(row => {
+          {rows.slice(0,limit).map((row,index) => {
             const batch=seedanceBatch.batches.find(entry=>entry.id===row.batchId)
             const item=batch?.items.find(entry=>entry.id===row.key)
             const source=(item?.variant?.snapshot||batch?.snapshot||activeTask?.snapshot)?.recipe
@@ -69,11 +71,18 @@ export function PendingTasksDrawer() {
             const model = meta?.models.find(entry => entry.value === row.model)?.label || row.model
             const action=taskRecovery(row.diagnostic,row.memory)
             const stages=hidden?[]:taskTimeline(row.diagnostic.stages)
-            return <li key={row.key} className="space-y-2 rounded-lg border p-3 text-sm">
+            return <li key={row.key} className="space-y-2 text-sm">
+              {tab === 'pending' && index === 0 && groups.attention.length > 0 &&
+                <h3 className="font-semibold">{t('需要你处理')} ({groups.attention.length})</h3>}
+              {tab === 'pending' && index === groups.attention.length &&
+                <h3 className="font-semibold">{t('正在处理')} ({groups.pending.length})</h3>}
+              <div className="space-y-2 rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium">{meta ? t(meta.name) : t('生成任务')}</span>
                 <span className={row.diagnostic.state === 'unknown' ? 'text-destructive' : 'text-muted-foreground'}>{t(TASK_STATE_LABEL[row.diagnostic.state])}</span>
               </div>
+              {row.folderIssue && <p className="text-xs text-amber-700 dark:text-amber-300">{t('成片目录写入未完成，请打开任务详情。')}</p>}
+              {action==='hold' && <p className="text-xs text-muted-foreground">{t('移回只保存在本机，不会自动重发。')}</p>}
               {batch && <ManualPrivacyTag kind="job" id={row.key} inherited={recipeIsPrivate(source,privacyMarks)} />}
               {!hidden && model && <p className="break-all text-xs">{model}</p>}
               {stages.length>0 && <details className="text-xs text-muted-foreground">
@@ -100,9 +109,12 @@ export function PendingTasksDrawer() {
                   </Link>
                 </Button>
               </div>
+              </div>
             </li>
           })}
         </ul>}
+      {hydrated && privacyReady && seedanceBatch.ready && rows.length > limit &&
+        <Button variant="outline" onClick={()=>setLimit(n=>n+40)}>{t('加载更多')}</Button>}
     </DialogContent>
   </Dialog>
 }

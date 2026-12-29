@@ -16,15 +16,16 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, d
   const root = useRef<HTMLDivElement>(null)
   const drag = useRef<Gesture | null>(null)
   const [size, setSize] = useState({ width: 1, height: 1 })
-  const [aspect, setAspect] = useState(1)
+  const [aspect, setAspect] = useState<number>()
   const [failed, setFailed] = useState(false)
   const [preview, setPreview] = useState<Rect>()
   const local = useMemo(() => editableRasterHref(imageUrl), [imageUrl])
-  const frame = surveyFrame(view, size, aspect)
+  const ready = !!aspect && size.width > 1 && size.height > 1 && !failed && local
+  const frame = surveyFrame(view, size, aspect ?? 1)
   const outline = drawing ? preview ?? box : box
   useImperativeHandle(zoomToMark, () => (rect = box) => {
-    if (rect) onView(cropToView(rect, size, aspect))
-  }, [box, onView, size, aspect])
+    if (rect && ready) onView(cropToView(rect, size, aspect))
+  }, [box, onView, size, aspect, ready])
   useEffect(() => {
     if (drag.current?.box !== drawing) {
       drag.current = null
@@ -49,7 +50,7 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, d
     const area = e.currentTarget.getBoundingClientRect()
     return { x: e.clientX - area.left, y: e.clientY - area.top }
   }
-  return <div ref={root} tabIndex={0} role="region" aria-label={t('{alt}；加减键缩放，方向键移动，0 键复位', { alt })}
+  return <div ref={root} aria-busy={!!local && !failed && !ready} tabIndex={0} role="region" aria-label={t('{alt}；加减键缩放，方向键移动，0 键复位', { alt })}
     className="relative min-h-0 flex-1 overflow-hidden bg-zinc-950 select-none focus-visible:outline-2 focus-visible:outline-ring"
     style={{ touchAction: drawing || view.zoom > 1 ? 'none' : 'pan-y',
       cursor: drawing ? 'crosshair' : view.zoom > 1 ? 'grab' : 'pointer' }}
@@ -68,7 +69,7 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, d
     }}
     onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary) return
-      if (drawing && (failed || !local)) return
+      if (drawing && !ready) return
       event.currentTarget.setPointerCapture(event.pointerId)
       drag.current = { ...point(event), id: event.pointerId, frame, view, box: drawing, moved: false }
     }}
@@ -80,7 +81,7 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, d
       if (start.box) setPreview(surveyBox(start.frame, start, end, size))
       else if (start.moved || Math.hypot(dx, dy) >= 4) {
         start.moved = true
-        if (view.zoom > 1 && local && !failed) onView(surveyPan(start.view, start.frame, size, dx, dy))
+        if (view.zoom > 1 && ready) onView(surveyPan(start.view, start.frame, size, dx, dy))
       }
     }}
     onPointerUp={event => {
@@ -100,7 +101,7 @@ export function PhotoSurveyViewport({ imageUrl, alt, box, points, activePoint, d
     onLostPointerCapture={resetDrag} onPointerCancel={resetDrag}>
     {failed || !local ? <p className="absolute inset-0 grid place-content-center p-2 text-center text-xs text-white">
       {label('未找到本机成片', 'Local image unavailable', 'ไม่พบรูปในเครื่อง')}
-    </p> : <div className="pointer-events-none absolute" style={{ left: frame.x, top: frame.y, width: frame.width, height: frame.height }}>
+    </p> : <div className="pointer-events-none absolute" style={ready ? { left: frame.x, top: frame.y, width: frame.width, height: frame.height } : { inset: 0 }}>
       <img alt={alt} src={imageUrl} draggable={false} className="size-full object-contain"
         onLoad={e => setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)}
         onError={() => setFailed(true)} />

@@ -71,6 +71,7 @@ try{
   await page.goto(origin+'/studio')
   await b('写真导演',page).click()
   await b('同装换姿').click()
+  await dlg.locator('summary[aria-label="排表规则"]').click()
   await dlg.getByLabel('排表种子',{exact:true}).fill('11')
   await dlg.getByLabel('计划轮数').fill('20')
   await b('预览计划').click()

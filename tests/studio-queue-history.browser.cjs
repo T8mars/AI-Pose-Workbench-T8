@@ -67,7 +67,8 @@ async function main() {
     const promptB = 'Batch B: compose a new square.'
     await page.locator('textarea').fill(promptA)
     await count.getByRole('button', { name: '4', exact: true }).click()
-    await page.getByRole('button', { name: '生成 4 张', exact: true }).click()
+    await page.getByRole('button', { name: '核对 4 个任务', exact: true }).click()
+    await page.getByRole('button', { name: '确认提交 4 项', exact: true }).click()
     await page.getByText('运行 4 · 待提交 0', { exact: true }).waitFor()
 
     const model = page.getByRole('combobox').filter({ hasText: 'zhenzhen-image-gk-v2-edit' })
@@ -77,7 +78,8 @@ async function main() {
     await page.getByAltText('Queue Extra', { exact: true }).waitFor()
     await page.locator('textarea').fill(promptB)
     await count.getByRole('button', { name: '2', exact: true }).click()
-    await page.getByRole('button', { name: '追加生成 · 2 张', exact: true }).click()
+    await page.getByRole('button', { name: '核对 2 个任务', exact: true }).click()
+    await page.getByRole('button', { name: '确认提交 2 项', exact: true }).click()
     await page.getByText('运行 6 · 待提交 0', { exact: true }).waitFor()
     await page.getByRole('button', { name: '批次 2 0/2' }).waitFor()
     // The scheduler marks items as submitting before the mocked API sees each POST.
@@ -91,7 +93,7 @@ async function main() {
     await picker.getByRole('tab', { name: '姿势' }).click()
     await picker.locator('button[title][aria-pressed]').first().click()
     await picker.getByText('已选参考 3/3', { exact: true }).waitFor()
-    await picker.getByRole('button', { name: '完成', exact: true }).click()
+    await picker.getByRole('button', { name: '完成选图', exact: true }).click()
     assert.equal(page.url(), base + '/studio')
     assert.equal(await page.locator('textarea').inputValue(), promptB)
     assert.equal(posts.length, 6, 'picking references must not submit another job')

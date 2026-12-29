@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { ClipboardCheckIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
@@ -45,7 +45,7 @@ function ContactEditor({evidence,close,continueEdit}:{evidence:Evidence;close:()
       raster.source.parentId===evidence.parentId&&raster.source.referenceId===evidence.referenceId&&
       raster.source.provider===evidence.provider?raster:undefined
   const audit=ready?.audit
-  const display=audit&&(full?{left:0,top:0,width:audit.width,height:audit.height}:audit.crop)
+  const display=useMemo(()=>audit&&(full?{left:0,top:0,width:audit.width,height:audit.height}:audit.crop),[audit,full])
 
   useEffect(()=>{
     const id=++ticket.current

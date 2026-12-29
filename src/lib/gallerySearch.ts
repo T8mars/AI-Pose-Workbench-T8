@@ -25,6 +25,28 @@ function fields(item: Entry): (string | undefined)[] {
     ...[item.分区, item.发长].filter(Boolean).map(term), isT8Portrait(item) ? 'T8原创' : '']
 }
 
+// Small, explicit rewrites for pose terminology. Only offered after an empty
+// result; never expand an active search or drop another keyword automatically.
+const poseSynonyms=[
+  ['手撑地','撑地','手支地'],['两手','双手'],['两臂','双臂'],['一手','单手'],['两腿','双腿'],
+  ['一条腿','单腿'],['回头看','回望','回眸'],['抬起手','举手','抬手'],['跪着','跪姿'],['坐着','坐姿'],
+  ['躺着','卧姿'],['站着','站姿'],['侧躺','侧卧'],['趴着','俯卧'],['交叉腿','交腿','翘腿'],
+  ['两膝','双膝'],['撩头发','撩发','扶发'],['抱着膝盖','抱膝'],['低头看','低头'],
+  ['hand on floor','hand support'],['standing up','standing'],['looking back','turn back'],
+  ['ท่ายืน','ยืน'],['ท่านั่ง','นั่ง'],['หันกลับ','เหลียวหลัง'],
+]
+export function poseAlternatives(input:string,lang:Lang,count:(match:(entry:Entry)=>boolean)=>number){
+  const query=input.trim().normalize('NFKC').toLocaleLowerCase(lang)
+  if(!query||query.length>100)return []
+  const suggestions=new Set<string>()
+  for(const group of poseSynonyms){
+    const phrase=group.find(q=>query.includes(q))
+    if(phrase)for(const word of group)if(word!==phrase)suggestions.add(query.replace(phrase,word))
+  }
+  return [...suggestions].slice(0,6).map(term=>({term,hits:count(galleryMatcher(term,lang))}))
+    .filter(s=>s.hits>0).sort((a,b)=>b.hits-a.hits).slice(0,3)
+}
+
 export function galleryMatcher(query: string, lang: Lang) {
   const words = searchTerms(query, lang)
   return (item: Entry) => {

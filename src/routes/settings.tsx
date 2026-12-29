@@ -21,11 +21,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch'
 import { detectComfyUi, isLocalDevHost, PROVIDER_META, PROVIDER_ORDER } from '@/services/aiGenerator'
 import { useStudio } from '@/store/studioStore'
-import { comfySettingsAddress, saveApiSettings, validSettingsBaseUrl } from '@/store/studioConfig'
+import { comfySettingsAddress, saveApiSettings, validSettingsBaseUrl, previewApiSettings, type SettingsBuffer } from '@/store/studioConfig'
 import { surveyText as label } from '@/lib/photoSurveyLabels'
 import { isRunningHubProvider, RUNNINGHUB_APPS, type RunningHubProvider } from '@/lib/runningHubEndpoints'
 import { checkRunningHubConfiguration } from '@/services/runningHub'
-import type { ImagePassMode } from '@/types/gallery'
+import type { ImagePassMode, ImageProviderId, ProviderEndpointConfig } from '@/types/gallery'
 import { ComfyConnectionStatus } from '@/components/studio/ComfyConnectionStatus'
 import { COMFY_CONNECTION_LABELS } from '@/store/useComfyConnection'
 import { t } from '@/i18n'
@@ -67,14 +67,22 @@ function RunningHubCheck({ provider, apiKey }: { provider: RunningHubProvider; a
 }
 
 function SettingsPage() {
-  const { apiConfig, updateApiConfig, updateProviderConfig, comfyConnection,lockOnStartup,setLockOnStartup } = useStudio()
+  const { apiConfig: applied, updateApiConfig: apply, comfyConnection, lockOnStartup, setLockOnStartup } = useStudio()
+  const [pid, setPid] = useState(applied.activeProvider)
+  const [buffers, setBuffers] = useState<Partial<Record<ImageProviderId, SettingsBuffer>>>({})
+  const apiConfig = previewApiSettings(applied, pid, buffers[pid])
+  const switching = pid !== applied.activeProvider
+  const updateApiConfig = (patch: Pick<SettingsBuffer, 'useProxy' | 'imagePassMode'>) =>
+    setBuffers(old => ({ ...old, [pid]: { ...old[pid], ...patch } }))
+  function updateProviderConfig(id: ImageProviderId, patch: Partial<ProviderEndpointConfig>) {
+    setBuffers(old => ({ ...old, [id]: { ...old[id], endpoint: { ...old[id]?.endpoint, ...patch } } }))
+  }
   const [showKey, setShowKey] = useState(false)
   const [testingComfy, setTestingComfy] = useState(false)
   const [portDraft, setPortDraft] = useState<string>()
   const [addressDrafts, setAddressDrafts] = useState<Record<string, string | undefined>>({})
   const detection = useRef(0)
 
-  const pid = apiConfig.activeProvider
   const meta = PROVIDER_META[pid]
   const pCfg = apiConfig.providers[pid]
   const runningHub = isRunningHubProvider(pid)
@@ -83,6 +91,14 @@ function SettingsPage() {
   const comfyPortDraft = portDraft ?? String(configuredComfyPort(baseUrl) ?? '')
   const parsedComfyPort = parseComfyPort(comfyPortDraft)
   const invalidPort = comfySettingsAddress(baseUrl, comfyPortDraft) === null
+  const dirty = !!buffers[pid] || addressDrafts[pid] !== undefined || (pid === 'comfyui' && portDraft !== undefined)
+  function discard() {
+    supersedeDetection()
+    setBuffers(old => ({ ...old, [pid]: undefined }))
+    setAddressDrafts(old => ({ ...old, [pid]: undefined }))
+    if (pid === 'comfyui') setPortDraft(undefined)
+    setShowKey(false)
+  }
 
   useEffect(() => () => { detection.current++ }, [])
   function supersedeDetection() {
@@ -107,7 +123,7 @@ function SettingsPage() {
       label('请填写有效的 HTTP(S) 地址或站内路径。', 'Enter an HTTP(S) address or same-site path.', 'ใส่ที่อยู่ HTTP(S) หรือเส้นทางในไซต์'))
   }
   function saveOnEnter(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat) return
     event.preventDefault()
     save()
   }
@@ -126,7 +142,8 @@ function SettingsPage() {
       } else toast.error(t('配置未保存，请检查浏览器存储空间或权限。'))
       return
     }
-    if (result.config !== apiConfig || (pid === 'comfyui' && portDraft !== undefined)) changeAddress(result.config.providers[pid].baseUrl)
+    apply(result.config)
+    discard()
     toast.success(t('配置已保存'))
   }
 
@@ -166,13 +183,11 @@ function SettingsPage() {
         }
       />
 
-      <section className="rounded-xl border p-4 text-sm" aria-label={t('隐私与会话锁')}>
-        <label className="flex items-start gap-2"><input type="checkbox" checked={lockOnStartup} onChange={e=>setLockOnStartup(e.target.checked)} />{t('新会话默认进入安全模式')}</label>
-        <p className="mt-1 text-xs text-muted-foreground">{t('私密标签会阻止公开发布和通用打包，不是加密；未标记不代表已审核。')}</p>
-      </section>
-      <RuntimeDiagnosticsPanel />
-      <GalleryStoragePanel />
-      <PersonalBackupPanel />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm" role="status">
+        <strong>{t('正在用：{channel}', { channel: t(PROVIDER_META[applied.activeProvider].name) })}</strong>
+        {switching && <span>{t('将切换为：{channel}', { channel: t(meta.name) })}</span>}
+        <span className="text-xs text-muted-foreground">{dirty ? t('本页有改动未应用') : t('浏览不切换渠道')}</span>
+      </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-7">
         {PROVIDER_ORDER.map((id) => {
@@ -191,7 +206,7 @@ function SettingsPage() {
                 setShowKey(false)
                 if (isActive) return
                 supersedeDetection()
-                updateApiConfig({ activeProvider: id })
+                setPid(id)
               }}
               className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-all ${
                 isActive
@@ -199,7 +214,7 @@ function SettingsPage() {
                   : 'border-border/60 bg-card hover:bg-muted/40'
               }`}
             >
-              <span className="min-w-0"><span className="block truncate text-sm">{t(itemMeta.name)}</span><span className="block text-xs font-normal text-muted-foreground">{id === 'comfyui' ? t(COMFY_CONNECTION_LABELS[comfyConnection.status]) : hasKey ? t('已配置') : t('未配置 Key')}</span></span>
+              <span className="min-w-0"><span className="block truncate text-sm">{t(itemMeta.name)}{applied.activeProvider === id && <CheckIcon className="ml-1 inline size-3.5 text-emerald-600" aria-label={t('正在用')} />}</span><span className="block text-xs font-normal text-muted-foreground">{buffers[id] || addressDrafts[id] !== undefined || (id === 'comfyui' && portDraft !== undefined) ? t('未应用') : id === 'comfyui' ? t(COMFY_CONNECTION_LABELS[comfyConnection.status]) : hasKey ? t('已配置') : t('未配置 Key')}</span></span>
               <span
                 aria-hidden="true"
                 className={`size-2 shrink-0 rounded-full ${
@@ -212,8 +227,8 @@ function SettingsPage() {
         })}
       </div>
 
-      {pid === 'comfyui' && (baseUrl !== pCfg.baseUrl || portDraft !== undefined ?
-        <p role="status" className="text-xs text-muted-foreground">{label('地址尚未应用，请保存配置或自动识别。', 'Save or detect to apply the address.', 'บันทึกหรือตรวจหาเพื่อใช้ที่อยู่')}</p> : <ComfyConnectionStatus />)}
+      {pid === 'comfyui' && (!switching && !dirty ? <ComfyConnectionStatus /> :
+        <p role="status" className="text-xs text-muted-foreground">{t('应用后才会检测连接，也可以手动识别地址。')}</p>)}
 
       {/* 当前厂商连接配置 */}
       <Section
@@ -246,7 +261,7 @@ function SettingsPage() {
                   baseUrl: meta.defaultBaseUrl,
                   model: meta.models[0].value,
                 })
-                toast.success(t('已恢复默认'))
+                toast.info(t('已填入默认值，应用后生效。'))
               }}
             >
               <RotateCcwIcon className="size-3.5" />
@@ -413,12 +428,22 @@ function SettingsPage() {
         </Section>
       )}
 
-      <div className="flex justify-end">
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <p className="mr-auto text-xs text-muted-foreground">{t('只应用当前页。离开配置页将丢弃未应用的修改，已提交任务不变。')}</p>
+        {(dirty || switching) && <Button size="sm" variant="outline" onClick={() => { discard(); setPid(applied.activeProvider) }}>{t('取消')}</Button>}
         <Button size="sm" onClick={save}>
           <CheckIcon className="size-4" />
-          {t('保存配置')}
+          {t('保存并应用到合成台')}
         </Button>
       </div>
+
+      <section className="rounded-xl border p-4 text-sm" aria-label={t('隐私与会话锁')}>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={lockOnStartup} onChange={e=>setLockOnStartup(e.target.checked)} />{t('新会话默认进入安全模式')}</label>
+        <p className="mt-1 text-xs text-muted-foreground">{t('私密标签会阻止公开发布和通用打包，不是加密；未标记不代表已审核。')}</p>
+      </section>
+      <RuntimeDiagnosticsPanel />
+      <GalleryStoragePanel />
+      <PersonalBackupPanel />
     </>
   )
 }

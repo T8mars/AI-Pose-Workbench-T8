@@ -4,7 +4,7 @@ import type { RunningHubTaskHandle } from '@/services/runningHub'
 export const RH_ANGLE_RECEIPT = 't8_rh_angle_edit_receipt_v1'
 export const RH_ANGLE_LOCK = RH_ANGLE_RECEIPT + ':exclusive'
 export type AngleReceipt = { provider: RunningHubProvider; at: number } & (
-  { state:'unknown' } | { state:'pending'|'complete'|'failed'; taskId:string }
+  { state:'unknown' } | { state:'pending'|'complete'|'failed'; taskId:string; needsReview?:true }
 )
 
 /** This is a receipt, not a draft: never persist images, prompts or credentials. */
@@ -17,7 +17,8 @@ export function parseAngleReceipt(raw: string|null): AngleReceipt|null {
     if (row.state === 'unknown') return {...core,state:'unknown'}
     if (['pending','complete','failed'].includes(row.state??'') &&
         'taskId' in row && isRunningHubTaskId(row.taskId)) {
-      return {...core,state:row.state as 'pending'|'complete'|'failed',taskId:row.taskId}
+      return {...core,state:row.state as 'pending'|'complete'|'failed',taskId:row.taskId,
+        ...(row.state==='pending' && row.needsReview === true ? {needsReview:true as const} : {})}
     }
   } catch { /* Don't interpret corrupt storage as permission to retry. */ }
   throw new Error('多角编辑的本地任务记录无法读取；为防止重复扣费，未提交。')

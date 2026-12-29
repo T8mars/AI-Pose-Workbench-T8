@@ -98,7 +98,7 @@ async function main(){
    }
    for (const [slot,id] of [['人像','T8-FACE-R4-001'],['服装','T8-OUTFIT-R2-898']]){
      const result=await choose(page,slot,id)
-     await result.dialog.getByRole('button',{name:'完成',exact:true}).click()
+     await result.dialog.getByRole('button',{name:'完成选图',exact:true}).click()
    }
    await page.getByRole('button',{name:'指定姿势',exact:true}).click()
    await page.getByRole('button',{name:'从图库加入姿势',exact:true}).click()
@@ -110,9 +110,9 @@ async function main(){
     await card.waitFor()
     names.push(await card.getAttribute('title'))
     await card.click()
-    await picker.getByText('已加入 '+names.length+' 个姿势',{exact:true}).waitFor()
+    await picker.getByText('待加入 '+names.length+' 个姿势',{exact:true}).waitFor()
    }
-   await picker.getByRole('button',{name:'完成',exact:true}).click()
+   await picker.getByRole('button',{name:'完成选图',exact:true}).click()
    await page.getByRole('button',{name:'上移第 2 轮',exact:true}).click()
    const ordered=page.getByRole('region',{name:'指定姿势队列',exact:true}).getByRole('listitem')
    assert.match(await ordered.nth(0).innerText(),/P394/)
@@ -125,7 +125,8 @@ async function main(){
       return put.call(this,value,key)
     }
    })
-   await page.getByRole('button',{name:'开始循环 · 3 轮',exact:true}).click()
+   await page.getByRole('button',{name:'核对 3 个任务',exact:true}).click()
+  await page.getByRole('button',{name:'确认提交 3 项',exact:true}).click()
    await waitFor(()=>state.posts.length===1&&state.queries>0,'First ordered round never submitted')
    state.release=20
    await page.getByText('已出图 · 本机未保存',{exact:true}).waitFor()

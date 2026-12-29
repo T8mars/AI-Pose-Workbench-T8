@@ -72,17 +72,23 @@ async function readHeader(blob: Blob, requirePng: boolean, preview: boolean): Pr
 }
 
 // Fresh pixel-only PNG: source filenames, EXIF, comments and appended bytes never go in a pack.
-export async function portableWorkRaster(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX) {
+export function rasterFit(width:number,height:number,edge?:2048){
+  const scale=edge?Math.min(1,edge/Math.max(width,height)):1
+  return {width:Math.max(1,Math.round(width*scale)),height:Math.max(1,Math.round(height*scale))}
+}
+export async function portableWorkRaster(blob: Blob, requirePng = false, maxBytes = WORK_IMAGE_MAX, edge?:2048) {
   const expected = await workImageSize(blob, requirePng, maxBytes)
   const bitmap = await createImageBitmap(blob).catch(invalid)
   const canvas = document.createElement('canvas')
   try {
-    const view = size(bitmap.width, bitmap.height)
+    size(bitmap.width,bitmap.height)
+    const view = rasterFit(bitmap.width,bitmap.height,edge)
     if (bitmap.width * bitmap.height !== expected.width * expected.height) return invalid()
     canvas.width = view.width; canvas.height = view.height
     const ctx = canvas.getContext('2d')
     if (!ctx) return invalid()
-    ctx.drawImage(bitmap, 0, 0)
+    ctx.imageSmoothingQuality='high'
+    ctx.drawImage(bitmap, 0, 0, view.width, view.height)
     const png = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('资料包图片无法重新编码。')), 'image/png'))
     if (png.size > maxBytes) throw new Error('资料包中的文件超过大小限制。')
     return { blob: png, ...view }
